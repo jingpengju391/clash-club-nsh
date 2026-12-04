@@ -10,10 +10,13 @@ import {
   Tabs,
   Textarea
 } from '@heroui/react'
-import { createWireGuardOverride, getLoonWireGuardName } from '@renderer/utils/wireguard-override'
 import { addOverrideItem } from '@renderer/utils/ipc'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import {
+  createWireGuardOverride,
+  getLoonWireGuardName
+} from '../../../../shared/wireguard-override'
 import WireGuardFieldsForm, { createWireGuardDraft } from './wireguard-fields'
 
 type Mode = 'fields' | 'paste'

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
-import { deepMerge } from '../../../main/utils/merge'
+import { deepMerge } from '../main/utils/merge'
 import { createWireGuardOverride, getLoonWireGuardName } from './wireguard-override'
 
 const privateKey = 'A'.repeat(43) + '='

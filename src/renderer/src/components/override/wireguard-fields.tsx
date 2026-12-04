@@ -1,11 +1,11 @@
 import { Button, Input } from '@heroui/react'
+import { nanoid } from 'nanoid'
+import { useTranslation } from 'react-i18next'
 import type {
   WireGuardFields,
   WireGuardInterfaceFields,
   WireGuardPeerFields
-} from '@renderer/utils/wireguard-override'
-import { nanoid } from 'nanoid'
-import { useTranslation } from 'react-i18next'
+} from '../../../../shared/wireguard-override'
 
 type PeerDraft = WireGuardPeerFields & { id: string }
 

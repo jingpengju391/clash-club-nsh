@@ -36,6 +36,7 @@ import {
   editNode,
   editProfile,
   editRules,
+  displayNameSchema,
   groupPatchSchema,
   nodePatchSchema,
   profilePatchSchema,
@@ -47,6 +48,7 @@ import {
   ruleEditSchema,
   inLocalProfile
 } from './editing'
+import { importWireGuardOverride, wireGuardFieldsSchema, wireGuardOverrideName } from './wireguard'
 
 const logger = createLogger('MCP')
 const MAX_RESULT_BYTES = 1024 * 1024
@@ -67,6 +69,7 @@ const pageSchema = {
 type RefreshChannel =
   | 'controledMihomoConfigUpdated'
   | 'profileConfigUpdated'
+  | 'overrideConfigUpdated'
   | 'groupsUpdated'
   | 'rulesUpdated'
   | 'proxyProvidersUpdated'
@@ -619,6 +622,42 @@ export function createMcpServer(expectedToken?: string, requestSignal?: AbortSig
         '\n' +
         JSON.stringify(patch),
       channels: ['profileConfigUpdated']
+    }
+  )
+
+  register(
+    'import_wireguard_override',
+    'Save a WireGuard YAML override from standard WireGuard or Loon text, or structured fields. Provide profileId to attach it to that saved profile, or global=true to enable it for all profiles. With neither, save it unassigned. Use reload_config to apply saved changes to the running core. Keys are write-only.',
+    z
+      .strictObject({
+        name: displayNameSchema.optional(),
+        config: z.string().trim().min(1).max(65536).optional(),
+        fields: wireGuardFieldsSchema.optional(),
+        profileId: profileIdSchema.optional(),
+        global: z.boolean().default(false)
+      })
+      .superRefine(({ config, fields, profileId, global }, ctx) => {
+        if ((config === undefined) === (fields === undefined)) {
+          ctx.addIssue({ code: 'custom', message: 'Provide exactly one of config or fields.' })
+        }
+        if (profileId !== undefined && global) {
+          ctx.addIssue({ code: 'custom', message: 'Choose profileId or global, not both.' })
+        }
+      }),
+    importWireGuardOverride,
+    {
+      summary: async (options) => {
+        const { profileId, global } = options
+        const name = wireGuardOverrideName(options)
+        if (profileId !== undefined) await requireProfile(profileId)
+        const target = profileId
+          ? i18next.t('settings.mcp.action.wireGuardProfile', { id: profileId })
+          : global
+            ? i18next.t('override.editInfo.global')
+            : i18next.t('settings.mcp.action.wireGuardUnassigned')
+        return i18next.t('settings.mcp.action.importWireGuard', { name }) + '\n' + target
+      },
+      channels: ['overrideConfigUpdated', 'profileConfigUpdated']
     }
   )
 

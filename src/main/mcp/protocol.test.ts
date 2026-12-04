@@ -4,6 +4,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { parse } from 'yaml'
 
 const backend = vi.hoisted(() => ({
   getAppConfig: vi.fn(),
@@ -11,6 +12,8 @@ const backend = vi.hoisted(() => ({
   getControledMihomoConfig: vi.fn(),
   updateProfileConfig: vi.fn(),
   addProfileItem: vi.fn(),
+  addOverrideItem: vi.fn(),
+  removeOverrideItem: vi.fn(),
   changeCurrentProfile: vi.fn(),
   patchControledMihomoConfig: vi.fn(),
   addProfileUpdater: vi.fn(),
@@ -71,6 +74,10 @@ const remoteProfile = {
   ageSecretKey: 'age-secret'
 }
 const localProfile = { id: 'local', name: 'Local', type: 'local' }
+const wgPrivateKey = 'A'.repeat(43) + '='
+const wgPublicKey = 'B'.repeat(42) + 'A='
+const wgPreSharedKey = 'C'.repeat(42) + 'A='
+const loonConfig = `SZ = WireGuard,interface-ip=10.0.8.2,private-key="${wgPrivateKey}",peers=[{public-key="${wgPublicKey}",preshared-key="${wgPreSharedKey}",allowed-ips="192.168.0.0/16,10.0.8.0/24",endpoint=192.0.2.1:51820}]`
 let appConfig: Record<string, unknown>
 let profileConfig: { current: string; items: Record<string, unknown>[] }
 const sessions: {
@@ -221,6 +228,9 @@ describe('explicit MCP tools and security boundary', () => {
     const { tools } = await client.listTools()
     expect(tools.map((tool) => tool.name)).toContain('edit_local_node')
     expect(tools.map((tool) => tool.name)).toContain('edit_local_rule')
+    expect(
+      tools.find((tool) => tool.name === 'import_wireguard_override')?.annotations
+    ).toMatchObject({ readOnlyHint: false })
     for (const forbidden of [
       'call',
       'list_capabilities',
@@ -560,6 +570,8 @@ describe('explicit MCP tools and security boundary', () => {
         patch: { url: 'http://internal/' }
       }
     ],
+    ['import_wireguard_override', { config: loonConfig, filePath: '/tmp/wg.conf' }],
+    ['import_wireguard_override', { config: loonConfig, profileId: 'remote', global: true }],
     [
       'edit_local_node',
       { profileId: 'local', name: 'Node', revision: 'a'.repeat(64), patch: { port: 65536 } }
@@ -580,6 +592,7 @@ describe('explicit MCP tools and security boundary', () => {
     expect((await call(await connect(), tool, args)).isError).toBe(true)
     expect(backend.showMessageBox).not.toHaveBeenCalled()
     expect(backend.saveLocalNode).not.toHaveBeenCalled()
+    expect(backend.addOverrideItem).not.toHaveBeenCalled()
     expect(backend.patchControledMihomoConfig).not.toHaveBeenCalled()
   })
 
@@ -747,6 +760,93 @@ describe('MCP editing and stale changes', () => {
     expect(errorCode(output)).toBe('CONFLICT')
     expect(profileConfig.items[0].name).toBe('Subscription')
     expect(backend.addProfileUpdater).not.toHaveBeenCalled()
+  })
+
+  it('imports Loon WireGuard for the requested profile without exposing keys', async () => {
+    const client = await connect()
+    const input = { config: loonConfig, profileId: 'remote' }
+    expect(errorCode(await call(client, 'import_wireguard_override', input))).toBe('READ_ONLY')
+    expect(backend.addOverrideItem).not.toHaveBeenCalled()
+
+    appConfig.mcpAllowWrites = true
+    backend.showMessageBox.mockResolvedValueOnce({ response: 0 })
+    expect(errorCode(await call(client, 'import_wireguard_override', input))).toBe('USER_DENIED')
+    expect(backend.addOverrideItem).not.toHaveBeenCalled()
+
+    profileConfig.current = 'local'
+    profileConfig.items[0].override = ['existing']
+    const output = await call(client, 'import_wireguard_override', input)
+    expect(output.isError).not.toBe(true)
+    const { id } = value(output)
+    expect(value(output)).toEqual({ id, name: 'SZ', global: false, profileId: 'remote' })
+    expect(backend.addOverrideItem).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id, name: 'SZ', type: 'local', ext: 'yaml', global: false })
+    )
+    expect(parse(backend.addOverrideItem.mock.calls[0][0].file)['proxies+'][0]).toMatchObject({
+      'private-key': wgPrivateKey,
+      peers: [
+        { 'pre-shared-key': wgPreSharedKey, 'allowed-ips': ['192.168.0.0/16', '10.0.8.0/24'] }
+      ]
+    })
+    expect(profileConfig.items[0].override).toEqual(['existing', id])
+    expect(profileConfig.items[1].override).toBeUndefined()
+    expect(backend.send).toHaveBeenCalledWith('overrideConfigUpdated')
+    expect(backend.send).toHaveBeenCalledWith('profileConfigUpdated')
+    expect(backend.mihomoHotReloadConfig).not.toHaveBeenCalled()
+    const publicData = JSON.stringify([
+      output,
+      backend.showMessageBox.mock.calls,
+      backend.info.mock.calls
+    ])
+    expect(publicData).not.toContain(wgPrivateKey)
+    expect(publicData).not.toContain(wgPreSharedKey)
+  })
+
+  it('imports structured WireGuard fields globally and rejects invalid configuration', async () => {
+    appConfig.mcpAllowWrites = true
+    appConfig.mcpAutoApprove = true
+    const client = await connect()
+    const invalid = await call(client, 'import_wireguard_override', {
+      config: loonConfig.replace('192.0.2.1:51820', 'secret-invalid-endpoint')
+    })
+    expect(errorCode(invalid)).toBe('VALIDATION_FAILED')
+    expect(JSON.stringify(invalid)).not.toContain('secret-invalid-endpoint')
+    expect(backend.addOverrideItem).not.toHaveBeenCalled()
+
+    const fields = {
+      privateKey: wgPrivateKey,
+      addresses: ['10.0.8.2/32'],
+      peers: [
+        { endpoint: '192.0.2.1:51820', publicKey: wgPublicKey, allowedIPs: ['192.168.0.0/16'] }
+      ]
+    }
+    const output = await call(client, 'import_wireguard_override', {
+      name: 'Office',
+      fields,
+      global: true
+    })
+    expect(output.isError).not.toBe(true)
+    expect(value(output)).toMatchObject({ name: 'Office', global: true })
+    expect(backend.addOverrideItem).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ name: 'Office', global: true })
+    )
+    expect(backend.updateProfileConfig).not.toHaveBeenCalled()
+    expect(backend.showMessageBox).not.toHaveBeenCalled()
+  })
+
+  it('removes the new WireGuard override if attaching it to a profile fails', async () => {
+    appConfig.mcpAllowWrites = true
+    backend.addOverrideItem.mockImplementationOnce(async () => {
+      profileConfig.items.shift()
+    })
+    const output = await call(await connect(), 'import_wireguard_override', {
+      config: loonConfig,
+      profileId: 'remote'
+    })
+    expect(errorCode(output)).toBe('NOT_FOUND')
+    expect(backend.removeOverrideItem).toHaveBeenCalledExactlyOnceWith(
+      backend.addOverrideItem.mock.calls[0][0].id
+    )
   })
 
   it('reads node metadata without credentials and updates supported write-only fields', async () => {

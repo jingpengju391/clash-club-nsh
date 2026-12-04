@@ -47,6 +47,7 @@ Claude Code / Codex 导入会保留其他配置；Codex 使用 TOML AST 定位�
 | `update_provider`、`close_connections`    | 更新已有集合、关闭全部或指定组连接         |
 | `reload_config`、`restart_core`           | 重载保存的配置、重启内核                   |
 | `edit_profile`                            | 编辑配置名称及有限的订阅更新选项           |
+| `import_wireguard_override`               | 从 WireGuard 或 Loon 配置创建本地覆写      |
 | `get_local_node`、`edit_local_node`       | 读取节点摘要，编辑已有本地节点             |
 | `get_local_group`、`edit_local_group`     | 读取并编辑已有本地策略组                   |
 | `list_local_rules`、`edit_local_rule`     | 读取本地规则，增删改单条结构化规则         |
@@ -86,6 +87,14 @@ Claude Code / Codex 导入会保留其他配置；Codex 使用 TOML AST 定位�
 ```
 
 节点的 `password` 和 `uuid` 字段允许写入但不回显，确认详情隐藏凭据。原有其他节点字段保留。组/节点改名沿用应用的引用更新逻辑。
+
+### 导入 WireGuard 覆写
+
+调用 `import_wireguard_override` 时，`config` 和 `fields` 二选一。`config` 接受标准 `[Interface]` / `[Peer]` 文本或 Loon 的 `名称 = WireGuard,...` 单节点配置。`fields` 至少包含 `privateKey`、`addresses` 和 `peers`，每个对端填写 `endpoint`、`publicKey` 和 `allowedIPs`。
+
+`name` 可覆盖 Loon 节点名。提供 `profileId` 会把覆写关联到指定配置，设置 `global: true` 会全局启用。两项都留空时，覆写保存在列表中。工具返回覆写 ID、名称和关联范围，确认窗口和返回值均省略密钥。
+
+导入完成后可调用 `reload_config` 应用到当前内核。流量仍按已有策略组和规则匹配。
 
 本接口不提供通用函数调用、任意配置 patch、原始 YAML/JS、文件路径读写、覆写脚本修改、任意 URL 抓取、应用提权或安装功能。需要这些能力时在应用内操作。旧版 `call(method, args)`、`list_capabilities` 和 capabilities resource 已移除，旧客户端需刷新工具列表。
 
