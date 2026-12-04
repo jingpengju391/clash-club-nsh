@@ -93,6 +93,7 @@
     "eslint-plugin-react": "^7.37.5",
     "eslint-plugin-react-hooks": "^7.1.1",
     "flag-icons": "^7.6.0",
+    "jsqr": "^1.4.0",
     "meta-json-schema": "^1.19.34",
     "monaco-editor": "^0.52.2",
     "monaco-yaml": "^5.5.1",

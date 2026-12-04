@@ -23,6 +23,7 @@ import {
 import { SortableContext } from '@dnd-kit/sortable'
 import { useOverrideConfig } from '@renderer/hooks/use-override-config'
 import OverrideItem from '@renderer/components/override/override-item'
+import WireGuardImportModal from '@renderer/components/override/wireguard-import-modal'
 import { FaPlus } from 'react-icons/fa6'
 import { HiOutlineDocumentText } from 'react-icons/hi'
 import { RiArchiveLine } from 'react-icons/ri'
@@ -41,6 +42,7 @@ const Override: React.FC = () => {
   const { items = [] } = overrideConfig || {}
   const [sortedItems, setSortedItems] = useState(items)
   const [importing, setImporting] = useState(false)
+  const [wireGuardImportOpen, setWireGuardImportOpen] = useState(false)
   const [fileOver, setFileOver] = useState(false)
   const [url, setUrl] = useState('')
   const sensors = useSensors(useSensor(PointerSensor))
@@ -251,12 +253,15 @@ const Override: React.FC = () => {
                     file: t('override.defaultContent.js'),
                     ext: 'js'
                   })
+                } else if (key === 'add-wireguard') {
+                  setWireGuardImportOpen(true)
                 }
               }}
             >
               <DropdownItem key="open">{t('override.actions.open')}</DropdownItem>
               <DropdownItem key="new-yaml">{t('override.actions.newYaml')}</DropdownItem>
               <DropdownItem key="new-js">{t('override.actions.newJs')}</DropdownItem>
+              <DropdownItem key="add-wireguard">{t('override.actions.addWireGuard')}</DropdownItem>
             </DropdownMenu>
           </Dropdown>
         </div>
@@ -264,7 +269,9 @@ const Override: React.FC = () => {
       </div>
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
         <div
-          className={`${fileOver ? 'blur-sm' : ''} grid sm:grid-cols-2 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2 m-2`}
+          className={`${
+            fileOver ? 'blur-sm' : ''
+          } grid sm:grid-cols-2 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2 m-2`}
         >
           <SortableContext
             items={sortedItems.map((item) => {
@@ -284,6 +291,15 @@ const Override: React.FC = () => {
           </SortableContext>
         </div>
       </DndContext>
+      {wireGuardImportOpen && (
+        <WireGuardImportModal
+          onClose={() => setWireGuardImportOpen(false)}
+          onImported={() => {
+            mutateOverrideConfig()
+            setWireGuardImportOpen(false)
+          }}
+        />
+      )}
     </BasePage>
   )
 }
