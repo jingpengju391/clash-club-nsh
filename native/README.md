@@ -104,11 +104,9 @@ nub run build:native
 
 `prepare:native` 只准备 Smart、地理数据库和 macOS 代理助手。已有对应版本资源可跳过该步。
 
-脚本默认使用 rustup 的 stable 工具链，也支持系统 Cargo。`nub run build` 与 `nub run build:native` 输出到 `dist/native/`。macOS 输出本机架构的 ad hoc 签名应用和 ZIP，未做 Developer ID 签名或公证。Windows 和 Linux 提供本机打包路径，分别输出 ZIP、tar.gz。旧版发布工作流仍构建 Electron。
+脚本默认使用 rustup 的 stable 工具链，也支持系统 Cargo。`nub run build` 与 `nub run build:native` 输出到 `dist/native/`。macOS 输出本机架构的 ad hoc 签名应用和 ZIP，未做 Developer ID 签名或公证。Windows 和 Linux 分别输出 ZIP 和 tar.gz。
 
 项目在 `package.json` 固定 Nub 版本。提交前使用 `nub ci --ignore-scripts` 按 `nub.lock` 安装检查工具和旧版依赖，再执行 `nub run review` 和 `nub run test`。需要运行 Electron 版时，使用 `nub ci` 完整安装，再执行 `nub run dev:electron`。
-
-在 GitHub Actions 中手动运行 [NSH Rust](../.github/workflows/native.yml) 可分别在 macOS、Windows 和 Linux 构建原生包。打包前会用内置 Smart 分别检查开启和关闭自动覆写的聚合配置，压缩包和 SHA-256 文件保存在该次运行的产物中。普通推送和拉取请求只执行检查和离线测试。该工作流不会发布 Release，也不需要订阅。
 
 安装 NSH 命令行工具后可运行 `nsh check native` 校验清单。默认测试覆盖临时数据目录、模拟内核、回环 HTTP、NSH 无窗口交互、订阅聚合、配置回滚和二维码。它们不会启动真实内核，也不会更改系统代理或 TUN。资源准备完毕后，可用 `cargo test --locked --manifest-path native/Cargo.toml --test aggregate -- --ignored` 用 Smart 对合成配置执行 `-t` 检查。
 
@@ -120,6 +118,21 @@ cargo test --release --locked --manifest-path native/Cargo.toml --test telemetry
 负载测试在同一批合成快照上轮换测量三条处理路径。连接页解析完整明细，概览和后台只提取统计字段并记录流量，关闭流量记录的概览只读取汇总和连接数。前两条路径会校验各域名和各时间段的结果一致。耗时含解析、相应的聚合和定期 SQLite 写入、释放临时对象，不含生成数据、网络、内核、窗口渲染或最后的报表查询。
 
 真实内核的私有 IPC 测试在 `tests/mihomo.rs`，默认跳过。它使用无监听端口的合成配置，适合有配套资源的隔离测试环境。
+
+## 标签发布
+
+在包含 [NSH Rust 工作流](../.github/workflows/native.yml) 的提交上推送 `vX.Y.Z` 标签即可发布。标签去掉 `v` 后必须与 [nsh.json](nsh.json) 和 [Cargo.toml](Cargo.toml) 中的版本一致。升级版本时，用 `cargo check --manifest-path native/Cargo.toml` 更新 `native/Cargo.lock`，将这三个文件一起提交。
+
+例如，当前检出的 `mod` 提交版本为 `2.0.5`，且目标仓库尚无 `v2.0.5` 时，可直接从当前提交创建远程标签。这样即使本地已有指向上游旧版的同名标签，也不会推错提交或改写本地标签。
+
+```sh
+git push origin mod
+git push origin HEAD:refs/tags/v2.0.5
+```
+
+GitHub Actions 在 macOS Apple Silicon、Windows x64 和 Linux x64 上分别运行检查和离线测试，用 Smart 验证两种自动覆写设置下的合成配置，再打包。三个任务都成功后，发布任务核对压缩包、SHA-256 和标签指向，创建包含三个压缩包及三个同名 `.sha256` 文件的 GitHub Release。无需配置订阅。若远程标签已用于其他提交，请使用新版本号。
+
+涉及原生版的拉取请求和 `mod` 分支推送只执行检查和离线测试。手动运行 NSH Rust 只上传 Actions 构建产物。GitHub 的[手动运行入口](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch)要求默认分支也包含该工作流。旧版 [Electron Dev](../.github/workflows/build.yml) 只在分支上手动运行，沿用 `dev` 预发布流程。
 
 ## 维护约定
 

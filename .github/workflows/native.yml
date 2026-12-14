@@ -2,35 +2,35 @@ name: NSH Rust
 
 on:
   pull_request:
-    paths:
+    paths: &native_paths
       - native/**
       - scripts/native.mjs
       - scripts/prepare.mjs
+      - scripts/install-git-hooks.mjs
       - package.json
       - nub.lock
       - resources/icon.png
+      - resources/icon.ico
+      - build/icon.icns
+      - build/pkg-scripts/party.mihomo.helper.plist
+      - LICENSE
       - .github/workflows/native.yml
   push:
     branches: [mod]
-    paths:
-      - native/**
-      - scripts/native.mjs
-      - scripts/prepare.mjs
-      - package.json
-      - nub.lock
-      - resources/icon.png
-      - .github/workflows/native.yml
+    tags: ['v*']
+    paths: *native_paths
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: native-${{ github.ref }}
-  cancel-in-progress: true
+  group: native-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
   check:
+    if: github.event_name != 'push' || !github.event.deleted
     strategy:
       fail-fast: false
       matrix:
@@ -39,12 +39,23 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Set up Nub and Node.js
         uses: nubjs/setup-nub@8c7bade1432a9acf9a7ad169aa7288713d046161 # v0.6.2
         with:
           nub-version: '0.11.4'
           node-version: 22
           cache: false
+      - name: Check NSH release tag
+        if: &release_tag github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
+        shell: bash
+        run: |
+          version=$(node -p 'require("./native/nsh.json").version')
+          if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || $GITHUB_REF_NAME != "v$version" ]]; then
+            echo "::error::Expected v<major>.<minor>.<patch> matching native/nsh.json ($version)"
+            exit 1
+          fi
       - name: Install GTK 4
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev unzip
@@ -54,14 +65,17 @@ jobs:
         run: nub run check:native
       - name: Offline tests
         run: nub run test:native
+      - name: Prepare Smart and native resources
+        if: &package_native github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        run: nub run prepare:native
+      - name: Check generated providers with Smart
+        if: *package_native
+        run: cargo +stable test --locked --manifest-path native/Cargo.toml --test aggregate -- --ignored --exact packaged_smart_accepts_generated_providers
       - name: Package native build
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          nub run prepare:native
-          cargo +stable test --locked --manifest-path native/Cargo.toml --test aggregate -- --ignored --exact packaged_smart_accepts_generated_providers
-          nub run build
+        if: *package_native
+        run: nub run build:native
       - name: Upload native package and checksum
-        if: github.event_name == 'workflow_dispatch'
+        if: *package_native
         uses: actions/upload-artifact@v6
         with:
           name: clash-party-native-${{ matrix.os }}
@@ -71,3 +85,47 @@ jobs:
             dist/native/*.sha256
           if-no-files-found: error
           compression-level: 0
+
+  publish:
+    needs: check
+    if: *release_tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: clash-party-native-*
+          path: dist/native
+          merge-multiple: true
+      - name: Verify packages and publish NSH release
+        shell: bash
+        working-directory: dist/native
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          assets=()
+          for target in linux-x86_64.tar.gz windows-x86_64.zip macos-aarch64.zip; do
+            archive="clash-party-native-$version-$target"
+            if [[ ! -s "$archive" ]] || ! sha256sum "$archive" | cmp - "$archive.sha256"; then
+              echo "::error::Missing package or invalid SHA-256 for $archive"
+              exit 1
+            fi
+            case "$archive" in
+              *.tar.gz) tar -tzf "$archive" > /dev/null ;;
+              *.zip) unzip -tq "$archive" ;;
+            esac
+            assets+=("$archive" "$archive.sha256")
+          done
+
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF" --jq .sha)
+          if [[ "$commit" != "$GITHUB_SHA" ]]; then
+            echo "::error::The tag no longer points to the build commit"
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Clash Party NSH $GITHUB_REF_NAME" \
+            --notes "NSH Rust 桌面版，内置 Mihomo Smart。支持 macOS Apple Silicon、Windows x64 和 Linux x64。请使用同名 .sha256 文件校验下载。[安装与迁移]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/native/README.md)"
