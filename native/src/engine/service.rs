@@ -317,10 +317,7 @@ impl Service {
                     let result = self
                         .recorder()
                         .and_then(|db| db.record_counters(&data, now()));
-                    (
-                        (self.page == Some(Page::Overview)).then(|| Event::Summary(data.summary())),
-                        result,
-                    )
+                    (self.page.map(|_| Event::Summary(data.summary())), result)
                 } else if self.page == Some(Page::Overview) {
                     (Summary::decode(&frame).ok().map(Event::Summary), Ok(()))
                 } else {
@@ -837,6 +834,7 @@ impl Service {
             }
             Change(action) => {
                 use super::events::Change as Edit;
+                let display = matches!(&action,Edit::Settings(p) if ["proxyDisplayOrder","proxyDisplayMode","hideUnavailableProxies"].iter().any(|key| p.get(key).is_some()));
                 let submitted = matches!(
                     &action,
                     Edit::Write(_)
@@ -849,7 +847,7 @@ impl Service {
                 self.change(action).await?;
                 if submitted {
                     self.emit(Event::Saved).await;
-                } else {
+                } else if !display {
                     self.emit(Event::Notice("已保存".into())).await;
                 }
             }

@@ -32,6 +32,12 @@ fn native_desktop() -> Result<(), String> {
         assert!(!folder.path().join(".pending").exists());
         let ws = clash_party_native::storage::Workspace::open(folder.path().to_owned()).unwrap();
         let cfg = clash_party_native::config::Catalog::load(&ws).unwrap();
+        assert_eq!(cfg.app["proxyDisplayOrder"], "delay");
+        assert_eq!(cfg.app["proxyDisplayMode"], "simple");
+        assert_eq!(cfg.app["hideUnavailableProxies"], true);
+        assert_eq!(cfg.app["core"], "mihomo-smart");
+        assert_eq!(cfg.app["enableSmartOverride"], false);
+        assert!(!folder.path().join("cores").exists());
         let runtime = cfg.draft().compile(&ws).unwrap();
         let providers = &runtime["proxy-providers"];
         assert_eq!(providers["测试订阅"]["type"], "inline");
@@ -160,6 +166,14 @@ fn native_desktop() -> Result<(), String> {
     app.wait_for("label:导入稳定版")?;
     app.wait_for("label:下载Alpha")?;
     app.wait_for("label:导入Alpha")?;
+    app.press("代理组")?;
+    app.press("label:节点显示设置")?;
+    app.wait_for("信息模式")?;
+    app.press("label:延迟")?;
+    app.press("label:简洁信息")?;
+    app.press("label:隐藏不可用节点")?;
+    app.press_key("Escape")?;
+    app.wait_for_gone("信息模式", Duration::from_secs(1))?;
     app.set_viewport(size(px(892.), px(600.)))?;
     app.press("网络概览")?;
     app.wait_for("管理订阅")?;

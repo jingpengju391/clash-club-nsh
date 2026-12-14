@@ -1,5 +1,5 @@
 use nsh_base::input;
-use nsh_core::{element::ImageSrc, prelude::*};
+use nsh_core::{AccessibilityState, Checked, element::ImageSrc, prelude::*};
 
 macro_rules! colors {
     ($($name:ident:$light:literal,$dark:literal);* $(;)?) => {$(
@@ -8,22 +8,25 @@ macro_rules! colors {
 }
 
 colors! {
-    canvas:0xf6f7fbff,0x15161dff;
-    rail:0xeceef9ff,0x1c1d29ff;
-    surface:0xffffffff,0x242631ff;
-    inset:0xf0f2f8ff,0x303240ff;
-    hover:0xe5e8f4ff,0x3b3e50ff;
-    border:0xdde1edff,0x393c4cff;
-    ink:0x202239ff,0xf4f5fbff;
-    muted:0x565e76ff,0xb4bbd2ff;
-    accent:0x5344caff,0xb7afffff;
-    primary:0x5444cbff,0x6251d8ff;
+    canvas:0xf5f5f7ff,0x000000ff;
+    rail:0xf5f5f7ff,0x000000ff;
+    surface:0xffffffff,0x18181bff;
+    inset:0xececf0ff,0x27272aff;
+    hover:0xe3e4e9ff,0x333338ff;
+    border:0xd9d9dfff,0x29292eff;
+    ink:0x18181bff,0xf4f4f5ff;
+    muted:0x52525bff,0xa9a9b3ff;
+    primary:0x2460ceff,0x2d65d8ff;
+    accent:0x144bb0ff,0x80afffff;
     on_primary:0xffffffff,0xffffffff;
-    tint:0xe8e5ffff,0x383454ff;
-    good:0x057459ff,0x5ddab9ff;
-    ok_bg:0xe1f5ecff,0x193e35ff;
-    danger:0xac2c45ff,0xff99acff;
-    danger_bg:0xffebefff,0x482733ff;
+    tint:0xdeebffff,0x102242ff;
+    selected_edge:0x2460ceff,0x397bf6ff;
+    track:0xd4d4d8ff,0x424247ff;
+    switch_off:0x82828bff,0x66666fff;
+    good:0x006c40ff,0x55d985ff;
+    ok_bg:0xe1f5ecff,0x133522ff;
+    danger:0xb51d38ff,0xff91a7ff;
+    danger_bg:0xffebefff,0x48212aff;
 }
 
 pub fn bytes(n: u64) -> String {
@@ -81,6 +84,20 @@ pub fn stack() -> View {
 }
 pub fn scrolled(v: impl IntoElement) -> View {
     view().flex_1().child(scroll().flex_1().child(v))
+}
+
+pub fn selected_state(selected: bool) -> AccessibilityState {
+    AccessibilityState {
+        selected,
+        ..Default::default()
+    }
+}
+
+pub fn switch_state(on: bool) -> AccessibilityState {
+    AccessibilityState {
+        checked: Some(if on { Checked::True } else { Checked::False }),
+        ..Default::default()
+    }
 }
 
 pub fn control(title: impl Into<String>, click: impl Fn() + 'static) -> View {
@@ -172,6 +189,8 @@ pub fn toggle(
     click: impl Fn() + 'static,
 ) -> View {
     control(title, click)
+        .role(AccessibilityRole::Switch)
+        .accessibility_state(move || switch_state(enabled()))
         .flex_row()
         .items_center()
         .gap(px(8.))
@@ -187,7 +206,7 @@ pub fn toggle(
                 .h(px(20.))
                 .rounded(px(10.))
                 .justify_center()
-                .bg(move || if enabled() { primary() } else { muted() })
+                .bg(move || if enabled() { primary() } else { switch_off() })
                 .child(
                     view()
                         .size(px(14.))
@@ -229,6 +248,16 @@ pub fn input_box(
     value: Signal<String>,
     secure: bool,
 ) -> View {
+    text_field(title, placeholder, value, secure, false)
+}
+
+pub fn text_field(
+    title: &'static str,
+    placeholder: &'static str,
+    value: Signal<String>,
+    secure: bool,
+    auto_focus: bool,
+) -> View {
     view()
         .min_h(px(38.))
         .px(px(10.))
@@ -241,6 +270,7 @@ pub fn input_box(
         .child(
             input()
                 .label(title)
+                .auto_focus(auto_focus)
                 .h(px(28.))
                 .w_full()
                 .text_size(px(13.))
@@ -314,4 +344,37 @@ pub fn logo(tray: bool) -> ImageSrc {
 
 pub fn dynamic_view(render: impl Fn() -> View + 'static) -> View {
     view().child(dynamic(render))
+}
+
+pub const REFRESH_ICON: &str = "M20 10a8 8 0 1 0 0 4M20 4v6h-6";
+pub const SEARCH_ICON: &str = "M16 16l5 5M3 10a7 7 0 1 0 14 0 7 7 0 1 0-14 0";
+pub const TEST_ICON: &str = "M3 18a10 10 0 1 1 18 0H3zM12 15l5-7M7 11l1 1M12 7v1";
+
+pub fn icon_button(
+    title: impl Into<String>,
+    path: &'static str,
+    color: impl IntoReactive<AdaptiveColor>,
+    click: impl Fn() + 'static,
+) -> View {
+    let title = title.into();
+    control(title.clone(), click)
+        .tooltip(hint(title))
+        .size(px(28.))
+        .items_center()
+        .justify_center()
+        .rounded(px(7.))
+        .hover(|h| h.bg(rgba(0x86868d32)))
+        .child(icon(path, 16., color))
+}
+
+pub fn hint(title: impl IntoReactive<SharedString>) -> View {
+    view()
+        .px_2()
+        .py_1()
+        .rounded(px(7.))
+        .max_w(px(400.))
+        .bg(inset())
+        .border_1()
+        .border_color(border())
+        .child(label(title).text_size(px(12.)))
 }

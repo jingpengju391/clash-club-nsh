@@ -6,7 +6,7 @@ use crate::engine::{
     usage::{Dimension, Range, Report},
 };
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     sync::Arc,
 };
 
@@ -35,6 +35,8 @@ pub(crate) struct State {
     pub open: Signal<bool>,
     pub minimized: Signal<bool>,
     pub focus: Signal<bool>,
+    pub pinned: Signal<bool>,
+    pub counts: Signal<(Option<usize>, Option<usize>)>,
     pub(super) panel: Signal<Option<Panel>>,
     pub status: Signal<Option<Status>>,
     pub approval: Signal<Option<(u64, String)>>,
@@ -47,7 +49,8 @@ pub(crate) struct State {
     pub history: Signal<VecDeque<Speed>>,
     pub groups: Signal<Arc<Proxies>>,
     pub delays: Signal<HashMap<String, u32>>,
-    pub selected: Signal<String>,
+    pub expanded: Signal<Option<BTreeSet<String>>>,
+    pub show_hidden: Signal<bool>,
     pub testing: Signal<bool>,
     pub rules: Signal<Arc<Vec<Rule>>>,
     pub providers: Signal<Arc<Vec<Provider>>>,
@@ -79,6 +82,8 @@ impl State {
             open: signal(true),
             minimized: signal(false),
             focus: signal(false),
+            pinned: signal(false),
+            counts: signal((None, None)),
             panel: live(None),
             status: live(None),
             approval: signal(None),
@@ -91,7 +96,8 @@ impl State {
             history: live(VecDeque::new()),
             groups: live(Arc::default()),
             delays: signal(HashMap::new()),
-            selected: signal(String::new()),
+            expanded: signal(None),
+            show_hidden: signal(false),
             testing: signal(false),
             rules: live(Arc::default()),
             providers: live(Arc::default()),
@@ -158,8 +164,11 @@ impl State {
             return;
         }
         if let Some(c) = self.client.get() {
+            let testing = matches!(&action, Action::Delay(_));
             if let Err(e) = c.send(action) {
                 self.error(e.to_string())
+            } else if testing {
+                self.testing.set(true)
             }
         } else {
             self.error("后台服务没有启动".into())
@@ -241,6 +250,27 @@ impl State {
                 self.approval.set(request)
             }
             Event::Ready(status) => {
+                // Keep the setup view until the core is ready. A refresh or
+                // a restart must not pull users away from another page.
+                if status.pid.is_some()
+                    && self
+                        .status
+                        .with_untracked(|v| v.as_ref().is_none_or(|old| old.pid.is_none()))
+                    && self.page.get_untracked() == Page::Overview
+                    && self.panel.with_untracked(Option::is_none)
+                {
+                    self.goto(Page::Proxies);
+                }
+                if self.status.with_untracked(|v| {
+                    v.as_ref().is_none_or(|old| {
+                        old.pid != status.pid || old.config.current() != status.config.current()
+                    })
+                }) {
+                    self.counts.set((None, None));
+                    self.expanded.set(None);
+                    self.show_hidden.set(false);
+                    self.delays.set(HashMap::new());
+                }
                 if status.pid.is_none() {
                     self.speed.set(Speed::default());
                     self.summary.set(Summary::default());
@@ -271,14 +301,17 @@ impl State {
             }
             Event::Summary(summary) => self.summary.set(summary),
             Event::Proxies(groups) => {
-                let names = groups.groups();
-                if !names.contains(&self.selected.get_untracked()) {
-                    self.selected
-                        .set(names.first().cloned().unwrap_or_default())
+                let names = groups.visible_groups(self.show_hidden.get_untracked());
+                self.counts.update(|counts| counts.0 = Some(names.len()));
+                if self.expanded.with_untracked(Option::is_none)
+                    && let Some(first) = names.first()
+                {
+                    self.expanded.set(Some(BTreeSet::from([first.clone()])));
                 }
                 self.groups.set(groups);
             }
             Event::Connections(snapshot) => {
+                self.summary.set(Summary::from(snapshot.as_ref()));
                 if self.page.get_untracked() == Page::Connections
                     && self.open.get_untracked()
                     && !self.minimized.get_untracked()
@@ -297,7 +330,10 @@ impl State {
                     })
                 }
             }
-            Event::Rules(rules) => self.rules.set(rules),
+            Event::Rules(rules) => {
+                self.counts.update(|counts| counts.1 = Some(rules.len()));
+                self.rules.set(rules);
+            }
             Event::Providers(providers) => self.providers.set(providers),
             Event::Delay(name, ms) => self.delays.update(|d| {
                 d.insert(name, ms);

@@ -72,7 +72,16 @@ fn window(state: ui::State) -> impl IntoElement {
         .title("Clash Party")
         .default_size(size(px(1120.), px(740.)))
         .restore_bounds(true)
-        .attributes(attrs)
+        .attributes(move || {
+            use nsh_core::desktop::WindowLevel;
+            let mut active = attrs.clone();
+            active.level = Some(if state.pinned.get() {
+                WindowLevel::Floating
+            } else {
+                WindowLevel::Normal
+            });
+            active
+        })
         .open(move || state.open.get())
         .on_open_change(move |e| state.open.set(e.open))
         .content(move || {

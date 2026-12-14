@@ -6,7 +6,9 @@ mod library;
 mod local;
 mod mcp;
 mod overview;
+mod proxies;
 mod settings;
+mod sidebar;
 mod state;
 mod style;
 #[cfg(test)]
@@ -72,7 +74,7 @@ impl Page {
             Self::Dns => "M4 4h16v6H4zM4 14h16v6H4zM7 7h1M7 17h1",
             Self::Sniffer => "M3 10a7 7 0 1 0 14 0 7 7 0 1 0-14 0M15 15l6 6M7 10h2l1-2 2 4 1-2",
             Self::Settings => {
-                "M4 7h5M13 7h7M4 17h8M16 17h4M9 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M12 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0"
+                "M9 3l1-1h4l1 3 3 1 2-1 2 4-2 2v2l2 2-2 4-3-1-2 1-1 3h-4l-1-3-3-1-2 1-2-4 2-2v-2L2 9l2-4 3 1 2-1zM9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0"
             }
         }
     }
@@ -82,7 +84,7 @@ impl Page {
             Self::Overview => overview::page(s),
             Self::Profiles => library::library(s, Kind::Profile),
             Self::Overrides => library::library(s, Kind::Override),
-            Self::Proxies => activity::proxies(s),
+            Self::Proxies => proxies::page(s),
             Self::Connections => activity::connections(s),
             Self::Logs => activity::logs(s),
             Self::Rules => activity::rules(s),
@@ -175,6 +177,7 @@ fn modes(s: State) -> View {
         .children(MODES.map(|(key, title)| {
             let active = move || s.config().is_some_and(|c| c.control["mode"] == key);
             control(title, move || s.set_mode(key))
+                .accessibility_state(move || selected_state(active()))
                 .flex_1()
                 .h(px(30.))
                 .items_center()
@@ -189,106 +192,63 @@ fn modes(s: State) -> View {
         }))
 }
 
-fn tile(s: State, page: Page) -> View {
-    let current = move || s.page.get() == page;
-    let tone = move || if current() { accent() } else { ink() };
-    let mut line = row().gap(px(5.)).child(icon(page.path(), 17., tone));
-    if matches!(page, Page::Proxy | Page::Tun | Page::Dns | Page::Sniffer) {
-        let active = move || match page {
-            Page::Proxy => s.system_proxy(),
-            Page::Tun => s.tun(),
-            Page::Dns => s.status.with(|st| {
-                st.as_ref()
-                    .is_some_and(|v| v.config.app["controlDns"] == true && !v.dns_guarded)
-            }),
-            _ => s.config().is_some_and(|c| {
-                c.app["controlSniff"] == true && c.control["sniffer"]["enable"] == true
-            }),
-        };
-        line = line.child(spacer()).child(
-            secondary(move || if active() { "开" } else { "关" })
-                .text_color(move || if active() { good() } else { muted() }),
-        );
-    }
-    let name = if page == Page::Rules {
-        "路由规则"
-    } else {
-        page.title()
-    };
-    control(name, move || s.goto(page))
-        .flex_1()
-        .gap(px(5.))
-        .px(px(10.))
-        .py(px(7.))
-        .rounded(px(11.))
-        .bg(move || if current() { tint() } else { surface() })
-        .border_color(move || if current() { accent() } else { surface() })
-        .hover(|st| st.bg(hover()))
-        .child(line)
-        .child(
-            label(page.title())
-                .text_size(px(12.5))
-                .text_color(tone)
-                .font_weight(FontWeight::MEDIUM),
-        )
-}
-
-fn rail_view(s: State) -> View {
-    use Page::*;
-    let mut nav = view().gap(px(7.)).pb_2().child(modes(s));
-    for pair in [
-        [Proxy, Tun],
-        [Overview, Profiles],
-        [Proxies, Rules],
-        [Overrides, Providers],
-        [Connections, Traffic],
-        [Core, Dns],
-        [Sniffer, Logs],
-    ] {
-        nav = nav.child(
-            row()
-                .gap(px(7.))
-                .items_stretch()
-                .children(pair.map(|page| tile(s, page))),
-        );
-    }
-    nav = nav.child(row().child(tile(s, Settings)));
-    let app_icon = logo(false);
-    view()
-        .w(px(224.))
-        .h_full()
-        .px(px(13.))
-        .pb(px(13.))
-        .gap(px(11.))
-        .bg(rail())
+fn titlebar(s: State, page: Page) -> View {
+    row()
+        .window_drag(true)
+        .h(px(41.))
         .flex_shrink_0()
+        .pl(px(10.))
+        .pr(px(5.))
+        .gap(px(3.))
+        .border_b_1()
+        .border_color(border())
         .child(
-            view()
-                .h(px(if cfg!(target_os = "macos") { 30. } else { 4. }))
-                .window_drag(true),
+            heading(if page == Page::Proxies {
+                "代理组与节点"
+            } else {
+                page.title()
+            })
+            .text_size(px(14.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .flex_1()
+            .truncate(),
+        )
+        .child(when(
+            move || page == Page::Proxies,
+            move || proxies::options(s),
+        ))
+        .child(when(move || s.busy.get(), || secondary("处理中…")))
+        .child(
+            when(
+                move || s.running(),
+                move || {
+                    icon_button("停止内核", "M6 6h12v12H6z", muted(), move || {
+                        s.start_stop()
+                    })
+                },
+            )
+            .otherwise(move || {
+                button("启动内核", move || s.start_stop())
+                    .min_h(px(28.))
+                    .py(px(2.))
+                    .text_color(accent())
+            }),
         )
         .child(
-            row()
-                .window_drag(true)
-                .px_1()
-                .child(image(app_icon).size(px(32.)))
-                .child(
-                    heading("Clash Party")
-                        .text_size(px(18.))
-                        .font_weight(FontWeight::BOLD),
-                ),
-        )
-        .child(scroll().flex_1().child(nav))
-        .child(
-            row()
-                .justify_between()
-                .px_1()
-                .child(
-                    secondary(move || format!("↓ {}", rate(s.speed.get().down))).text_color(good()),
-                )
-                .child(
-                    secondary(move || format!("↑ {}", rate(s.speed.get().up))).text_color(accent()),
-                ),
+            icon_button(
+                "窗口置顶",
+                "M9 3h6M10 3l-1 8-3 3v1h12v-1l-3-3-1-8M12 15v6",
+                move || if s.pinned.get() { accent() } else { ink() },
+                move || s.pinned.update(|v| *v = !*v),
+            )
+            .accessibility_state(move || nsh_core::AccessibilityState {
+                pressed: Some(if s.pinned.get() {
+                    nsh_core::Checked::True
+                } else {
+                    nsh_core::Checked::False
+                }),
+                ..Default::default()
+            }),
         )
 }
 
@@ -300,20 +260,24 @@ pub(crate) fn shell(s: State) -> View {
         .flex_row()
         .child(when(
             move || s.panel.with(|p| p.is_none()),
-            move || rail_view(s),
+            move || sidebar::rail_view(s),
         ))
         .child(
             view()
                 .flex_1()
                 .h_full()
-                .px(px(23.))
-                .pb(px(17.))
-                .gap(px(14.))
-                .child(
-                    view()
-                        .h(px(if cfg!(target_os = "macos") { 25. } else { 4. }))
-                        .window_drag(true),
-                )
+                .min_w(px(0.))
+                .pt(move || {
+                    px(if s.panel.with(Option::is_some) && cfg!(target_os="macos") {
+                        30.
+                    } else {
+                        0.
+                    })
+                })
+                .child(when(
+                    move || s.panel.with(Option::is_none) && !s.offline.get(),
+                    move || dynamic(move || titlebar(s, s.page.get())),
+                ))
                 .child(dynamic(move || {
                     if let Some((id, details)) = s.approval.get() {
                         return card()
@@ -358,43 +322,14 @@ pub(crate) fn shell(s: State) -> View {
                             })).child(button("退出",move||s.quit())))
                     }
                     if let Some(panel) = s.panel.get() {
-                        return forms::panel(s, panel);
+                        return forms::panel(s, panel).p(px(14.));
                     }
                     let page = s.page.get();
+                    let margin = if page == Page::Proxies { 7. } else { 14. };
                     view()
                         .flex_1()
-                        .gap(px(18.))
-                        .child(
-                            row()
-                                .window_drag(true)
-                                .child(
-                                    heading(page.title())
-                                        .text_size(px(23.))
-                                        .font_weight(FontWeight::BOLD),
-                                )
-                                .child(spacer())
-                                .child(when(move || s.busy.get(), || secondary("处理中…")))
-                                .child(
-                                    secondary(move || {
-                                        s.status.with(|v| match v {
-                                            Some(st) => st
-                                                .version
-                                                .as_ref()
-                                                .map(|v| format!("Mihomo {v} · 运行中"))
-                                                .unwrap_or_else(|| "内核已停止".into()),
-                                            None => "正在读取配置".into(),
-                                        })
-                                    })
-                                    .text_color(move || if s.running() { good() } else { muted() }),
-                                )
-                                .child(dynamic(move || {
-                                    if s.running() {
-                                        button("停止内核", move || s.start_stop())
-                                    } else {
-                                        primary_button("启动内核", move || s.start_stop())
-                                    }
-                                })),
-                        )
+                        .min_h(px(0.))
+                        .p(px(margin))
                         .child(when(
                             move || s.status.with(|v| v.is_some()),
                             move || page.content(s),

@@ -1,14 +1,14 @@
 use super::*;
 use crate::{
     engine::{
-        api::{Connection, Connections, Metadata, Proxies, Proxy, Rule},
+        api::{Connection, Connections, Delay, Metadata, Proxies, Proxy, Rule},
         events::{Event, Log, Provider, Status},
     },
     storage::Workspace,
 };
 use nsh_engine::{EngineConfig, Root};
 use nsh_testing::Headless;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 // Use the same sidebar and pages as the app, without starting any service.
 #[component]
@@ -41,16 +41,46 @@ fn RunningFixture() -> impl IntoElement {
                 "Test group".into(),
                 Proxy {
                     kind: "Selector".into(),
-                    all: vec!["Example A".into(), "Example B".into()],
+                    all: [
+                        "Example A",
+                        "Example B",
+                        "Example C",
+                        "Example D",
+                        "Example E",
+                        "Example F",
+                    ]
+                    .map(str::to_owned)
+                    .into(),
                     now: "Example A".into(),
                     ..Default::default()
                 },
             );
-            for member in ["Example A", "Example B"] {
+            groups.proxies.insert(
+                "Video".into(),
+                Proxy {
+                    kind: "Fallback".into(),
+                    now: "Example B".into(),
+                    all: vec!["Example B".into(), "Example A".into()],
+                    ..Default::default()
+                },
+            );
+            groups.proxies.insert(
+                "Private".into(),
+                Proxy {
+                    kind: "Selector".into(),
+                    now: "Endpoint 4921".into(),
+                    all: (0..5000).map(|i| format!("Endpoint {i}")).collect(),
+                    hidden: true,
+                    ..Default::default()
+                },
+            );
+            for (member, ms) in [("Example A", 78), ("Example B", 43), ("Example C", 0)] {
                 groups.proxies.insert(
                     member.into(),
                     Proxy {
-                        kind: "Direct".into(),
+                        kind: "AnyTLS".into(),
+                        udp: true,
+                        history: vec![Delay { delay: ms }],
                         ..Default::default()
                     },
                 );
@@ -110,13 +140,115 @@ fn RunningFixture() -> impl IntoElement {
     crate::window(s)
 }
 
-#[test]
-fn native_lists_filter_pause_and_clear() -> Result<(), String> {
+fn fixture(width: f32, height: f32) -> Headless {
     let mut config = EngineConfig::new(Root::of::<RunningFixture>());
     config.environment.os = nsh_core::platform::Os::MacOs;
     config.environment.idiom = nsh_core::platform::Idiom::Desktop;
-    config.environment.window = size(px(1120.), px(740.));
-    let mut app = Headless::start(config).unwrap();
+    config.environment.window = size(px(width), px(height));
+    config.viewport = config.environment.window;
+    Headless::start(config).unwrap()
+}
+
+#[test]
+fn proxy_grid_uses_available_width() -> Result<(), String> {
+    for (w, h, cols) in [
+        (892., 600., 2),
+        (1120., 740., 3),
+        (1360., 820., 4),
+        (1600., 950., 5),
+    ] {
+        let mut app = fixture(w, h);
+        app.wait_for("停止内核")?;
+        app.set_viewport(size(px(w), px(h)))?;
+        app.press("代理组")?;
+        app.wait_for("Example F")?;
+        let mut cells = vec![];
+        for name in 'A'..='F' {
+            let cell = app
+                .screen()
+                .layout(&format!("label:选择 Test group · Example {name}"))?
+                .unwrap();
+            assert!(!cell.clipped && !cell.hidden, "{w} {name} {cell:?}");
+            cells.push(cell.bounds);
+        }
+        let first = cells[0];
+        assert!(first.size.width.0 >= 180., "{first:?}");
+        assert_eq!(cells[cols - 1].origin.y, first.origin.y, "{w} {cells:?}");
+        assert!(cells[cols].origin.y > first.origin.y, "{w} {cells:?}");
+        assert_eq!(cells[cols].origin.x, first.origin.x);
+        assert_eq!(cells[cols].size.width, first.size.width);
+        let test = app
+            .screen()
+            .layout("label:测速 Test group · Example A")?
+            .unwrap()
+            .bounds;
+        assert!(
+            test.origin.x > first.origin.x
+                && test.origin.x.0 + test.size.width.0 <= first.origin.x.0 + first.size.width.0
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn proxy_grid_can_expand_search_locate_and_show_hidden() -> Result<(), String> {
+    let mut app = fixture(1120., 740.);
+    app.wait_for("停止内核")?;
+    app.wait_for("代理组与节点")?;
+    app.wait_for("超时")?;
+    app.wait_for("78")?;
+    app.wait_for("测试")?;
+    app.press("label:展开 Video")?;
+    app.wait_for("label:选择 Video · Example B")?;
+    app.wait_for("label:选择 Test group · Example A")?;
+    app.press("label:搜索 Test group")?;
+    app.type_text("label:搜索代理节点", "example a")?;
+    app.wait_for_gone("label:选择 Test group · Example B", Duration::from_secs(1))?;
+    app.wait_for("label:选择 Video · Example B")?;
+    app.press("关闭节点搜索")?;
+    app.wait_for("label:选择 Test group · Example B")?;
+    app.press("label:折叠 Test group")?;
+    app.wait_for_gone("label:选择 Test group · Example B", Duration::from_secs(1))?;
+    app.press("label:定位当前节点 Test group")?;
+    app.wait_for("label:选择 Test group · Example A")?;
+    assert!(app.screen().layout("label:展开 Private")?.is_none());
+    app.press("label:节点显示设置")?;
+    app.wait_for("信息模式")?;
+    app.press("显示隐藏代理组")?;
+    app.wait_for("label:展开 Private")?;
+    app.press_key("Escape")?;
+    app.press("label:定位当前节点 Private")?;
+    app.wait_for("label:选择 Private · Endpoint 4921")?;
+    assert!(
+        app.screen().texts().len() < 500,
+        "grid must stay virtualized"
+    );
+    Ok(())
+}
+
+#[test]
+fn sidebar_actions_keep_the_title_in_place() -> Result<(), String> {
+    let mut app = fixture(1120., 740.);
+    app.wait_for("代理组与节点")?;
+    let title = app.screen().layout("代理组与节点")?.unwrap();
+    // This fixture has no client. The nested switch should report that
+    // error in place, without opening the surrounding card's settings.
+    app.press("label:系统代理开关")?;
+    app.wait_for("后台服务没有启动")?;
+    assert_eq!(app.screen().layout("代理组与节点")?, Some(title));
+    app.press("关闭")?;
+    app.press("label:系统代理")?;
+    app.wait_for("代理开关")?;
+    app.press("label:订阅聚合")?;
+    app.wait_for("保存聚合")?;
+    app.press("返回")?;
+    app.wait_for("添加订阅")?;
+    Ok(())
+}
+
+#[test]
+fn native_lists_filter_pause_and_clear() -> Result<(), String> {
+    let mut app = fixture(1120., 740.);
     app.wait_for("停止内核")?;
     app.press("代理组")?;
     app.wait_for("Example B")?;

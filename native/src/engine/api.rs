@@ -33,6 +33,7 @@ pub struct Proxy {
     #[serde(rename = "type")]
     pub kind: String,
     pub now: String,
+    pub fixed: Option<String>,
     pub all: Vec<String>,
     pub alive: Option<bool>,
     pub hidden: bool,
@@ -54,6 +55,10 @@ pub struct Proxies {
 
 impl Proxies {
     pub fn groups(&self) -> Vec<String> {
+        self.visible_groups(false)
+    }
+
+    pub fn visible_groups(&self, show_hidden: bool) -> Vec<String> {
         let mut groups = vec![];
         let mut seen = std::collections::HashSet::new();
         if let Some(root) = self.proxies.get("GLOBAL") {
@@ -61,7 +66,7 @@ impl Proxies {
                 if self
                     .proxies
                     .get(name)
-                    .is_some_and(|p| !p.all.is_empty() && !p.hidden)
+                    .is_some_and(|p| !p.all.is_empty() && (show_hidden || !p.hidden))
                     && seen.insert(name.as_str())
                 {
                     groups.push(name.clone())
@@ -69,7 +74,7 @@ impl Proxies {
             }
         }
         for (name, p) in &self.proxies {
-            if !p.hidden && !p.all.is_empty() && seen.insert(name.as_str()) {
+            if (show_hidden || !p.hidden) && !p.all.is_empty() && seen.insert(name.as_str()) {
                 groups.push(name.clone());
             }
         }
