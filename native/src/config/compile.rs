@@ -1,0 +1,501 @@
+use super::{Document, Draft, Kind, array, parse, string, validate_profile};
+use crate::storage::Workspace;
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    net::IpAddr,
+    time::{Duration, Instant},
+};
+
+const SMART: &str = "smart-core-override";
+const EXCLUDE: &str = "route-exclude-address";
+
+pub(crate) fn merge(target: &mut Value, patch: Value, overlay: bool) -> Result<()> {
+    let Value::Object(fields) = patch else {
+        anyhow::bail!("合并对象必须是映射")
+    };
+    if !target.is_object() {
+        *target = json!({})
+    }
+    for (mut key, value) in fields {
+        let prepend = overlay && value.is_array() && key.starts_with('+');
+        let append = overlay && value.is_array() && key.ends_with('+') && !prepend;
+        let replace = overlay && value.is_object() && key.ends_with('!');
+        if prepend {
+            key.remove(0);
+        }
+        if append || replace {
+            key.pop();
+        }
+        if overlay
+            && (value.is_array() || value.is_object())
+            && key.starts_with('<')
+            && key.ends_with('>')
+        {
+            key = key[1..key.len() - 1].to_owned();
+        }
+        let entry = &mut target[&key];
+        match value {
+            Value::Object(_) if !replace => merge(entry, value, overlay)?,
+            Value::Array(mut list) if prepend || append => {
+                if entry.is_null() {
+                    *entry = Value::Array(list);
+                    continue;
+                }
+                let existing = entry
+                    .as_array_mut()
+                    .with_context(|| format!("{key} 不是列表，无法追加"))?;
+                if prepend {
+                    list.append(existing);
+                    *existing = list
+                } else {
+                    existing.append(&mut list)
+                }
+            }
+            _ => *entry = value,
+        }
+    }
+    Ok(())
+}
+
+fn run_script(script: &str, input: Option<&Value>) -> Result<Value> {
+    ensure!(script.len() <= 2 * 1024 * 1024, "覆写脚本超过 2 MiB");
+    let rt = rquickjs::Runtime::new().map_err(|_| anyhow::anyhow!("无法创建脚本环境"))?;
+    rt.set_memory_limit(96 * 1024 * 1024);
+    rt.set_max_stack_size(512 * 1024);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    rt.set_interrupt_handler(Some(Box::new(move || Instant::now() > deadline)));
+    let ctx = rquickjs::Context::full(&rt).map_err(|_| anyhow::anyhow!("无法初始化脚本环境"))?;
+    let text = ctx
+        .with(|c| -> rquickjs::Result<String> {
+            c.eval::<(), _>(
+                "globalThis.console=Object.freeze({log(){},info(){},debug(){},warn(){},error(){}})",
+            )?;
+            let expr = if input.is_some() {
+                "JSON.stringify(main(JSON.parse(input)))"
+            } else {
+                "typeof main === 'function' ? '{}' : ''"
+            };
+            let source = format!("(function(input){{\n{script}\n;return {expr};\n}})");
+            let fun: rquickjs::Function = c.eval(source)?;
+            fun.call((input.map(ToString::to_string).unwrap_or_default(),))
+        })
+        .map_err(|_| anyhow::anyhow!("JavaScript 覆写失败，请检查脚本、内存和执行时间"))?;
+    let out: Value = serde_json::from_str(&text).context("脚本需要定义 main(config) 并返回配置")?;
+    ensure!(out.is_object(), "脚本需要返回一个配置对象");
+    Ok(out)
+}
+
+pub(super) fn check_script(script: &str) -> Result<()> {
+    run_script(script, None).map(drop)
+}
+
+pub(super) fn validate_rules(edits: &Value) -> Result<()> {
+    for key in ["prepend", "append", "delete"] {
+        if let Some(list) = edits.get(key) {
+            ensure!(
+                list.as_array()
+                    .is_some_and(|l| l.iter().all(Value::is_string)),
+                "{key} 应为规则字符串列表"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn apply_rules(profile: &mut Value, edits: &Value) -> Result<()> {
+    validate_rules(edits)?;
+    let mut rules = array(profile, "rules").to_vec();
+    for key in ["prepend", "append"] {
+        let append = key == "append";
+        let mut normal = vec![];
+        for rule in array(edits, key) {
+            if let Some((offset, rule)) = rule.as_str().and_then(|r| r.split_once(','))
+                && rule.contains(',')
+                && let Ok(n) = offset.trim().parse::<usize>()
+            {
+                let i = if append {
+                    rules.len().saturating_sub(n)
+                } else {
+                    n.min(rules.len())
+                };
+                rules.insert(i, json!(rule));
+            } else {
+                normal.push(rule.clone())
+            }
+        }
+        if append {
+            rules.append(&mut normal)
+        } else {
+            normal.append(&mut rules);
+            rules = normal
+        }
+    }
+    let deleted: HashSet<_> = array(edits, "delete")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    rules.retain(|v| !v.as_str().is_some_and(|s| deleted.contains(s)));
+    profile["rules"] = Value::Array(rules);
+    Ok(())
+}
+
+fn smart(profile: &mut Value, app: &Value) -> Result<()> {
+    let mut groups = array(profile, "proxy-groups").to_vec();
+    let mut changes = HashMap::new();
+    let mut fallback = None;
+    ensure!(
+        profile["profile"].is_null() || profile["profile"].is_object(),
+        "无效的 profile"
+    );
+    profile["profile"]["smart-collector-size"] =
+        json!(app["smartCollectorSize"].as_u64().unwrap_or(100));
+    for group in &mut groups {
+        if matches!(string(group, "type"), "url-test" | "load-balance") {
+            let old = string(group, "name").to_owned();
+            group["type"] = json!("smart");
+            let new = if old.contains("(Smart Group)") {
+                old.clone()
+            } else {
+                format!("{old}(Smart Group)")
+            };
+            group["name"] = json!(new);
+            changes.insert(old, new);
+        }
+    }
+    if changes.is_empty() {
+        fallback = groups
+            .iter()
+            .find(|g| g["type"] == "smart")
+            .map(|g| string(g, "name").to_owned());
+        if fallback.is_none() {
+            let nodes: Vec<_> = array(profile, "proxies")
+                .iter()
+                .filter_map(|p| p["name"].as_str())
+                .collect();
+            if !nodes.is_empty() {
+                let mut name = "Smart Group".to_owned();
+                while groups.iter().any(|g| g["name"] == name) || nodes.contains(&name.as_str()) {
+                    name.push('+')
+                }
+                groups.insert(0, json!({"name":name,"type":"smart","proxies":nodes}));
+                fallback = Some(name);
+            }
+        }
+    }
+    for g in &mut groups {
+        if g["type"] == "smart" {
+            g["uselightgbm"] = json!(app["smartCoreUseLightGBM"] == true);
+            g["collectdata"] = json!(app["smartCoreCollectData"] == true);
+            if g["policy-priority"].is_null() {
+                g["policy-priority"] = json!("")
+            }
+        }
+        if let Some(nodes) = g.get_mut("proxies").and_then(Value::as_array_mut) {
+            for name in nodes {
+                if let Some(new) = name.as_str().and_then(|s| changes.get(s)) {
+                    *name = json!(new)
+                }
+            }
+        }
+    }
+    profile["proxy-groups"] = Value::Array(groups);
+    if let Some(rules) = profile.get_mut("rules").and_then(Value::as_array_mut) {
+        for rule in rules {
+            let Some(s) = rule.as_str().filter(|s| !s.contains("((")) else {
+                continue;
+            };
+            let mut fields: Vec<_> = s.split(',').map(str::trim).collect();
+            let start = if fields.first() == Some(&"MATCH") {
+                1
+            } else {
+                2
+            };
+            let Some(target) = fields
+                .iter_mut()
+                .skip(start)
+                .find(|s| !matches!(**s, "no-resolve" | "prefer-ipv6" | "force-remote-dns"))
+            else {
+                continue;
+            };
+            if matches!(
+                *target,
+                "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS" | "COMPATIBLE"
+            ) {
+                continue;
+            }
+            if let Some(new) = changes.get(*target).or(fallback.as_ref()) {
+                *target = new;
+                *rule = json!(fields.join(","));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn merge_control(
+    profile: &mut Value,
+    mut control: Value,
+    app: &Value,
+    smart: bool,
+    dns_guard: bool,
+) -> Result<()> {
+    let control_dns = app["controlDns"] == true && !dns_guard;
+    let fields = control.as_object_mut().context("无效的控制配置")?;
+    if !control_dns {
+        fields.remove("dns");
+        fields.remove("hosts");
+    }
+    if app["controlSniff"] != true {
+        fields.remove("sniffer");
+    }
+    if app["useNameserverPolicy"] != true
+        && let Some(dns) = control.get_mut("dns").and_then(Value::as_object_mut)
+    {
+        dns.shift_remove("nameserver-policy");
+    }
+    let mut exclude = Vec::new();
+    let mut seen = HashSet::new();
+    for tun in [&profile["tun"], &control["tun"]] {
+        for s in array(tun, EXCLUDE)
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if seen.insert(s.to_ascii_lowercase()) {
+                exclude.push(s.to_owned())
+            }
+        }
+    }
+    merge(profile, control, false)?;
+    if smart && profile["tun"]["enable"] == true {
+        for p in array(profile, "proxies") {
+            if let Ok(ip) = string(p, "server")
+                .trim_matches(['[', ']'])
+                .parse::<IpAddr>()
+            {
+                let cidr = format!("{ip}/{}", if ip.is_ipv4() { 32 } else { 128 });
+                if !seen.contains(&ip.to_string()) && seen.insert(cidr.clone()) {
+                    exclude.push(cidr)
+                }
+            }
+        }
+    }
+    profile["tun"][EXCLUDE] = json!(exclude);
+    if !control_dns && profile["dns"]["enable"] != true {
+        profile["tun"]["dns-hijack"] = json!([])
+    }
+    let m = profile.as_object_mut().context("配置格式错误")?;
+    // The app owns one local IPC endpoint. A downloaded subscription must
+    // never publish an additional API or install a web dashboard.
+    for k in [
+        "external-controller",
+        "external-controller-unix",
+        "external-controller-pipe",
+        "external-controller-tls",
+        "external-controller-cors",
+        "external-ui",
+        "external-ui-url",
+        "external-doh-server",
+        "secret",
+    ] {
+        m.shift_remove(k);
+    }
+    if array(profile, "lan-allowed-ips").is_empty() {
+        profile
+            .as_object_mut()
+            .unwrap()
+            .shift_remove("lan-allowed-ips");
+    }
+    Ok(())
+}
+
+impl Draft {
+    pub(super) fn profile(&self, ws: &Workspace, id: &str) -> Result<Value> {
+        let item = self.catalog.item(Kind::Profile, id)?;
+        if super::aggregate::is_aggregate(item) {
+            return self.materialize(ws, &super::aggregate::sources(item)?);
+        }
+        let raw = self
+            .file(ws, &self.catalog.path(&Document::Profile(id.to_owned()))?)?
+            .context("找不到当前订阅文件")?;
+        let profile = super::subscription::profile(&raw, item).context("当前订阅格式错误")?;
+        validate_profile(&profile)?;
+        Ok(profile)
+    }
+
+    pub fn compile(&self, ws: &Workspace) -> Result<Value> {
+        self.compile_status(ws).map(|(cfg, _)| cfg)
+    }
+
+    pub(crate) fn compile_status(&self, ws: &Workspace) -> Result<(Value, bool)> {
+        let c = &self.catalog;
+        c.validate()?;
+        let id = c.current();
+        let (mut profile, attached) = if id.is_empty() || id == "default" {
+            (json!({"proxies":[],"proxy-groups":[],"rules":[]}), &[][..])
+        } else {
+            let current = c.item(Kind::Profile, id)?;
+            (self.profile(ws, id)?, array(current, "override"))
+        };
+        let guard = c.app["disableDnsOverrideGuard"] != true
+            && [
+                "proxy-server-nameserver",
+                "proxy-server-nameserver-policy",
+                "nameserver-policy",
+            ]
+            .iter()
+            .any(|key| {
+                let v = &profile["dns"][key];
+                match v {
+                    Value::Array(a) => !a.is_empty(),
+                    Value::Object(o) => !o.is_empty(),
+                    Value::String(s) => !s.trim().is_empty(),
+                    _ => false,
+                }
+            });
+        let mut seen = HashSet::new();
+        let global = c
+            .items(Kind::Override)
+            .iter()
+            .filter(|i| i["global"] == true)
+            .map(|i| string(i, "id"));
+        for ov in global.chain(attached.iter().filter_map(Value::as_str)) {
+            if !seen.insert(ov) || ov == SMART {
+                continue;
+            }
+            let item = c.item(Kind::Override, ov)?;
+            let path = c.path(&Document::Override(ov.to_owned()))?;
+            let source = self.file(ws, &path)?.context("覆写文件不存在")?;
+            if item["ext"] == "js" {
+                profile = run_script(&source, Some(&profile))?
+            } else {
+                merge(&mut profile, parse(&source)?, true)?;
+            }
+        }
+        let rule = if id.is_empty() { "default" } else { id };
+        if let Some(text) = self.file(ws, &c.path(&Document::Rules(rule.to_owned()))?)? {
+            apply_rules(&mut profile, &parse(&text)?)?;
+        }
+        let use_smart = c.core() == "mihomo-smart" && c.app["enableSmartOverride"] != false;
+        if use_smart {
+            smart(&mut profile, &c.app)?
+        }
+        merge_control(&mut profile, c.control.clone(), &c.app, use_smart, guard)?;
+        Ok((profile, guard && c.app["controlDns"] == true))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Catalog;
+    #[test]
+    fn merge_order_rules_and_exclusions() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ws = Workspace::open(dir.path().into())?;
+        let mut d = Catalog::load(&ws)?.draft();
+        let id=d.add(Kind::Profile,json!({"name":"demo"}),"proxies: []\nrules: [old]\ntun:\n  route-exclude-address: [10.0.0.0/8]\nexternal-controller: '0.0.0.0:9000'\n".into())?;
+        let ov = d.add(
+            Kind::Override,
+            json!({"name":"test","global":true,"ext":"yaml"}),
+            "rules+: [second]\n+rules: [first]\ntun:\n  route-exclude-address+: [10.1.0.0/16]\n"
+                .into(),
+        )?;
+        d.attach(&ov, &id, true)?;
+        d.catalog.control["tun"][EXCLUDE] = json!(["10.0.0.0/8", "192.168.0.0/16"]);
+        d.edit(
+            &Document::Rules(id),
+            "delete: [old]\nappend: ['1,MATCH,DIRECT']\n".into(),
+        )?;
+        let out = d.compile(&ws)?;
+        assert_eq!(out["rules"], json!(["first", "MATCH,DIRECT", "second"]));
+        assert_eq!(
+            out["tun"][EXCLUDE],
+            json!(["10.0.0.0/8", "10.1.0.0/16", "192.168.0.0/16"])
+        );
+        assert!(out.get("external-controller").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn detach_does_not_create_null_references() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ws = Workspace::open(dir.path().into())?;
+        let before = Catalog::load(&ws)?;
+        let mut draft = before.draft();
+        let linked = draft.add(Kind::Profile, json!({"name":"linked"}), "rules: []".into())?;
+        let other = draft.add(Kind::Profile, json!({"name":"other"}), "rules: []".into())?;
+        let overlay = draft.add(
+            Kind::Override,
+            json!({"name":"test","ext":"yaml"}),
+            "rules+: ['MATCH,DIRECT']".into(),
+        )?;
+        draft.attach(&overlay, &linked, true)?;
+        draft.remove(Kind::Override, &overlay)?;
+        draft.save_indices(&before)?;
+        assert!(
+            draft
+                .catalog
+                .item(Kind::Profile, &other)?
+                .get("override")
+                .is_none()
+        );
+        assert!(array(draft.catalog.item(Kind::Profile, &linked)?, "override").is_empty());
+        assert_eq!(draft.compile(&ws)?["rules"], json!([]));
+        Ok(())
+    }
+
+    #[test]
+    fn protects_subscription_nameservers_and_rejects_invalid_tun() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ws = Workspace::open(dir.path().into())?;
+        let mut d = Catalog::load(&ws)?.draft();
+        d.catalog.app["controlDns"] = json!(true);
+        d.add(Kind::Profile,json!({"name":"dns"}),"rules: ['MATCH,DIRECT']\ndns:\n  enable: true\n  proxy-server-nameserver: [192.0.2.53]\n".into())?;
+        let (protected, guard) = d.compile_status(&ws)?;
+        assert!(guard);
+        assert_eq!(protected["dns"]["proxy-server-nameserver"][0], "192.0.2.53");
+        d.catalog.app["controlDns"] = json!(false);
+        let (untouched, guard) = d.compile_status(&ws)?;
+        assert!(!guard);
+        assert_eq!(untouched["dns"], protected["dns"]);
+        d.catalog.app["controlDns"] = json!(true);
+        d.catalog.app["disableDnsOverrideGuard"] = json!(true);
+        let (custom, guard) = d.compile_status(&ws)?;
+        assert!(!guard);
+        assert_eq!(
+            custom["dns"]["proxy-server-nameserver"],
+            d.catalog.control["dns"]["proxy-server-nameserver"]
+        );
+        d.catalog.control["tun"] = json!(false);
+        assert!(d.compile(&ws).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn scripts_are_isolated_and_require_config() -> Result<()> {
+        let cfg = json!({"rules":[]});
+        let result = run_script(
+            "function main(c){console.log('test'); c.rules.push('MATCH,DIRECT'); return c}",
+            Some(&cfg),
+        )?;
+        assert_eq!(result["rules"][0], "MATCH,DIRECT");
+        assert!(run_script("function main(){return null}", Some(&cfg)).is_err());
+        assert!(run_script("function main(c){require('fs');return c}", Some(&cfg)).is_err());
+        Ok(())
+    }
+    #[test]
+    fn smart_updates_names_and_references() -> Result<()> {
+        let mut profile = json!({"proxy-groups":[{"name":"A","type":"url-test"},{"name":"B","type":"select","proxies":["A"]}],"rules":["MATCH,A","MATCH,DIRECT"]});
+        smart(&mut profile, &json!({}))?;
+        assert_eq!(profile["proxy-groups"][1]["proxies"][0], "A(Smart Group)");
+        assert_eq!(
+            profile["rules"],
+            json!(["MATCH,A(Smart Group)", "MATCH,DIRECT"])
+        );
+        Ok(())
+    }
+}

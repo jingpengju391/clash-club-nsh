@@ -1,0 +1,155 @@
+use super::{
+    api::{Connections, Proxies, Rule, Speed},
+    usage::{Dimension, Range, Report},
+};
+use crate::config::{Catalog, Document, Kind, local, wireguard::Fields};
+use serde_json::Value;
+use std::{path::PathBuf, sync::Arc};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Page {
+    #[default]
+    Overview,
+    Profiles,
+    Proxies,
+    Connections,
+    Traffic,
+    Rules,
+    Providers,
+    Logs,
+    Overrides,
+    Core,
+    Proxy,
+    Tun,
+    Dns,
+    Sniffer,
+    Settings,
+}
+
+#[derive(Clone)]
+pub struct Status {
+    pub config: Arc<Catalog>,
+    pub version: Option<String>,
+    pub pid: Option<u32>,
+    pub system_proxy: bool,
+    pub dns_guarded: bool,
+    pub root: PathBuf,
+    pub revision: u64,
+}
+
+#[derive(Clone)]
+pub struct Editor {
+    pub document: Document,
+    pub text: String,
+    pub revision: u64,
+}
+
+#[derive(Clone)]
+pub enum Change {
+    Set(Value),
+    Settings(Value),
+    SelectProfile(String),
+    Add(Kind, Value, String),
+    Aggregate {
+        original: Option<Value>,
+        name: String,
+        sources: Vec<crate::config::aggregate::Source>,
+    },
+    Rename(Kind, String, String),
+    Source(Kind, String, u64, Value),
+    Remove(Kind, String),
+    Move(Kind, String, isize),
+    Attach {
+        id: String,
+        profile: String,
+        enabled: bool,
+    },
+    Global(String, bool),
+    Write(Editor),
+    WireGuard {
+        fields: Fields,
+        name: String,
+        global: bool,
+        profile: Option<String>,
+    },
+}
+
+#[derive(Clone)]
+pub enum Action {
+    McpDecision(u64, bool),
+    Start,
+    Stop,
+    Restart,
+    Reload,
+    Check,
+    SystemProxy(bool),
+    Change(Change),
+    View(Option<Page>),
+    Refresh,
+    Read(Document),
+    BrowseLocal(String, local::Section),
+    EditLocal(local::Target, local::Operation),
+    Fetch(Kind, Value),
+    RefreshItem(Kind, String),
+    SelectProxy(String, String),
+    Unfix(String),
+    Delay(Vec<String>),
+    Close(Option<String>),
+    ToggleRule(usize, bool),
+    UpdateProvider(String, String),
+    UpdateGeo,
+    Usage(Range, Dimension),
+    DecodeQr(Vec<u8>),
+    Import(PathBuf),
+    Backup(PathBuf),
+    Upload,
+    Restore,
+    DnsQuery(String, String),
+}
+
+impl Action {
+    pub fn quiet(&self) -> bool {
+        matches!(self, Self::View(_) | Self::Usage(_, _) | Self::Read(_))
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct Provider {
+    pub name: String,
+    pub kind: String,
+    pub driver: String,
+    pub count: usize,
+    pub updated: String,
+}
+
+#[derive(Default, Clone)]
+pub struct Log {
+    pub time: String,
+    pub level: String,
+    pub text: String,
+}
+
+pub enum Event {
+    Approval(Option<(u64, String)>),
+    Ready(Status),
+    Editor(Editor),
+    Local(Arc<local::List>),
+    Proxies(Arc<Proxies>),
+    Rules(Arc<Vec<Rule>>),
+    Providers(Arc<Vec<Provider>>),
+    Summary(super::api::Summary),
+    Connections(Arc<Connections>),
+    Speed(Speed),
+    Log(Log),
+    Delay(String, u32),
+    DelaysDone,
+    Usage(Arc<Report>),
+    Qr(String),
+    DnsResult(String),
+    Notice(String),
+    Failure(String),
+    Fetched(Kind),
+    Saved,
+    Busy(bool),
+    Exited,
+}

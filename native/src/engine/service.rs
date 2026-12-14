@@ -1,0 +1,969 @@
+use super::{
+    api::{Api, Connections, Proxies, Summary},
+    events::{Action, Change, Editor, Event, Page, Provider, Status},
+    process::{CoreFiles, Process},
+    proxy::Lease,
+    streams::{Sample, Streams},
+    usage::{Counters, Dimension, Range, Recorder},
+};
+use crate::{
+    config::{
+        Catalog, Draft, Kind, array, backup, local, now, string,
+        subscription::{self, Download},
+        wireguard,
+    },
+    storage::{self, Workspace},
+};
+use anyhow::{Context, Result, ensure};
+use futures_util::{StreamExt, stream};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinHandle,
+};
+
+/// One writer for all mutations, including scheduled updates and MCP. UI
+/// tasks only pass messages, so file IO and IPC never run on the NSH thread.
+#[derive(Clone)]
+pub struct Client {
+    actions: mpsc::Sender<Action>,
+    stop: watch::Sender<bool>,
+    done: watch::Receiver<bool>,
+}
+
+impl Client {
+    pub fn start(root: PathBuf, assets: PathBuf) -> Result<(Self, mpsc::Receiver<Event>)> {
+        let (actions, commands) = mpsc::channel(32);
+        let (events, rx) = mpsc::channel(48);
+        let (stop, shutdown) = watch::channel(false);
+        let (finished, done) = watch::channel(false);
+        std::thread::Builder::new()
+            .name("party-service".into())
+            .spawn(move || {
+                let run = || -> Result<()> {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()?;
+                    rt.block_on(async {
+                        let ws = Workspace::open(root)?;
+                        let mut service = Service::new(ws, assets, events.clone())?;
+                        tokio::select! {
+                            biased;
+                            _ = shutdown_requested(shutdown) => {},
+                            _ = service.run(commands) => {},
+                        }
+                        service.stop().await?;
+                        Ok(())
+                    })
+                };
+                if let Err(e) = run() {
+                    let _ = events.try_send(Event::Failure(format!("{e:#}")));
+                }
+                let _ = finished.send(true);
+                let _ = events.try_send(Event::Exited);
+            })?;
+        Ok((
+            Self {
+                actions,
+                stop,
+                done,
+            },
+            rx,
+        ))
+    }
+
+    pub fn send(&self, cmd: Action) -> Result<()> {
+        self.actions
+            .try_send(cmd)
+            .map_err(|_| anyhow::anyhow!("后台正在处理其他操作，请稍后重试"))
+    }
+    pub async fn shutdown(&self) {
+        self.stop.send_replace(true);
+        let mut done = self.done.clone();
+        let _ = done.wait_for(|finished| *finished).await;
+    }
+}
+
+async fn shutdown_requested(mut signal: watch::Receiver<bool>) {
+    let _ = signal.wait_for(|stopping| *stopping).await;
+}
+
+pub(super) struct Service {
+    pub ws: Workspace,
+    pub catalog: Catalog,
+    pub assets: PathBuf,
+    pub process: Option<Process>,
+    pub revision: u64,
+    pub page: Option<Page>,
+    pub events: mpsc::Sender<Event>,
+    dns_guarded: bool,
+    pub(super) mcp: super::mcp::Bridge,
+    pub(super) proxy: Option<Lease>,
+    streams: Streams,
+    sample_tx: mpsc::Sender<Sample>,
+    sample_rx: mpsc::Receiver<Sample>,
+    usage: Option<Recorder>,
+    record_from: i64,
+    report: (Range, Dimension),
+    delay: Option<JoinHandle<()>>,
+    updating: HashSet<String>,
+    retry_at: HashMap<String, i64>,
+    download_tx: mpsc::Sender<Fetched>,
+    download_rx: mpsc::Receiver<Fetched>,
+}
+
+struct Fetched {
+    kind: Kind,
+    item: Value,
+    result: Result<Download>,
+    automatic: bool,
+}
+
+impl Service {
+    fn new(ws: Workspace, assets: PathBuf, events: mpsc::Sender<Event>) -> Result<Self> {
+        let catalog = Catalog::load(&ws)?;
+        let (sample_tx, sample_rx) = mpsc::channel(6);
+        let (download_tx, download_rx) = mpsc::channel(2);
+        Ok(Self {
+            ws,
+            assets,
+            catalog,
+            revision: 1,
+            process: None,
+            page: Some(Page::Overview),
+            events,
+            dns_guarded: false,
+            mcp: super::mcp::Bridge::new()?,
+            proxy: None,
+            streams: Streams::default(),
+            sample_tx,
+            sample_rx,
+            usage: None,
+            record_from: now(),
+            report: Default::default(),
+            delay: None,
+            updating: HashSet::new(),
+            retry_at: HashMap::new(),
+            download_tx,
+            download_rx,
+        })
+    }
+
+    pub fn api(&self) -> Result<&Api> {
+        Ok(&self.process.as_ref().context("请先启动内核")?.api)
+    }
+
+    async fn run(&mut self, mut actions: mpsc::Receiver<Action>) {
+        self.mcp_init().await;
+        self.status().await;
+        if self.catalog.app["autoStartCore"] == true && self.catalog.has_profile() {
+            let result = self.start().await;
+            self.respond(result).await;
+        }
+        let mut schedule = tokio::time::interval(Duration::from_secs(60));
+        schedule.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                action=actions.recv()=>{
+                    let Some(action)=action else{break};
+                    if let Action::McpDecision(id,accept)=action {
+                        self.mcp_decide(id,accept).await;
+                        continue
+                    }
+                    let busy=!action.quiet();
+                    if busy{self.emit(Event::Busy(true)).await}
+                    let result=self.handle(action).await;
+                    self.respond(result).await;
+                    if busy{self.emit(Event::Busy(false)).await}
+                }
+                _=async{self.process.as_mut().unwrap().wait().await},if self.process.is_some()=>{
+                    self.process.take();
+                    let _=self.stop().await;
+                    self.status().await;
+                    self.emit(Event::Failure("内核意外退出，请检查配置或端口占用后重启".into())).await;
+                }
+                Some(job)=self.download_rx.recv()=>{
+                    let result=self.fetched(job).await;
+                    self.respond(result).await;
+                }
+                next=self.mcp.next()=>match next{
+                    Some(call)=>self.mcp_request(call).await,
+                    None=>self.mcp_cancel(true).await,
+                },
+                _=schedule.tick()=>self.scheduled(),
+                Some(sample)=self.sample_rx.recv()=>self.sample(sample).await,
+            }
+        }
+    }
+
+    pub async fn emit(&self, event: Event) {
+        let _ = self.events.send(event).await;
+    }
+    async fn respond(&self, result: Result<()>) {
+        if let Err(e) = result {
+            self.emit(Event::Failure(format!("{e:#}"))).await
+        }
+    }
+
+    pub async fn status(&self) {
+        self.emit(Event::Ready(Status {
+            config: Arc::new(self.catalog.clone()),
+            version: self.process.as_ref().map(|p| p.version.clone()),
+            pid: self.process.as_ref().and_then(Process::id),
+            system_proxy: self.proxy.is_some(),
+            dns_guarded: self.dns_guarded && self.process.is_some(),
+            root: self.ws.root.clone(),
+            revision: self.revision,
+        }))
+        .await;
+    }
+
+    fn sync(&mut self) {
+        let record = self.catalog.app["enableTrafficLogger"] == true;
+        if !record && let Some(mut db) = self.usage.take() {
+            let _ = db.flush(now());
+        }
+        if let Some(p) = &self.process {
+            self.streams.sync(
+                &p.api,
+                &self.sample_tx,
+                self.page,
+                record,
+                self.catalog.app["traySpeed"] == true,
+                string(&self.catalog.control, "log-level"),
+            );
+        } else {
+            self.streams.stop()
+        }
+    }
+
+    fn recorder(&mut self) -> Result<&mut Recorder> {
+        if self.usage.is_none() {
+            self.usage = Some(Recorder::open(
+                &storage::child(&self.ws.root, "traffic-usage.db")?,
+                self.record_from,
+            )?)
+        }
+        Ok(self.usage.as_mut().unwrap())
+    }
+
+    async fn sample(&mut self, sample: Sample) {
+        let generation = self.streams.generation;
+        let record = self.catalog.app["enableTrafficLogger"] == true;
+        let (event, result) = match sample {
+            Sample::Snapshot(g, frame) if g == generation => {
+                // Only build the detailed rows for the visible connections page.
+                // Discard stale frames before doing any JSON or database work.
+                if self.page == Some(Page::Connections) {
+                    let Ok(data) = serde_json::from_slice::<Connections>(&frame) else {
+                        return;
+                    };
+                    let result = if record {
+                        self.recorder().and_then(|db| db.record(&data, now()))
+                    } else {
+                        Ok(())
+                    };
+                    (Some(Event::Connections(Arc::new(data))), result)
+                } else if record {
+                    let Ok(data) = Counters::decode(&frame) else {
+                        return;
+                    };
+                    let result = self
+                        .recorder()
+                        .and_then(|db| db.record_counters(&data, now()));
+                    (
+                        (self.page == Some(Page::Overview)).then(|| Event::Summary(data.summary())),
+                        result,
+                    )
+                } else if self.page == Some(Page::Overview) {
+                    (Summary::decode(&frame).ok().map(Event::Summary), Ok(()))
+                } else {
+                    return;
+                }
+            }
+            other => (other.ui(self.page, generation), Ok(())),
+        };
+        if let Err(e) = result {
+            self.catalog.app["enableTrafficLogger"] = json!(false);
+            self.sync();
+            self.status().await;
+            self.emit(Event::Failure(format!("流量记录已暂停：{e}")))
+                .await;
+        }
+        if let Some(event) = event {
+            let _ = self.events.try_send(event);
+        }
+    }
+
+    async fn start(&mut self) -> Result<()> {
+        ensure!(self.process.is_none(), "内核已启动");
+        ensure!(self.catalog.has_profile(), "请先添加并选中订阅，再启动内核");
+        let files = CoreFiles::locate(&self.ws, &self.assets, &self.catalog)?;
+        let (cfg, guarded) = self.catalog.draft().compile_status(&self.ws)?;
+        let text = files.check(&cfg).await?;
+        Process::preflight(&cfg, None)?;
+        files.write_config(&text)?;
+        // Start accounting before the first connection frame. The database
+        // itself is still opened lazily, on the first sample or report.
+        self.record_from = now();
+        let process = Process::start(files).await?;
+        process.verify(&cfg).await?;
+        self.process = Some(process);
+        self.dns_guarded = guarded;
+        self.sync();
+        self.status().await;
+        self.refresh().await
+    }
+
+    async fn release(&mut self) -> Result<()> {
+        if let Some(proxy) = self.proxy.as_ref() {
+            proxy.release().await?;
+        }
+        self.proxy = None;
+        Ok(())
+    }
+
+    async fn stop(&mut self) -> Result<()> {
+        let proxy = self.release().await;
+        self.streams.stop();
+        if let Some(task) = self.delay.take() {
+            task.abort();
+        }
+        let stop = if let Some(process) = self.process.take() {
+            process.stop().await
+        } else {
+            Ok(())
+        };
+        if let Some(mut db) = self.usage.take() {
+            db.flush(now())?;
+        }
+        proxy.and(stop)
+    }
+
+    async fn report(&mut self) -> Result<()> {
+        let (range, dimension) = self.report;
+        let value = self.recorder()?.report(range, dimension, now());
+        if self.process.is_none() || self.catalog.app["enableTrafficLogger"] != true {
+            self.usage = None;
+        }
+        self.emit(Event::Usage(Arc::new(value?))).await;
+        Ok(())
+    }
+
+    pub async fn refresh(&mut self) -> Result<()> {
+        if self.page == Some(Page::Traffic) {
+            self.report().await?;
+        }
+        let Some(process) = self.process.as_ref() else {
+            return Ok(());
+        };
+        let api = &process.api;
+        match self.page {
+            Some(Page::Proxies) => {
+                let proxies: Proxies = api.proxies().await?;
+                self.emit(Event::Proxies(Arc::new(proxies))).await;
+            }
+            Some(Page::Rules) => {
+                #[derive(serde::Deserialize)]
+                struct Response {
+                    rules: Vec<super::api::Rule>,
+                }
+                let rules: Response = api.get("/rules").await?;
+                self.emit(Event::Rules(Arc::new(rules.rules))).await;
+            }
+            Some(Page::Providers) => {
+                let mut providers = vec![];
+                for kind in ["proxies", "rules"] {
+                    let response: Value = api.get(&format!("/providers/{kind}")).await?;
+                    if let Some(map) = response["providers"].as_object() {
+                        for (name, p) in map {
+                            providers.push(Provider {
+                                name: name.clone(),
+                                kind: kind.into(),
+                                driver: string(p, "vehicleType").to_owned(),
+                                count: p["ruleCount"]
+                                    .as_u64()
+                                    .map_or_else(|| array(p, "proxies").len(), |n| n as usize),
+                                updated: string(p, "updatedAt").to_owned(),
+                            });
+                        }
+                    }
+                }
+                self.emit(Event::Providers(Arc::new(providers))).await;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn scheduled(&mut self) {
+        if self.updating.len() >= 2 {
+            return;
+        }
+        let now = now();
+        let due = [Kind::Profile, Kind::Override]
+            .into_iter()
+            .flat_map(|kind| {
+                self.catalog
+                    .items(kind)
+                    .iter()
+                    .map(move |item| (kind, item))
+            })
+            .find(|(_, i)| {
+                let id = string(i, "id");
+                (i["useProxy"] != true || self.process.is_some())
+                    && !self.updating.contains(id)
+                    && self.retry_at.get(id).copied().unwrap_or_default() <= now
+                    && subscription::schedule(i).is_some_and(|t| t <= now)
+            })
+            .map(|(k, i)| (k, i.clone()));
+        if let Some((kind, item)) = due {
+            let _ = self.fetch(kind, item, true);
+        }
+    }
+
+    fn fetch(&mut self, kind: Kind, item: Value, automatic: bool) -> Result<()> {
+        let id = string(&item, "id").to_owned();
+        ensure!(
+            item["useProxy"] != true || self.process.is_some(),
+            "请先启动内核，再通过本地代理下载"
+        );
+        ensure!(self.updating.len() < 4, "请等待正在下载的订阅");
+        ensure!(!self.updating.contains(&id), "该订阅正在更新");
+        ensure!(!item["pluginId"].is_string(), "不支持更新插件订阅");
+        subscription::parse_url(string(&item, "url"))?;
+        self.updating.insert(id);
+        let tx = self.download_tx.clone();
+        let c = self.catalog.clone();
+        tokio::spawn(async move {
+            let result = Download::fetch(&c, item.clone()).await;
+            let _ = tx
+                .send(Fetched {
+                    kind,
+                    item,
+                    result,
+                    automatic,
+                })
+                .await;
+        });
+        Ok(())
+    }
+
+    async fn fetched(&mut self, job: Fetched) -> Result<()> {
+        let id = string(&job.item, "id").to_owned();
+        self.updating.remove(&id);
+        if !id.is_empty() {
+            ensure!(
+                self.catalog.item(job.kind, &id)? == &job.item,
+                "下载期间配置已修改，请重新更新"
+            );
+            self.retry_at.insert(id.clone(), now() + 5 * 60_000);
+        }
+        let mut d = self.catalog.draft();
+        let updated = job.result?.apply(&mut d, job.kind)?;
+        let active = match job.kind {
+            Kind::Profile => d.catalog.current() == updated,
+            Kind::Override => true,
+        };
+        self.apply(d, active).await?;
+        self.retry_at.remove(&id);
+        if !job.automatic {
+            if id.is_empty() {
+                self.emit(Event::Fetched(job.kind)).await;
+            }
+            self.emit(Event::Notice("已更新配置".into())).await;
+        }
+        Ok(())
+    }
+
+    pub async fn apply(&mut self, mut draft: Draft, reload: bool) -> Result<()> {
+        let reload = reload || draft.active_source_changed();
+        draft.save_indices(&self.catalog)?;
+        let binding = self.mcp.prepare(&draft.catalog).await?;
+        let changed_port =
+            self.catalog.control["mixed-port"] != draft.catalog.control["mixed-port"];
+        ensure!(
+            self.proxy.is_none()
+                || (!changed_port && self.catalog.app["sysProxy"] == draft.catalog.app["sysProxy"]),
+            "请先关闭系统代理，再修改代理端口或方式"
+        );
+        if self.process.is_some() && reload {
+            ensure!(
+                draft.catalog.has_profile(),
+                "请先停止内核，再移除最后一个订阅"
+            );
+            let (cfg, guarded) = draft.compile_status(&self.ws)?;
+            let files = CoreFiles::locate(&self.ws, &self.assets, &draft.catalog)?;
+            let text = files.check(&cfg).await?;
+            let prev = &self.process.as_ref().unwrap().files;
+            let restart = prev.binary != files.binary || prev.dir != files.dir;
+            let path = files
+                .config()
+                .strip_prefix(&self.ws.root)?
+                .to_str()
+                .context("工作目录路径无效")?
+                .replace('\\', "/");
+            draft.changes.insert(path, Some(text));
+            Process::preflight(&cfg, Some(&self.catalog.control))?;
+            let tx = self.ws.stage(&draft.changes)?;
+            if restart {
+                self.streams.stop();
+                let process = self.process.take().unwrap();
+                let previous = process.files.clone();
+                process.stop().await?;
+                match async {
+                    let p = Process::start(files).await?;
+                    p.verify(&cfg).await?;
+                    Ok::<_, anyhow::Error>(p)
+                }
+                .await
+                {
+                    Ok(core) => self.process = Some(core),
+                    Err(e) => {
+                        tx.rollback()?;
+                        self.process = Process::start(previous).await.ok();
+                        if self.process.is_none() {
+                            let _ = self.release().await;
+                        }
+                        self.sync();
+                        self.status().await;
+                        return Err(e.context("切换内核失败，配置已回滚"));
+                    }
+                }
+            } else {
+                let process = self.process.as_ref().unwrap();
+                if let Err(e) = async {
+                    process.api.reload(&files.config()).await?;
+                    process.verify(&cfg).await
+                }
+                .await
+                {
+                    tx.rollback()?;
+                    process
+                        .api
+                        .reload(&files.config())
+                        .await
+                        .context("配置已回滚，请重启内核以恢复运行状态")?;
+                    return Err(e.context("热重载失败，已恢复旧配置"));
+                }
+            }
+            tx.commit()?;
+            self.dns_guarded = guarded;
+        } else {
+            if reload {
+                draft.compile(&self.ws)?;
+            }
+            if !draft.changes.is_empty() {
+                self.ws.stage(&draft.changes)?.commit()?;
+            }
+        }
+        if self.catalog.app["enableTrafficLogger"] != true
+            && draft.catalog.app["enableTrafficLogger"] == true
+        {
+            self.record_from = now();
+        }
+        self.catalog = draft.catalog;
+        self.revision += 1;
+        self.mcp.activate(binding);
+        if self.mcp.approval_invalid(self.revision) {
+            self.mcp_cancel(false).await
+        }
+        self.sync();
+        self.status().await;
+        if reload {
+            let result = self.refresh().await;
+            self.respond(result).await;
+        }
+        Ok(())
+    }
+
+    pub async fn change(&mut self, change: Change) -> Result<()> {
+        let mut d = self.catalog.draft();
+        let mut reload = true;
+        match change {
+            Change::Set(patch) => {
+                merge_settings(&mut d.catalog.control, patch)?;
+            }
+            Change::Settings(patch) => {
+                reload = [
+                    "core",
+                    "enableSmartCore",
+                    "enableSmartOverride",
+                    "smartCoreUseLightGBM",
+                    "smartCoreCollectData",
+                    "diffWorkDir",
+                    "controlDns",
+                    "controlSniff",
+                    "useNameserverPolicy",
+                    "disableDnsOverrideGuard",
+                ]
+                .iter()
+                .any(|k| patch.get(k).is_some());
+                merge_settings(&mut d.catalog.app, patch)?;
+            }
+            Change::SelectProfile(id) => {
+                d.catalog.item(Kind::Profile, &id)?;
+                d.catalog.profiles["current"] = json!(id);
+            }
+            Change::Add(kind, item, text) => {
+                let id = d.add(kind, item, text)?;
+                reload = if kind == Kind::Profile {
+                    d.catalog.current() == id
+                } else {
+                    d.catalog.item(kind, &id)?["global"] == true
+                };
+            }
+            Change::Aggregate {
+                original,
+                name,
+                sources,
+            } => {
+                // A scheduled source refresh should not invalidate an open
+                // aggregate editor. Only the name and sources are overwritten.
+                let id = if let Some(before) = &original {
+                    let id = string(before, "id");
+                    let current = d.catalog.item(Kind::Profile, id).context("聚合已删除")?;
+                    ensure!(
+                        current["name"] == before["name"]
+                            && current["sources"] == before["sources"],
+                        "编辑期间聚合已更改，请重新打开聚合设置"
+                    );
+                    Some(id)
+                } else {
+                    None
+                };
+                let saved = d.save_aggregate(&self.ws, id, &name, &sources)?;
+                reload = saved == d.catalog.current();
+            }
+            Change::Source(kind, id, revision, settings) => {
+                ensure!(
+                    self.revision == revision,
+                    "该订阅在编辑期间已发生变化，请重新打开"
+                );
+                let item = d.catalog.item_mut(kind, &id)?;
+                ensure!(
+                    item["type"] == "remote" && !item["pluginId"].is_string(),
+                    "请使用远程订阅"
+                );
+                subscription::parse_url(string(&settings, "url"))?;
+                for k in [
+                    "url",
+                    "updateTimeout",
+                    "ageSecretKey",
+                    "authToken",
+                    "interval",
+                    "allowFixedInterval",
+                    "autoUpdate",
+                    "userAgent",
+                    "useProxy",
+                ] {
+                    if let Some(value) = settings.get(k) {
+                        item[k] = value.clone()
+                    }
+                }
+                self.retry_at.remove(&id);
+                reload = false;
+            }
+            Change::Rename(kind, id, name) => {
+                d.catalog.item_mut(kind, &id)?["name"] = json!(crate::config::valid_name(&name)?);
+                reload = false
+            }
+            Change::Remove(kind, id) => d.remove(kind, &id)?,
+            Change::Move(kind, id, n) => {
+                d.reorder(kind, &id, n)?;
+                reload = kind == Kind::Override;
+            }
+            Change::Attach {
+                id,
+                profile,
+                enabled,
+            } => d.attach(&id, &profile, enabled)?,
+            Change::Global(id, enabled) => {
+                d.catalog.item_mut(Kind::Override, &id)?["global"] = json!(enabled);
+            }
+            Change::Write(editor) => {
+                ensure!(
+                    self.revision == editor.revision,
+                    "编辑期间配置发生变化，请重新打开并核对"
+                );
+                d.edit(&editor.document, editor.text)?;
+            }
+            Change::WireGuard {
+                fields,
+                name,
+                global,
+                profile,
+            } => {
+                fields.import(&mut d, &name, global, profile.as_deref())?;
+            }
+        }
+        self.apply(d, reload).await
+    }
+
+    pub(super) async fn handle(&mut self, action: Action) -> Result<()> {
+        use Action::*;
+        match action {
+            McpDecision(..) => anyhow::bail!("仅允许本机确认操作"),
+            Start => self.start().await?,
+            Stop => {
+                let result = self.stop().await;
+                self.status().await;
+                result?;
+            }
+            Restart => {
+                let result = self.stop().await;
+                self.status().await;
+                result?;
+                self.start().await?;
+            }
+            Reload => {
+                self.api()?;
+                self.apply(self.catalog.draft(), true).await?;
+                self.emit(Event::Notice("已重新加载配置".into())).await;
+            }
+            Check => {
+                ensure!(self.catalog.has_profile(), "请先添加并选中订阅，再检查配置");
+                let cfg = self.catalog.draft().compile(&self.ws)?;
+                CoreFiles::locate(&self.ws, &self.assets, &self.catalog)?
+                    .check(&cfg)
+                    .await?;
+                self.emit(Event::Notice("配置已通过 Mihomo 检查".into()))
+                    .await;
+            }
+            SystemProxy(on) => {
+                if on {
+                    self.api()?;
+                    if self.proxy.is_none() {
+                        self.process
+                            .as_ref()
+                            .unwrap()
+                            .verify(&self.catalog.control)
+                            .await?;
+                        // Keep the lease during the asynchronous OS operation, including
+                        // an app quit while the helper is replying.
+                        self.proxy = Some(Lease::prepare(&self.catalog).await?);
+                        if let Err(error) = self.proxy.as_ref().unwrap().apply(&self.catalog).await
+                        {
+                            let cleanup = self.release().await;
+                            self.status().await;
+                            cleanup?;
+                            return Err(error);
+                        }
+                    }
+                } else {
+                    self.release().await?
+                }
+                self.status().await;
+            }
+            Change(action) => {
+                use super::events::Change as Edit;
+                let submitted = matches!(
+                    &action,
+                    Edit::Write(_)
+                        | Edit::Add(..)
+                        | Edit::Aggregate { .. }
+                        | Edit::WireGuard { .. }
+                        | Edit::Source(..)
+                        | Edit::Rename(..)
+                ) || matches!(&action,Edit::Settings(p) if p.get("webdavUrl").is_some());
+                self.change(action).await?;
+                if submitted {
+                    self.emit(Event::Saved).await;
+                } else {
+                    self.emit(Event::Notice("已保存".into())).await;
+                }
+            }
+            View(page) => {
+                self.page = page;
+                self.sync();
+                self.refresh().await?;
+            }
+            Refresh => self.refresh().await?,
+            BrowseLocal(id, section) => {
+                let list = local::List::read(&self.catalog, &self.ws, id, section)?;
+                self.emit(Event::Local(Arc::new(list))).await;
+            }
+            EditLocal(target, operation) => {
+                let mut d = self.catalog.draft();
+                target.apply(&mut d, &self.ws, &operation)?;
+                self.apply(d, self.catalog.current() == target.id).await?;
+                let list = local::List::read(&self.catalog, &self.ws, target.id, target.section)?;
+                self.emit(Event::Local(Arc::new(list))).await;
+                self.emit(Event::Notice("已保存本地订阅".into())).await;
+            }
+            Read(document) => {
+                let text = self.catalog.read(&self.ws, &document)?;
+                self.emit(Event::Editor(Editor {
+                    document,
+                    text,
+                    revision: self.revision,
+                }))
+                .await;
+            }
+            Fetch(kind, item) => self.fetch(kind, item, false)?,
+            RefreshItem(kind, id) => {
+                self.fetch(kind, self.catalog.item(kind, &id)?.clone(), false)?
+            }
+            SelectProxy(group, name) => {
+                self.api()?.select(&group, &name).await?;
+                if self.catalog.app["autoCloseConnection"] == true {
+                    if self.catalog.app["autoCloseConnectionOnlyGroup"] == true {
+                        let snapshot: super::api::Connections =
+                            self.api()?.get("/connections").await?;
+                        for c in snapshot
+                            .connections
+                            .iter()
+                            .filter(|c| c.chains.contains(&group))
+                        {
+                            let _ = self.api()?.close(Some(&c.id)).await;
+                        }
+                    } else {
+                        self.api()?.close(None).await?
+                    }
+                }
+                self.refresh().await?;
+            }
+            Unfix(group) => {
+                self.api()?.unfix(&group).await?;
+                self.refresh().await?;
+            }
+            Delay(names) => self.delay(names)?,
+            Close(id) => self.api()?.close(id.as_deref()).await?,
+            ToggleRule(i, disabled) => {
+                self.api()?
+                    .request(
+                        hyper::Method::PATCH,
+                        "/rules/disable",
+                        Some(json!({i.to_string():disabled})),
+                    )
+                    .await?;
+                self.refresh().await?;
+            }
+            UpdateProvider(kind, name) => {
+                self.api()?.refresh_provider(&kind, &name).await?;
+                self.refresh().await?;
+            }
+            UpdateGeo => {
+                self.api()?.update_geo().await?;
+                self.emit(Event::Notice("地理数据已更新".into())).await;
+            }
+            Usage(range, dimension) => {
+                self.report = (range, dimension);
+                self.report().await?;
+            }
+            DecodeQr(bytes) => self.emit(Event::Qr(wireguard::decode_qr(&bytes)?)).await,
+            Import(path) => {
+                ensure!(self.process.is_none(), "请先停止内核再导入备份");
+                let d = if path.is_dir() {
+                    backup::import_dir(&path, &self.catalog)?
+                } else {
+                    backup::import_zip(
+                        &storage::read_limited(&path, storage::ARCHIVE_LIMIT)?,
+                        &self.catalog,
+                    )?
+                };
+                self.restore(d).await?;
+            }
+            Backup(path) => {
+                ensure!(!path.try_exists()?, "备份文件已存在，请使用新文件名");
+                storage::atomic_write(&path, &backup::export(&self.ws, &self.catalog)?)?;
+                self.emit(Event::Notice("已导出备份".into())).await;
+            }
+            Upload => {
+                backup::upload(&self.catalog, backup::export(&self.ws, &self.catalog)?).await?;
+                self.emit(Event::Notice("已上传 WebDAV 备份".into())).await;
+            }
+            Restore => {
+                ensure!(self.process.is_none(), "请先停止内核再恢复");
+                let zip = backup::download(&self.catalog).await?;
+                self.restore(backup::import_zip(&zip, &self.catalog)?)
+                    .await?;
+            }
+            DnsQuery(host, kind) => {
+                ensure!(
+                    matches!(kind.as_str(), "A" | "AAAA" | "CNAME" | "TXT"),
+                    "记录类型无效"
+                );
+                let v: Value = self
+                    .api()?
+                    .get(&format!(
+                        "/dns/query?name={}&type={kind}",
+                        urlencoding::encode(host.trim())
+                    ))
+                    .await?;
+                let text = array(&v, "Answer")
+                    .iter()
+                    .map(|a| string(a, "data"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                self.emit(Event::DnsResult(if text.is_empty() {
+                    "未返回 DNS 记录".into()
+                } else {
+                    text
+                }))
+                .await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn restore(&mut self, draft: Draft) -> Result<()> {
+        ensure!(self.updating.is_empty(), "请等待订阅下载完成");
+        draft.compile(&self.ws)?;
+        let saved = backup::export(&self.ws, &self.catalog)?;
+        storage::atomic_write(
+            &self
+                .ws
+                .root
+                .join("backups")
+                .join(format!("before-{}.zip", now())),
+            &saved,
+        )?;
+        self.apply(draft, false).await?;
+        self.emit(Event::Saved).await;
+        self.emit(Event::Notice("已导入，原配置保存在 backups 目录".into()))
+            .await;
+        Ok(())
+    }
+
+    fn delay(&mut self, names: Vec<String>) -> Result<()> {
+        let api = self.api()?.clone();
+        if let Some(task) = self.delay.take() {
+            task.abort()
+        }
+        let tx = self.events.clone();
+        let url = self.catalog.app["delayTestUrl"]
+            .as_str()
+            .unwrap_or("https://www.gstatic.com/generate_204")
+            .to_owned();
+        let ms = self.catalog.app["delayTestTimeout"]
+            .as_u64()
+            .unwrap_or(5000);
+        self.delay = Some(tokio::spawn(async move {
+            stream::iter(names)
+                .for_each_concurrent(8, |name| {
+                    let tx = tx.clone();
+                    let api = &api;
+                    let url = &url;
+                    async move {
+                        let result = api.test_delay(&name, url, ms).await.unwrap_or_default();
+                        let _ = tx.send(Event::Delay(name, result)).await;
+                    }
+                })
+                .await;
+            let _ = tx.send(Event::DelaysDone).await;
+        }));
+        Ok(())
+    }
+}
+
+fn merge_settings(to: &mut Value, patch: Value) -> Result<()> {
+    crate::config::compile::merge(to, patch, false)
+}

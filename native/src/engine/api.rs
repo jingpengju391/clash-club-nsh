@@ -1,0 +1,358 @@
+//! Each request goes to the private socket of the process managed by this
+//! instance. No TCP controller, polling proxy or HTTP framework is required.
+use anyhow::{Context, Result, bail, ensure};
+use futures_util::StreamExt;
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::{Method, Request, body::Bytes, client::conn::http1};
+use hyper_util::rt::TokioIo;
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use tokio::time::timeout;
+use tokio_tungstenite::{WebSocketStream, client_async, tungstenite::Message};
+
+#[cfg(unix)]
+type Stream = tokio::net::UnixStream;
+#[cfg(windows)]
+type Stream = tokio::net::windows::named_pipe::NamedPipeClient;
+
+pub const API_LIMIT: usize = 64 * 1024 * 1024;
+
+#[derive(Clone, Debug)]
+pub struct Api {
+    path: PathBuf,
+}
+
+#[derive(Default, Deserialize, Clone)]
+#[serde(default)]
+pub struct Proxy {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub now: String,
+    pub all: Vec<String>,
+    pub alive: Option<bool>,
+    pub hidden: bool,
+    pub history: Vec<Delay>,
+    pub udp: bool,
+    pub icon: String,
+}
+
+#[derive(Default, Deserialize, Clone)]
+#[serde(default)]
+pub struct Delay {
+    pub delay: u32,
+}
+
+#[derive(Default, Deserialize)]
+pub struct Proxies {
+    pub proxies: BTreeMap<String, Proxy>,
+}
+
+impl Proxies {
+    pub fn groups(&self) -> Vec<String> {
+        let mut groups = vec![];
+        let mut seen = std::collections::HashSet::new();
+        if let Some(root) = self.proxies.get("GLOBAL") {
+            for name in &root.all {
+                if self
+                    .proxies
+                    .get(name)
+                    .is_some_and(|p| !p.all.is_empty() && !p.hidden)
+                    && seen.insert(name.as_str())
+                {
+                    groups.push(name.clone())
+                }
+            }
+        }
+        for (name, p) in &self.proxies {
+            if !p.hidden && !p.all.is_empty() && seen.insert(name.as_str()) {
+                groups.push(name.clone());
+            }
+        }
+        groups
+    }
+}
+
+#[derive(Default, Deserialize, Clone)]
+#[serde(default)]
+pub struct Rule {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub payload: String,
+    pub proxy: String,
+    pub index: Option<usize>,
+    pub disabled: bool,
+    pub extra: Option<RuleExtra>,
+}
+#[derive(Default, Deserialize, Clone)]
+#[serde(default)]
+pub struct RuleExtra {
+    pub disabled: bool,
+}
+
+impl Rule {
+    pub fn is_disabled(&self) -> bool {
+        self.disabled || self.extra.as_ref().is_some_and(|v| v.disabled)
+    }
+}
+
+pub type Connections = Snapshot<Connection>;
+
+#[derive(Default, Deserialize, Clone)]
+#[serde(
+    default,
+    rename_all = "camelCase",
+    bound(deserialize = "T: Deserialize<'de> + Default")
+)]
+pub struct Snapshot<T> {
+    pub download_total: u64,
+    pub upload_total: u64,
+    pub memory: u64,
+    #[serde(default, deserialize_with = "nullable")]
+    pub connections: Vec<T>,
+}
+
+fn nullable<'de, T: Deserialize<'de> + Default, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+#[derive(Default, Deserialize, Clone)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Connection {
+    pub id: String,
+    pub metadata: Metadata,
+    pub upload: u64,
+    pub download: u64,
+    pub start: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub chains: Vec<String>,
+    pub rule: String,
+    pub rule_payload: String,
+}
+
+#[derive(Default, Deserialize, Clone)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Metadata {
+    pub host: String,
+    pub process: String,
+    pub network: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(rename = "sourceIP")]
+    pub source_ip: String,
+    #[serde(rename = "destinationIP")]
+    pub destination_ip: String,
+    pub destination_port: String,
+    pub source_port: String,
+    pub process_path: String,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub struct Summary {
+    pub count: usize,
+    pub upload_total: u64,
+    pub download_total: u64,
+    pub memory: u64,
+}
+impl Summary {
+    pub fn decode(frame: &[u8]) -> serde_json::Result<Self> {
+        // IgnoredAny is zero-sized. Serde can count the array without building
+        // any per-connection strings or retaining the entries.
+        let snapshot: Snapshot<serde::de::IgnoredAny> = serde_json::from_slice(frame)?;
+        Ok(Self::from(&snapshot))
+    }
+}
+
+impl<T> From<&Snapshot<T>> for Summary {
+    fn from(c: &Snapshot<T>) -> Self {
+        Self {
+            count: c.connections.len(),
+            upload_total: c.upload_total,
+            download_total: c.download_total,
+            memory: c.memory,
+        }
+    }
+}
+
+impl Connection {
+    pub fn host(&self) -> &str {
+        if self.metadata.host.is_empty() {
+            &self.metadata.destination_ip
+        } else {
+            &self.metadata.host
+        }
+    }
+}
+
+#[derive(Default, Deserialize, Clone, Copy)]
+#[serde(default)]
+pub struct Speed {
+    pub up: u64,
+    pub down: u64,
+}
+
+impl Api {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    async fn socket(&self) -> Result<Stream> {
+        #[cfg(unix)]
+        let stream = Stream::connect(&self.path).await?;
+        #[cfg(windows)]
+        let stream = tokio::net::windows::named_pipe::ClientOptions::new().open(&self.path)?;
+        Ok(stream)
+    }
+
+    pub(super) async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Bytes> {
+        timeout(Duration::from_secs(30), async {
+            let io = TokioIo::new(self.socket().await?);
+            let (mut tx, conn) = http1::handshake(io).await?;
+            tokio::spawn(async move {
+                let _ = conn.await;
+            });
+            let mut builder = Request::builder()
+                .method(method)
+                .uri(path)
+                .header("Host", "localhost")
+                .header("Connection", "close");
+            let payload = if let Some(v) = body {
+                builder = builder.header("Content-Type", "application/json");
+                Bytes::from(serde_json::to_vec(&v)?)
+            } else {
+                Bytes::new()
+            };
+            let response = tx.send_request(builder.body(Full::new(payload))?).await?;
+            let code = response.status();
+            ensure!(code.is_success(), "内核请求失败，HTTP {}", code.as_u16());
+            Ok(Limited::new(response.into_body(), API_LIMIT)
+                .collect()
+                .await
+                .map_err(|_| anyhow::anyhow!("内核响应过大或中断"))?
+                .to_bytes())
+        })
+        .await
+        .context("等待内核响应超时")?
+    }
+
+    pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        serde_json::from_slice(&self.request(Method::GET, path, None).await?)
+            .context("无法解析内核响应")
+    }
+
+    pub async fn version(&self) -> Result<String> {
+        let v = self.get::<Value>("/version").await?;
+        Ok(v["version"]
+            .as_str()
+            .context("无法读取内核版本")?
+            .to_owned())
+    }
+    pub async fn proxies(&self) -> Result<Proxies> {
+        self.get("/proxies").await
+    }
+    pub async fn select(&self, group: &str, name: &str) -> Result<()> {
+        self.request(
+            Method::PUT,
+            &format!("/proxies/{}", urlencoding::encode(group)),
+            Some(json!({"name":name})),
+        )
+        .await?;
+        Ok(())
+    }
+    pub async fn unfix(&self, group: &str) -> Result<()> {
+        self.request(
+            Method::DELETE,
+            &format!("/proxies/{}", urlencoding::encode(group)),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn test_delay(&self, name: &str, url: &str, ms: u64) -> Result<u32> {
+        let path = format!(
+            "/proxies/{}/delay?url={}&timeout={}",
+            urlencoding::encode(name),
+            urlencoding::encode(url),
+            ms.clamp(500, 20000)
+        );
+        Ok(self.get::<Delay>(&path).await?.delay)
+    }
+    pub async fn refresh_provider(&self, kind: &str, name: &str) -> Result<()> {
+        ensure!(matches!(kind, "rules" | "proxies"), "无效的提供者类型");
+        self.request(
+            Method::PUT,
+            &format!("/providers/{kind}/{}", urlencoding::encode(name)),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+    pub async fn close(&self, id: Option<&str>) -> Result<()> {
+        let path = match id {
+            Some(id) => format!("/connections/{}", urlencoding::encode(id)),
+            None => "/connections".into(),
+        };
+        self.request(Method::DELETE, &path, None).await?;
+        Ok(())
+    }
+
+    pub async fn patch(&self, patch: Value) -> Result<()> {
+        self.request(Method::PATCH, "/configs", Some(patch)).await?;
+        Ok(())
+    }
+
+    pub async fn reload(&self, path: &Path) -> Result<()> {
+        self.request(
+            Method::PUT,
+            "/configs?force=true",
+            Some(json!({"path":path})),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn update_geo(&self) -> Result<()> {
+        self.request(Method::POST, "/configs/geo", None).await?;
+        Ok(())
+    }
+
+    pub async fn stream(&self, path: &str) -> Result<Feed> {
+        let (socket, _) = timeout(
+            Duration::from_secs(5),
+            client_async(format!("ws://localhost{path}"), self.socket().await?),
+        )
+        .await??;
+        Ok(Feed(socket))
+    }
+}
+
+pub struct Feed(WebSocketStream<Stream>);
+
+impl Feed {
+    pub async fn read<T: DeserializeOwned>(&mut self) -> Result<T> {
+        Ok(serde_json::from_slice(&self.frame().await?)?)
+    }
+
+    pub(super) async fn frame(&mut self) -> Result<Bytes> {
+        while let Some(message) = self.0.next().await {
+            match message? {
+                m @ (Message::Text(_) | Message::Binary(_)) => return Ok(m.into_data()),
+                Message::Close(_) => break,
+                _ => continue,
+            }
+        }
+        bail!("内核连接已中断")
+    }
+}

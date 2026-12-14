@@ -1,0 +1,296 @@
+//! App-private files. Never open the Electron data directory for writing.
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    env,
+    fs::{self, File},
+    io::{Read, Write},
+    path::{Component, Path, PathBuf},
+};
+use tempfile::NamedTempFile;
+
+pub const DOCUMENT_LIMIT: u64 = 32 * 1024 * 1024;
+pub const ARCHIVE_LIMIT: u64 = 128 * 1024 * 1024;
+
+pub fn data_dir() -> Result<PathBuf> {
+    if let Some(path) = env::var_os("CLASH_PARTY_HOME") {
+        let path = PathBuf::from(path);
+        ensure!(path.is_absolute(), "CLASH_PARTY_HOME 需要绝对路径");
+        return Ok(path);
+    }
+    let exe = env::current_exe()?;
+    if let Some(dir) = exe.parent().filter(|dir| dir.join("PORTABLE").is_file()) {
+        return Ok(dir.join("data-native"));
+    }
+    Ok(dirs::config_dir()
+        .context("找不到应用数据目录")?
+        .join("clash-party-native"))
+}
+
+pub fn legacy_dir() -> Result<PathBuf> {
+    Ok(dirs::config_dir()
+        .context("找不到旧版目录")?
+        .join("mihomo-party"))
+}
+
+pub fn assets() -> Result<PathBuf> {
+    if let Some(path) = env::var_os("CLASH_PARTY_RESOURCES") {
+        let path = PathBuf::from(path);
+        ensure!(path.is_absolute(), "CLASH_PARTY_RESOURCES 需要绝对路径");
+        return Ok(path);
+    }
+    let exe = env::current_exe()?;
+    let bin = exe.parent().context("找不到可执行文件目录")?;
+    #[cfg(target_os = "macos")]
+    if bin.ends_with("Contents/MacOS") {
+        return Ok(bin.with_file_name("Resources"));
+    }
+    if bin.join("resources/sidecar").is_dir() {
+        return Ok(bin.join("resources"));
+    }
+    Ok(Path::new(env!("CARGO_MANIFEST_DIR")).join("../extra"))
+}
+
+pub fn checked_id(id: &str) -> Result<&str> {
+    ensure!(
+        !id.is_empty()
+            && id.len() <= 144
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')),
+        "无效的配置标识"
+    );
+    Ok(id)
+}
+
+pub fn child(root: &Path, relative: &str) -> Result<PathBuf> {
+    ensure!(
+        !relative.is_empty() && !relative.contains(['\\', ':', '\0']) && !relative.starts_with('/'),
+        "无效的相对路径"
+    );
+    let mut path = root.to_path_buf();
+    for part in Path::new(relative).components() {
+        let Component::Normal(part) = part else {
+            bail!("无效的相对路径")
+        };
+        path.push(part);
+        ensure!(!path.is_symlink(), "配置目录包含符号链接");
+    }
+    Ok(path)
+}
+
+pub fn private_dir(path: &Path) -> Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)?;
+    Ok(())
+}
+
+pub fn read_limited(path: &Path, max: u64) -> Result<Vec<u8>> {
+    let file = File::open(path).context("无法打开文件")?;
+    ensure!(file.metadata()?.is_file(), "只支持普通文件");
+    let mut data = Vec::new();
+    file.take(max + 1).read_to_end(&mut data)?;
+    ensure!((data.len() as u64) <= max, "文件过大");
+    Ok(data)
+}
+
+pub fn read_text(path: &Path) -> Result<String> {
+    String::from_utf8(read_limited(path, DOCUMENT_LIMIT)?).context("文件不是 UTF-8 文本")
+}
+
+pub fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
+    let parent = path.parent().context("缺少父目录")?;
+    private_dir(parent)?;
+    let mut temp = NamedTempFile::new_in(parent)?;
+    temp.write_all(data)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).context("无法保存文件")?;
+    sync_dir(parent)
+}
+
+fn sync_dir(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    File::open(path)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+pub struct Workspace {
+    pub root: PathBuf,
+    _lock: File,
+}
+
+impl Workspace {
+    pub fn open(root: PathBuf) -> Result<Self> {
+        private_dir(&root)?;
+        let root = root.canonicalize()?;
+        if let Ok(legacy) = legacy_dir().and_then(|p| Ok(p.canonicalize()?)) {
+            ensure!(legacy != root, "请使用独立目录，旧版配置可在订阅页导入");
+        }
+        let lock = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(child(&root, ".lock")?)?;
+        lock.try_lock()
+            .context("此数据目录已由另一个 Clash Party Native 实例打开")?;
+        let ws = Self { root, _lock: lock };
+        ws.recover()?;
+        Ok(ws)
+    }
+
+    pub fn read(&self, name: &str) -> Result<Option<String>> {
+        let path = child(&self.root, name)?;
+        if path.try_exists()? {
+            Ok(Some(read_text(&path)?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// A journal is published before the first replacement. Keeping it until
+    /// runtime activation succeeds also makes interrupted multi-file edits reversible.
+    pub fn stage(&self, changes: &Changes) -> Result<Transaction<'_>> {
+        ensure!(!self.journal().exists(), "上次配置更新尚未回滚");
+        let staging = tempfile::Builder::new()
+            .prefix(".stage-")
+            .tempdir_in(&self.root)?;
+        let mut index = Vec::new();
+        for (i, name) in changes.keys().enumerate() {
+            let path = child(&self.root, name)?;
+            let exists = path.try_exists()?;
+            if exists {
+                let backup = staging.path().join(i.to_string());
+                fs::copy(path, &backup)?;
+                File::options().write(true).open(backup)?.sync_all()?;
+            }
+            index.push((name, exists));
+        }
+        atomic_write(&staging.path().join("index"), &serde_json::to_vec(&index)?)?;
+        fs::rename(staging.path(), self.journal())?;
+        let tx = Transaction {
+            workspace: self,
+            done: false,
+        };
+        sync_dir(&self.root)?;
+        for (name, text) in changes {
+            let file = child(&self.root, name)?;
+            if let Some(text) = text {
+                ensure!(text.len() as u64 <= DOCUMENT_LIMIT, "配置文件过大");
+                atomic_write(&file, text.as_bytes())?;
+            } else if file.try_exists()? {
+                fs::remove_file(&file)?;
+                sync_dir(file.parent().unwrap())?;
+            }
+        }
+        Ok(tx)
+    }
+
+    fn journal(&self) -> PathBuf {
+        self.root.join(".pending")
+    }
+
+    fn recover(&self) -> Result<()> {
+        let journal = child(&self.root, ".pending")?;
+        if !journal.try_exists()? {
+            return Ok(());
+        }
+        let index: Vec<(String, bool)> =
+            serde_json::from_slice(&read_limited(&child(&journal, "index")?, DOCUMENT_LIMIT)?)?;
+        for (i, (name, existed)) in index.iter().enumerate() {
+            let path = child(&self.root, name)?;
+            if *existed {
+                atomic_write(
+                    &path,
+                    &read_limited(&child(&journal, &i.to_string())?, DOCUMENT_LIMIT)?,
+                )?;
+            } else if path.try_exists()? {
+                fs::remove_file(path)?;
+            }
+        }
+        self.finish()
+    }
+
+    fn finish(&self) -> Result<()> {
+        let done = tempfile::Builder::new()
+            .prefix(".done-")
+            .tempdir_in(&self.root)?;
+        fs::rename(self.journal(), done.path().join("old"))?;
+        sync_dir(&self.root)
+    }
+}
+
+pub type Changes = std::collections::BTreeMap<String, Option<String>>;
+
+pub struct Transaction<'a> {
+    workspace: &'a Workspace,
+    done: bool,
+}
+
+impl Transaction<'_> {
+    pub fn commit(mut self) -> Result<()> {
+        self.workspace.finish()?;
+        self.done = true;
+        Ok(())
+    }
+
+    pub fn rollback(mut self) -> Result<()> {
+        self.workspace.recover()?;
+        self.done = true;
+        Ok(())
+    }
+}
+
+impl Drop for Transaction<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = self.workspace.recover();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rollback_on_drop_crash_and_locking() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let ws = Workspace::open(root.path().into())?;
+        assert!(Workspace::open(root.path().into()).is_err());
+        let initial = Changes::from([("a".into(), Some("original".into()))]);
+        ws.stage(&initial)?.commit()?;
+        let edit = Changes::from([("a".into(), None), ("b/c".into(), Some("added".into()))]);
+        drop(ws.stage(&edit)?);
+        assert_eq!(ws.read("a")?.as_deref(), Some("original"));
+        std::mem::forget(ws.stage(&edit)?);
+        drop(ws);
+        let ws = Workspace::open(root.path().into())?;
+        assert!(ws.read("b/c")?.is_none());
+        assert_eq!(ws.read("a")?.as_deref(), Some("original"));
+        ws.stage(&edit)?.commit()?;
+        assert_eq!(ws.read("b/c")?.as_deref(), Some("added"));
+        assert!(ws.read("a")?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_paths_outside_workspace() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        for unsafe_path in ["../a", "/tmp/a", "profiles/../../b", "C:\\a"] {
+            assert!(child(root.path(), unsafe_path).is_err());
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.path(), root.path().join("link"))?;
+            assert!(child(root.path(), "link/file").is_err());
+        }
+        Ok(())
+    }
+}

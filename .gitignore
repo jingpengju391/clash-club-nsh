@@ -12,3 +12,6 @@ party.md
 CLAUDE.md
 agent.md
 tsconfig.node.tsbuildinfo
+
+/native/target/
+/native/.nsh/

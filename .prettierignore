@@ -6,3 +6,5 @@ LICENSE.md
 tsconfig.json
 tsconfig.*.json
 .codex-review
+native/target
+native/.nsh

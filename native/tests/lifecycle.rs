@@ -1,0 +1,280 @@
+//! Standalone, offline contract fixture. A copy of this test executable
+//! impersonates the sidecar and serves only the private socket in a temp dir.
+//! Neither a real subscription nor a real core is ever used here.
+#[cfg(unix)]
+use anyhow::Result;
+
+#[cfg(unix)]
+fn main() -> Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("-d")) {
+        return fake_sidecar();
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(lifecycle())
+}
+
+#[cfg(not(unix))]
+fn main() {}
+
+#[cfg(unix)]
+fn fake_sidecar() -> Result<()> {
+    use std::{
+        fs,
+        io::{BufRead, BufReader, Read, Write},
+        os::unix::net::UnixListener,
+    };
+    let args = std::env::args().collect::<Vec<_>>();
+    if args[3] == "-t" {
+        let text = fs::read_to_string(&args[5])?;
+        if text.contains("reject-at-check") {
+            std::process::exit(1)
+        }
+        return Ok(());
+    }
+    assert_eq!(args[3], "-ext-ctl-unix");
+    if args[0].ends_with("mihomo-alpha") {
+        std::process::exit(2)
+    }
+    let listener = UnixListener::bind(&args[4])?;
+    for stream in listener.incoming() {
+        let mut stream = stream?;
+        let mut reader = BufReader::new(&mut stream);
+        let mut first = String::new();
+        if reader.read_line(&mut first)? == 0 {
+            continue;
+        }
+        let mut len = 0;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line)? == 0 || line == "\r\n" {
+                break;
+            }
+            if let Some(n) = line.to_lowercase().strip_prefix("content-length: ") {
+                len = n.trim().parse()?
+            }
+        }
+        let mut body = vec![0; len];
+        reader.read_exact(&mut body)?;
+        let text = fs::read_to_string("config.yaml")?;
+        let (code, value) = if first.starts_with("GET /version ") {
+            ("200 OK", r#"{"version":"offline-fixture"}"#)
+        } else if first.starts_with("GET /configs ") {
+            (
+                "200 OK",
+                r#"{"mode":"rule","mixed-port":0,"port":0,"socks-port":0}"#,
+            )
+        } else if first.starts_with("PUT /configs?") && text.contains("reject-at-reload") {
+            ("400 Bad Request", "{}")
+        } else if first.starts_with("PUT /configs?") {
+            fs::write("last-accepted.yaml", &text)?;
+            ("200 OK", "{}")
+        } else {
+            ("404 Not Found", "{}")
+        };
+        let _ = write!(
+            stream,
+            "HTTP/1.1 {code}\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{value}",
+            value.len()
+        );
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn lifecycle() -> Result<()> {
+    use clash_party_native::{
+        config::{
+            Catalog, Document, Kind,
+            aggregate::{Input, Source},
+            parse, string,
+        },
+        engine::{
+            events::{Action, Change, Editor, Event, Status},
+            service::Client,
+        },
+        storage::Workspace,
+    };
+    use serde_json::json;
+    use std::{fs, time::Duration};
+    use tokio::{sync::mpsc::Receiver, time::timeout};
+    async fn result(rx: &mut Receiver<Event>) -> Result<Status> {
+        loop {
+            match timeout(Duration::from_secs(5), rx.recv()).await? {
+                Some(Event::Ready(state)) => return Ok(state),
+                Some(Event::Failure(err)) => anyhow::bail!(err),
+                None => anyhow::bail!("service exited"),
+                _ => {}
+            }
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    fs::create_dir(root.join("sidecar"))?;
+    for name in ["mihomo", "mihomo-alpha"] {
+        fs::copy(std::env::current_exe()?, root.join("sidecar").join(name))?;
+    }
+    let ws = Workspace::open(root.into())?;
+    let catalog = Catalog::load(&ws)?;
+    let mut draft = catalog.draft();
+    for key in ["port", "mixed-port", "socks-port"] {
+        draft.catalog.control[key] = json!(0)
+    }
+    draft.catalog.app["enableTrafficLogger"] = json!(false);
+    let original = "rules: ['MATCH,DIRECT']\n";
+    let id = draft.add(Kind::Profile, json!({"name":"offline"}), original.into())?;
+    draft.save_indices(&catalog)?;
+    ws.stage(&draft.changes)?.commit()?;
+    drop(ws);
+    let (client, mut rx) = Client::start(root.into(), root.into())?;
+    result(&mut rx).await?;
+    client.send(Action::View(None))?;
+    client.send(Action::Start)?;
+    let state = result(&mut rx).await?;
+    assert_eq!(state.version.as_deref(), Some("offline-fixture"));
+    let file = root.join("profiles").join(format!("{id}.yaml"));
+    let runtime = root.join("work/config.yaml");
+    let active = fs::read(&runtime)?;
+    let edit = |tag: &str| {
+        Action::Change(Change::Write(Editor {
+            document: Document::Profile(id.clone()),
+            text: format!("test: {tag}\n{original}"),
+            revision: state.revision,
+        }))
+    };
+    for invalid in ["reject-at-check", "reject-at-reload"] {
+        client.send(edit(invalid))?;
+        assert!(result(&mut rx).await.is_err());
+        assert_eq!(fs::read_to_string(&file)?, original);
+        assert_eq!(fs::read(&runtime)?, active);
+        assert!(!root.join(".pending").exists());
+    }
+    assert_eq!(fs::read(root.join("work/last-accepted.yaml"))?, active);
+    client.send(edit("accepted"))?;
+    let changed = result(&mut rx).await?;
+    assert_eq!(changed.pid, state.pid);
+    assert_eq!(changed.revision, state.revision + 1);
+    assert!(fs::read_to_string(&file)?.contains("accepted"));
+    client.send(edit("stale"))?;
+    assert!(
+        result(&mut rx)
+            .await
+            .err()
+            .expect("stale write")
+            .to_string()
+            .contains("编辑期间")
+    );
+    client.send(Action::Change(Change::Settings(
+        json!({"core":"mihomo-alpha"}),
+    )))?;
+    let restored = result(&mut rx).await?;
+    assert_eq!(restored.config.core(), "mihomo");
+    assert_ne!(restored.pid, changed.pid);
+    assert!(result(&mut rx).await.is_err());
+    assert!(!root.join(".pending").exists());
+
+    // A managed source has a different ID from the active aggregate. Its
+    // update must go through the same staged reload and rollback as a profile.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/feed", server.local_addr()?);
+    let replies = tokio::spawn(async move {
+        for name in ["HK-old", "HK-new", "HK-reject-at-reload", "filtered-out"] {
+            let (mut socket, _) = server.accept().await?;
+            let mut headers = Vec::new();
+            while !headers.ends_with(b"\r\n\r\n") {
+                headers.push(socket.read_u8().await?);
+            }
+            assert!(
+                String::from_utf8(headers)?
+                    .to_lowercase()
+                    .contains("user-agent: fixture-agent")
+            );
+            let body =
+                format!("proxies: [{{name: {name}, type: http, server: localhost, port: 9000}}]\n");
+            socket.write_all(format!(
+                "HTTP/1.1 200 OK\r\nSubscription-Userinfo: download=123; total=456\r\nConnection: close\r\n\r\n{body}"
+            ).as_bytes()).await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    });
+    client.send(Action::Fetch(
+        Kind::Profile,
+        json!({
+            "name":"provider","url":url,"userAgent":"fixture-agent","autoUpdate":false
+        }),
+    ))?;
+    let fetched = result(&mut rx).await?;
+    let remote = fetched.config.items(Kind::Profile).last().unwrap();
+    assert_eq!(remote["extra"]["download"], 123);
+    let remote_id = string(remote, "id").to_owned();
+    let mut provider = Source::new(
+        "source".into(),
+        Input::Profile {
+            id: remote_id.clone(),
+        },
+    );
+    provider.filter = "^HK-".into();
+    client.send(Action::Change(Change::Aggregate {
+        original: None,
+        name: "aggregate".into(),
+        sources: vec![provider.clone()],
+    }))?;
+    let saved = result(&mut rx).await?;
+    let aggregate = string(saved.config.items(Kind::Profile).last().unwrap(), "id").to_owned();
+    client.send(Action::Change(Change::SelectProfile(aggregate.clone())))?;
+    let selected = result(&mut rx).await?;
+    let payload = || -> Result<serde_json::Value> {
+        Ok(parse(&fs::read_to_string(root.join("work/last-accepted.yaml"))?)?["proxy-providers"]["source"]["payload"][0]["name"].clone())
+    };
+    assert_eq!(payload()?, "HK-old");
+    let refresh = || Action::RefreshItem(Kind::Profile, remote_id.clone());
+    client.send(refresh())?;
+    let applied = result(&mut rx).await?;
+    assert_eq!(applied.config.current(), aggregate);
+    assert_eq!(applied.pid, selected.pid);
+    assert_eq!(payload()?, "HK-new");
+    // Save an edit opened before the download, then reject a second write
+    // based on that same stale aggregate even if its name has not changed.
+    provider.prefix = "Updated ".into();
+    let update = Action::Change(Change::Aggregate {
+        original: Some(selected.config.item(Kind::Profile, &aggregate)?.clone()),
+        name: "aggregate".into(),
+        sources: vec![provider],
+    });
+    client.send(update.clone())?;
+    let edited = result(&mut rx).await?;
+    assert_eq!(
+        edited.config.item(Kind::Profile, &aggregate)?["sources"][0]["prefix"],
+        "Updated "
+    );
+    assert_eq!(payload()?, "HK-new");
+    client.send(update)?;
+    assert!(
+        result(&mut rx)
+            .await
+            .err()
+            .expect("stale aggregate")
+            .to_string()
+            .contains("聚合已更改")
+    );
+    let cached = root.join(format!("profiles/{remote_id}.yaml"));
+    let previous = fs::read(&cached)?;
+    let working = fs::read(&runtime)?;
+    for _ in 0..2 {
+        client.send(refresh())?;
+        assert!(result(&mut rx).await.is_err());
+        assert_eq!(fs::read(&cached)?, previous);
+        assert_eq!(fs::read(&runtime)?, working);
+        assert!(!root.join(".pending").exists());
+        assert_eq!(payload()?, "HK-new");
+    }
+    timeout(Duration::from_secs(2), replies).await???;
+    client.send(Action::Stop)?;
+    assert!(result(&mut rx).await?.pid.is_none());
+    timeout(Duration::from_secs(3), client.shutdown()).await?;
+    let ws = Workspace::open(root.into())?;
+    assert_eq!(Catalog::load(&ws)?.core(), "mihomo");
+    Ok(())
+}
