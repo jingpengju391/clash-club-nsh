@@ -1,5 +1,7 @@
 //! Owned Mihomo process and private IPC. Configuration is checked in a
 //! separate process before a running instance is changed.
+mod diagnostic;
+
 use super::api::Api;
 use crate::{
     config::{Catalog, core::Core, yaml},
@@ -9,6 +11,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -60,11 +63,15 @@ impl CoreFiles {
     }
 
     fn command(&self) -> Command {
+        // Mihomo joins GeoIP and cache names with '/'. Windows rejects that
+        // separator under the \\?\ prefix returned by canonicalize(). Keep
+        // canonical paths inside the workspace for transaction paths.
+        let dir = dunce::simplified(&self.dir);
         let mut command = Command::new(&self.binary);
         command
             .arg("-d")
-            .arg(&self.dir)
-            .current_dir(&self.dir)
+            .arg(dir)
+            .current_dir(dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -76,24 +83,17 @@ impl CoreFiles {
 
     pub async fn check(&self, config: &Value) -> Result<String> {
         let text = yaml(config)?;
-        let pending = tempfile::Builder::new()
+        let mut pending = tempfile::Builder::new()
             .prefix("test-")
             .suffix(".yaml")
             .tempfile_in(&self.dir)?;
-        fs::write(pending.path(), text.as_bytes())?;
-        let result = timeout(
-            Duration::from_secs(30),
-            self.command()
-                .args(["-t", "-f"])
-                .arg(pending.path())
-                .status(),
-        )
-        .await
-        .context("内核检查超时，请确认规则文件与网络可用")??;
-        ensure!(
-            result.success(),
-            "内核拒绝此配置，请检查节点、规则及提供者引用"
-        );
+        pending.write_all(text.as_bytes())?;
+        let path = pending.into_temp_path();
+        let mut command = self.command();
+        command.args(["-t", "-f"]).arg(dunce::simplified(&path));
+        timeout(Duration::from_secs(30), diagnostic::check(command))
+            .await
+            .context("内核检查超时，请确认规则文件与网络可用")??;
         Ok(text)
     }
 

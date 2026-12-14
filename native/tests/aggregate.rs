@@ -378,7 +378,12 @@ async fn packaged_smart_accepts_generated_providers() -> Result<()> {
     let files = CoreFiles::locate(&ws, &assets()?, &d.catalog)?;
     for smart_groups in [false, true] {
         d.catalog.app["enableSmartOverride"] = json!(smart_groups);
-        let compiled = d.compile(&ws)?;
+        let mut compiled = d.compile(&ws)?;
+        // A MATCH-only profile never exercises Windows MMDB path handling.
+        compiled["rules"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, json!("GEOIP,CN,DIRECT"));
         files.check(&compiled).await?;
     }
     Ok(())

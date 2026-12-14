@@ -43,6 +43,10 @@ fn fake_sidecar() -> Result<()> {
     if args[3] == "-t" {
         let text = fs::read_to_string(&args[5])?;
         if text.contains("reject-at-check") {
+            eprintln!("warning: fixture-private");
+            println!(
+                "level=error msg=\"rules[3] [GEOIP,CN,DIRECT] error: can't remove invalid MMDB: fixture-private\""
+            );
             std::process::exit(1)
         }
         return Ok(());
@@ -162,7 +166,15 @@ async fn lifecycle() -> Result<()> {
     };
     for invalid in ["reject-at-check", "reject-at-reload"] {
         client.send(edit(invalid))?;
-        assert!(result(&mut rx).await.is_err());
+        let error = result(&mut rx)
+            .await
+            .err()
+            .expect("rejected edit")
+            .to_string();
+        if invalid == "reject-at-check" {
+            assert!(error.contains("第 4 条规则") && error.contains("地理数据"));
+            assert!(!error.contains("fixture-private"));
+        }
         assert_eq!(fs::read_to_string(&file)?, original);
         assert_eq!(fs::read(&runtime)?, active);
         assert!(!root.join(".pending").exists());

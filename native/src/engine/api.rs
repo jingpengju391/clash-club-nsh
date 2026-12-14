@@ -322,7 +322,7 @@ impl Api {
         self.request(
             Method::PUT,
             "/configs?force=true",
-            Some(json!({"path":path})),
+            Some(json!({"path":dunce::simplified(path)})),
         )
         .await?;
         Ok(())

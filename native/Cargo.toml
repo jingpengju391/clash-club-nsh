@@ -13,6 +13,7 @@ age = { version = "0.13", default-features = false, features = ["armor", "legacy
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 dirs = "6"
+dunce = "1"
 fancy-regex = "0.20"
 futures-util = { version = "0.3", features = ["sink"] }
 hashbrown = { version = "0.17", default-features = false }
