@@ -27,7 +27,7 @@
 
 | 功能       | 原生版                                                                                                                                                                           |
 | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 内核与路由 | 稳定版、Alpha、Smart、用户指定内核，端口与模式，DNS、嗅探、TUN、规则和资源更新。指定版本放在数据目录 `cores/mihomo-specific`，Windows 加 `.exe`                                  |
+| 内核与路由 | 内置 Smart，稳定版和 Alpha 按需安装，也可放入指定版本。支持端口与模式、DNS、嗅探、TUN、规则和资源更新                                                                            |
 | 订阅与覆写 | HTTP(S)、本地 YAML、age 加密订阅、认证头、更新计划、流量和过期信息、全局与按订阅覆写、规则增删、JavaScript 的 `main(config)`                                                     |
 | 订阅聚合   | 引用已有节点和远程集合，通过 Mihomo Providers 筛选、改名、排序，支持独立的规则覆写                                                                                               |
 | 本地订阅   | 分项增删、修改和排序节点、代理组与规则，保留完整 YAML 编辑入口                                                                                                                   |
@@ -40,6 +40,14 @@
 TUN 需要内核已有相应的系统权限。系统代理助手只负责代理设置。应用不自动提权。若其他应用正在接管系统代理，请先关闭它。
 
 目前使用中文界面。旧版的插件与凭据库、悬浮窗、多语言和应用自动升级尚未迁入。可继续使用 Electron 版处理这些功能。原生版不会自动导入旧版账号或修改其他客户端文件。
+
+### 内核切换
+
+原生安装包只带 **Smart**。全新配置默认关闭「Smart 自动覆写」，普通订阅保留原来的分组与分流规则。需要把测速和负载均衡组转为 Smart 组时，可在「内核设置」中开启。旧配置已明确选择 Smart 时沿用原有设置。
+
+1. 要使用稳定版或 Alpha，在「内核设置」找到对应行。点「下载」才会连接 MetaCubeX 的 GitHub 发布页，获取匹配系统及架构的版本，并核对大小和 SHA-256。也可点「导入文件」选择本地可执行程序或对应平台的官方压缩包（macOS、Linux 用 GZip，Windows 用 ZIP）。导入前请自行核对来源，确认后应用会执行程序的 `-v` 检查版本和架构。
+2. 安装成功后点「使用」切换。要更新正在运行的版本，先切回 Smart 或停止内核，再点「下载替换」或「导入文件」。取消或校验失败会保留原文件。内置 Smart 随应用更新。
+3. 稳定版和 Alpha 单独存放在数据目录的 `cores/mihomo` 与 `cores/mihomo-alpha`，指定版本放在 `cores/mihomo-specific`。Windows 文件名加 `.exe`。配置备份不含内核程序。升级或导入配置时，如果所选稳定版或 Alpha 缺失，应用回退到内置 Smart 并关闭自动覆写，避免改变订阅分组。
 
 ### 订阅与聚合
 
@@ -90,15 +98,15 @@ nub run test:native
 nub run build:native
 ```
 
-`prepare:native` 准备三种内核、地理数据库和 macOS 代理助手。已有对应版本资源可跳过该步。
+`prepare:native` 只准备 Smart、地理数据库和 macOS 代理助手。已有对应版本资源可跳过该步。
 
 脚本默认使用 rustup 的 stable 工具链，也支持系统 Cargo。`nub run build` 与 `nub run build:native` 输出到 `dist/native/`。macOS 输出本机架构的 ad hoc 签名应用和 ZIP，未做 Developer ID 签名或公证。Windows 和 Linux 提供本机打包路径，分别输出 ZIP、tar.gz。旧版发布工作流仍构建 Electron。
 
 项目在 `package.json` 固定 Nub 版本。提交前使用 `nub ci --ignore-scripts` 按 `nub.lock` 安装检查工具和旧版依赖，再执行 `nub run review` 和 `nub run test`。需要运行 Electron 版时，使用 `nub ci` 完整安装，再执行 `nub run dev:electron`。
 
-在 GitHub Actions 中手动运行 [NSH Rust](../.github/workflows/native.yml) 可分别在 macOS、Windows 和 Linux 构建原生包。打包前会用三种内核检查聚合配置，压缩包和 SHA-256 文件保存在该次运行的产物中。普通推送和拉取请求只执行检查和离线测试。该工作流不会发布 Release，也不需要订阅。
+在 GitHub Actions 中手动运行 [NSH Rust](../.github/workflows/native.yml) 可分别在 macOS、Windows 和 Linux 构建原生包。打包前会用内置 Smart 分别检查开启和关闭自动覆写的聚合配置，压缩包和 SHA-256 文件保存在该次运行的产物中。普通推送和拉取请求只执行检查和离线测试。该工作流不会发布 Release，也不需要订阅。
 
-安装 NSH 命令行工具后可运行 `nsh check native` 校验清单。默认测试覆盖临时数据目录、模拟内核、回环 HTTP、NSH 无窗口交互、订阅聚合、配置回滚和二维码。它们不会启动真实内核，也不会更改系统代理或 TUN。资源准备完毕后，可用 `cargo test --locked --manifest-path native/Cargo.toml --test aggregate -- --ignored` 对三种内核执行合成配置的 `-t` 检查。
+安装 NSH 命令行工具后可运行 `nsh check native` 校验清单。默认测试覆盖临时数据目录、模拟内核、回环 HTTP、NSH 无窗口交互、订阅聚合、配置回滚和二维码。它们不会启动真实内核，也不会更改系统代理或 TUN。资源准备完毕后，可用 `cargo test --locked --manifest-path native/Cargo.toml --test aggregate -- --ignored` 用 Smart 对合成配置执行 `-t` 检查。
 
 ```sh
 # 独立的离线负载测试，5,000 条连接，预热后采样 30 次

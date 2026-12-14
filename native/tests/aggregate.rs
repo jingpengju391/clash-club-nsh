@@ -366,17 +366,18 @@ fn remote_only_aggregate_is_selectable_without_cached_profile_or_download() -> R
 }
 
 #[tokio::test]
-#[ignore = "requires prepared Mihomo binaries, only runs their -t config checks"]
-async fn packaged_cores_accept_generated_providers() -> Result<()> {
+#[ignore = "requires the prepared Smart binary, only runs -t config checks"]
+async fn packaged_smart_accepts_generated_providers() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let ws = Workspace::open(tmp.path().into())?;
     let (mut d, _, _) = fixture(&ws)?;
     for port in ["mixed-port", "port", "socks-port"] {
         d.catalog.control[port] = Value::from(0);
     }
-    for name in ["mihomo", "mihomo-alpha", "mihomo-smart"] {
-        d.catalog.app["core"] = json!(name);
-        let files = CoreFiles::locate(&ws, &assets()?, &d.catalog)?;
+    assert_eq!(d.catalog.core(), "mihomo-smart");
+    let files = CoreFiles::locate(&ws, &assets()?, &d.catalog)?;
+    for smart_groups in [false, true] {
+        d.catalog.app["enableSmartOverride"] = json!(smart_groups);
         let compiled = d.compile(&ws)?;
         files.check(&compiled).await?;
     }

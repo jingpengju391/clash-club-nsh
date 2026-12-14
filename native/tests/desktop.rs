@@ -155,6 +155,11 @@ fn native_desktop() -> Result<(), String> {
         app.press(page)?;
         app.wait_for(expected)?;
     }
+    app.wait_for("Smart")?;
+    app.wait_for("label:下载稳定版")?;
+    app.wait_for("label:导入稳定版")?;
+    app.wait_for("label:下载Alpha")?;
+    app.wait_for("label:导入Alpha")?;
     app.set_viewport(size(px(892.), px(600.)))?;
     app.press("网络概览")?;
     app.wait_for("管理订阅")?;

@@ -37,6 +37,27 @@ async fn approval(rx: &mut Receiver<Event>) -> Result<(u64, String)> {
     }
 }
 
+#[test]
+fn smart_group_conversion_preserves_existing_preferences() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ws = Workspace::open(dir.path().into())?;
+    let fresh = Catalog::load(&ws)?;
+    assert_eq!(fresh.core(), "mihomo-smart");
+    assert_eq!(fresh.app["enableSmartOverride"], false);
+    for (settings, expected) in [
+        ("appTheme: dark", false),
+        ("core: mihomo-smart", true),
+        ("core: mihomo\nenableSmartCore: true", true),
+        ("core: mihomo-smart\nenableSmartOverride: false", false),
+    ] {
+        std::fs::write(dir.path().join("config.yaml"), settings)?;
+        let loaded = Catalog::load(&ws)?;
+        assert_eq!(loaded.core(), "mihomo-smart");
+        assert_eq!(loaded.app["enableSmartOverride"], expected);
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn start_requires_profile_and_shutdown_ignores_backpressure() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -260,5 +281,63 @@ async fn local_mcp_approvals_and_conflicts() -> Result<()> {
         Catalog::load(&ws)?.items(Kind::Profile)[0]["name"],
         "offline updated"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn smart_fallback_and_installed_channel_survive_restore_and_restart() -> Result<()> {
+    use clash_party_native::config::{backup, core::Core};
+    use std::fs;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let assets = root.join("assets");
+    let install_fixture = |dir: &std::path::Path, name: &str| -> Result<()> {
+        fs::create_dir_all(dir)?;
+        let path = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        fs::write(&path, b"offline fixture - never executed")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(())
+    };
+    // Stale build resources must not make optional channels available.
+    for name in ["mihomo-smart", "mihomo", "mihomo-alpha"] {
+        install_fixture(&assets.join("sidecar"), name)?;
+    }
+    fs::write(
+        root.join("config.yaml"),
+        "core: mihomo\nenableSmartOverride: true\ncustomValue: original\n",
+    )?;
+    let archive = root.join("old.zip");
+    {
+        let ws = Workspace::open(root.into())?;
+        let mut old = Catalog::load(&ws)?;
+        old.app["core"] = json!("mihomo-alpha");
+        fs::write(&archive, backup::export(&ws, &old)?)?;
+    }
+    let (client, mut events) = Client::start(root.into(), assets.clone())?;
+    let active = status(&mut events).await?;
+    assert_eq!(active.installed, [Core::Smart]);
+    assert_eq!(active.config.core(), "mihomo-smart");
+    assert_eq!(active.config.app["enableSmartOverride"], false);
+    assert_eq!(active.config.app["customValue"], "original");
+    assert!(!root.join("cores").exists());
+    client.send(Action::Import(archive.clone()))?;
+    assert_eq!(status(&mut events).await?.config.core(), "mihomo-smart");
+    client.shutdown().await;
+    install_fixture(&root.join("cores"), "mihomo-alpha")?;
+    let (client, mut events) = Client::start(root.into(), assets.clone())?;
+    let ready = status(&mut events).await?;
+    assert_eq!(ready.installed, [Core::Smart, Core::Alpha]);
+    assert_eq!(ready.config.core(), "mihomo-smart");
+    client.send(Action::Import(archive))?;
+    let restored = status(&mut events).await?;
+    assert_eq!(restored.config.core(), "mihomo-alpha");
+    client.shutdown().await;
+    let (client, mut events) = Client::start(root.into(), assets)?;
+    assert_eq!(status(&mut events).await?.config.core(), "mihomo-alpha");
+    client.shutdown().await;
     Ok(())
 }

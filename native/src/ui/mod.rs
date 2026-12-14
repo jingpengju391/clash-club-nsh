@@ -1,5 +1,6 @@
 mod activity;
 mod aggregate;
+mod cores;
 mod forms;
 mod library;
 mod local;

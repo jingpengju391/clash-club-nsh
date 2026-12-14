@@ -6,6 +6,20 @@ use anyhow::Result;
 
 #[cfg(unix)]
 fn main() -> Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("-v")) {
+        let os = if cfg!(target_os = "macos") {
+            "darwin"
+        } else {
+            "linux"
+        };
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "amd64"
+        };
+        println!("Mihomo Meta v1.19.0 {os} {arch} with offline-fixture");
+        return Ok(());
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("-d")) {
         return fake_sidecar();
     }
@@ -88,6 +102,7 @@ async fn lifecycle() -> Result<()> {
         config::{
             Catalog, Document, Kind,
             aggregate::{Input, Source},
+            core::Core,
             parse, string,
         },
         engine::{
@@ -112,9 +127,9 @@ async fn lifecycle() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     fs::create_dir(root.join("sidecar"))?;
-    for name in ["mihomo", "mihomo-alpha"] {
-        fs::copy(std::env::current_exe()?, root.join("sidecar").join(name))?;
-    }
+    fs::copy(std::env::current_exe()?, root.join("sidecar/mihomo-smart"))?;
+    fs::create_dir(root.join("cores"))?;
+    fs::copy(std::env::current_exe()?, root.join("cores/mihomo-alpha"))?;
     let ws = Workspace::open(root.into())?;
     let catalog = Catalog::load(&ws)?;
     let mut draft = catalog.draft();
@@ -128,7 +143,9 @@ async fn lifecycle() -> Result<()> {
     ws.stage(&draft.changes)?.commit()?;
     drop(ws);
     let (client, mut rx) = Client::start(root.into(), root.into())?;
-    result(&mut rx).await?;
+    let initial = result(&mut rx).await?;
+    assert_eq!(initial.config.core(), "mihomo-smart");
+    assert_eq!(initial.installed, [Core::Smart, Core::Alpha]);
     client.send(Action::View(None))?;
     client.send(Action::Start)?;
     let state = result(&mut rx).await?;
@@ -169,10 +186,42 @@ async fn lifecycle() -> Result<()> {
         json!({"core":"mihomo-alpha"}),
     )))?;
     let restored = result(&mut rx).await?;
-    assert_eq!(restored.config.core(), "mihomo");
+    assert_eq!(restored.config.core(), "mihomo-smart");
     assert_ne!(restored.pid, changed.pid);
     assert!(result(&mut rx).await.is_err());
     assert!(!root.join(".pending").exists());
+
+    let select = |core: Core| {
+        Action::Change(Change::Settings(
+            json!({"core": core.id(), "enableSmartCore": core == Core::Smart}),
+        ))
+    };
+    client.send(select(Core::Stable))?;
+    assert!(result(&mut rx).await.is_err());
+    assert!(!root.join("cores/mihomo").exists());
+    client.send(Action::InstallCore(
+        Core::Stable,
+        Some(std::env::current_exe()?),
+    ))?;
+    assert_eq!(result(&mut rx).await?.installing, Some(Core::Stable));
+    let installed = result(&mut rx).await?;
+    assert_eq!(installed.installing, None);
+    assert!(installed.installed.contains(&Core::Stable));
+    assert_eq!(installed.config.core(), "mihomo-smart");
+    assert_eq!(installed.pid, restored.pid);
+    client.send(select(Core::Stable))?;
+    let stable = result(&mut rx).await?;
+    assert_eq!(stable.config.core(), "mihomo");
+    assert_ne!(stable.pid, restored.pid);
+    client.send(Action::InstallCore(
+        Core::Stable,
+        Some(std::env::current_exe()?),
+    ))?;
+    assert!(result(&mut rx).await.is_err());
+    client.send(select(Core::Smart))?;
+    let smart = result(&mut rx).await?;
+    assert_eq!(smart.config.core(), "mihomo-smart");
+    assert_ne!(smart.pid, stable.pid);
 
     // A managed source has a different ID from the active aggregate. Its
     // update must go through the same staged reload and rollback as a profile.
@@ -275,6 +324,6 @@ async fn lifecycle() -> Result<()> {
     assert!(result(&mut rx).await?.pid.is_none());
     timeout(Duration::from_secs(3), client.shutdown()).await?;
     let ws = Workspace::open(root.into())?;
-    assert_eq!(Catalog::load(&ws)?.core(), "mihomo");
+    assert_eq!(Catalog::load(&ws)?.core(), "mihomo-smart");
     Ok(())
 }

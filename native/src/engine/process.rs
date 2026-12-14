@@ -2,7 +2,7 @@
 //! separate process before a running instance is changed.
 use super::api::Api;
 use crate::{
-    config::{Catalog, yaml},
+    config::{Catalog, core::Core, yaml},
     storage::{Workspace, atomic_write, child, private_dir},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -26,24 +26,7 @@ pub struct CoreFiles {
 
 impl CoreFiles {
     pub fn locate(ws: &Workspace, assets: &Path, c: &Catalog) -> Result<Self> {
-        let name = c.core();
-        ensure!(
-            matches!(
-                name,
-                "mihomo" | "mihomo-alpha" | "mihomo-smart" | "mihomo-specific"
-            ),
-            "不支持的内核"
-        );
-        let filename = format!("{}{}", name, std::env::consts::EXE_SUFFIX);
-        let binary = if name == "mihomo-specific" {
-            child(&ws.root, &format!("cores/{filename}"))?
-        } else {
-            assets.join("sidecar").join(filename)
-        };
-        ensure!(
-            binary.is_file(),
-            "未找到 {name}。请先准备内核资源或选择已安装的版本"
-        );
+        let binary = Core::from_id(c.core())?.binary(&ws.root, assets)?;
         let dir = if c.app["diffWorkDir"] == true && !c.current().is_empty() {
             child(
                 &ws.root,

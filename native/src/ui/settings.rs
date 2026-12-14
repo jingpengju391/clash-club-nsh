@@ -100,31 +100,102 @@ fn core(s: State) -> View {
     for (key, sig) in ports.into_iter().zip(values) {
         listeners = listeners.child(field(key, "0", sig, false).flex_1().min_w(px(100.)));
     }
-    scrolled(stack()
-        .child(section("Mihomo")
-            .child(row().flex_wrap().children([("mihomo","稳定版"),("mihomo-alpha","Alpha"),("mihomo-smart","Smart"),("mihomo-specific","指定版本")].map(|(key,name)|
-                chip(name,move||s.config().is_some_and(|c|c.core()==key),move||s.change(Change::Settings(json!({"core":key,"enableSmartCore":key=="mihomo-smart"})))))))
-            .child(when(move||s.config().is_some_and(|c|c.core()=="mihomo-smart"),move||view().gap_2()
-                .child(flag(s,"Smart 自动覆写","自动转换测速和负载均衡组","enableSmartOverride",true))
-                .child(flag(s,"LightGBM","使用智能分组模型","smartCoreUseLightGBM",true))
-                .child(flag(s,"收集模型数据","由 Smart 内核记录","smartCoreCollectData",true))))
-            .child(secondary("指定版本从数据目录的 cores/mihomo-specific 读取，Windows 使用 .exe 后缀。"))
-            .child(edit_control(s)))
-        .child(section("监听端口").child(secondary("端口设为 0 时关闭对应入口。"))
-            .child(listeners).child(row().child(primary_button("应用端口",move||{
-                let mut patch=json!({});
-                for (k,v) in ports.into_iter().zip(values){
-                    let Ok(n)=v.get_untracked().trim().parse::<u16>()else{s.error(format!("{k} 需要 0 至 65535 的整数"));return};
-                    patch[k]=json!(n);
-                }
-                s.change(Change::Set(patch));
-            }))))
-        .child(section("常规")
-            .child(flag(s,"允许局域网连接","开启后请在内核 YAML 中检查认证和来源限制","allow-lan",false))
-            .child(flag(s,"IPv6","允许解析和使用 IPv6 地址","ipv6",false))
-            .child(flag(s,"统一延迟","使用相同的延迟计算方式","unified-delay",false))
-            .child(flag(s,"TCP 并发","同时尝试目标的多个地址","tcp-concurrent",false))
-            .child(setting("日志级别","",chips(s,&[("debug","调试"),("info","信息"),("warning","警告"),("error","错误"),("silent","静默")],"log-level",false)))))
+    scrolled(
+        stack()
+            .child(
+                section("Mihomo")
+                    .child(cores::choices(s))
+                    .child(when(
+                        move || s.config().is_some_and(|c| c.core() == "mihomo-smart"),
+                        move || {
+                            view()
+                                .gap_2()
+                                .child(flag(
+                                    s,
+                                    "Smart 自动覆写",
+                                    "自动转换测速和负载均衡组",
+                                    "enableSmartOverride",
+                                    true,
+                                ))
+                                .child(flag(
+                                    s,
+                                    "LightGBM",
+                                    "使用智能分组模型",
+                                    "smartCoreUseLightGBM",
+                                    true,
+                                ))
+                                .child(flag(
+                                    s,
+                                    "收集模型数据",
+                                    "由 Smart 内核记录",
+                                    "smartCoreCollectData",
+                                    true,
+                                ))
+                        },
+                    ))
+                    .child(secondary(
+                        "指定版本从数据目录的 cores/mihomo-specific 读取，Windows 使用 .exe 后缀。",
+                    ))
+                    .child(edit_control(s)),
+            )
+            .child(
+                section("监听端口")
+                    .child(secondary("端口设为 0 时关闭对应入口。"))
+                    .child(listeners)
+                    .child(row().child(primary_button("应用端口", move || {
+                        let mut patch = json!({});
+                        for (k, v) in ports.into_iter().zip(values) {
+                            let Ok(n) = v.get_untracked().trim().parse::<u16>() else {
+                                s.error(format!("{k} 需要 0 至 65535 的整数"));
+                                return;
+                            };
+                            patch[k] = json!(n);
+                        }
+                        s.change(Change::Set(patch));
+                    }))),
+            )
+            .child(
+                section("常规")
+                    .child(flag(
+                        s,
+                        "允许局域网连接",
+                        "开启后请在内核 YAML 中检查认证和来源限制",
+                        "allow-lan",
+                        false,
+                    ))
+                    .child(flag(s, "IPv6", "允许解析和使用 IPv6 地址", "ipv6", false))
+                    .child(flag(
+                        s,
+                        "统一延迟",
+                        "使用相同的延迟计算方式",
+                        "unified-delay",
+                        false,
+                    ))
+                    .child(flag(
+                        s,
+                        "TCP 并发",
+                        "同时尝试目标的多个地址",
+                        "tcp-concurrent",
+                        false,
+                    ))
+                    .child(setting(
+                        "日志级别",
+                        "",
+                        chips(
+                            s,
+                            &[
+                                ("debug", "调试"),
+                                ("info", "信息"),
+                                ("warning", "警告"),
+                                ("error", "错误"),
+                                ("silent", "静默"),
+                            ],
+                            "log-level",
+                            false,
+                        ),
+                    )),
+            ),
+    )
 }
 
 pub(super) fn toggle_tun(s: State) {

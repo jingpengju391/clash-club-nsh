@@ -3,6 +3,7 @@
 pub mod aggregate;
 pub mod backup;
 pub(crate) mod compile;
+pub mod core;
 pub mod local;
 pub mod subscription;
 pub mod wireguard;
@@ -52,10 +53,10 @@ pub(crate) fn valid_name(name: &str) -> Result<&str> {
 
 fn defaults() -> Value {
     json!({
-        "core":"mihomo","controlDns":false,"controlSniff":true,"enableTrafficLogger":true,
+        "core":core::Core::Smart.id(),"controlDns":false,"controlSniff":true,"enableTrafficLogger":true,
         "sysProxy":{"enable":false,"mode":"manual"},"mcpEnabled":false,"mcpAllowWrites":false,
         "mcpPort":28765,"appTheme":"system","subscriptionTimeout":30000,"autoStartCore":false,
-        "autoCloseConnection":true,"enableSmartOverride":true
+        "autoCloseConnection":true,"enableSmartOverride":false
     })
 }
 
@@ -120,6 +121,13 @@ impl Catalog {
         let load = |name: &str, mut d: Value| -> Result<Value> {
             if let Some(text) = ws.read(name)? {
                 let v = parse(&text).with_context(|| format!("无法读取 {name}"))?;
+                // Older Smart users inherited automatic group conversion. New
+                // installations keep the subscription's original groups.
+                if name == "config.yaml"
+                    && (v["core"] == core::Core::Smart.id() || v["enableSmartCore"] == true)
+                {
+                    d["enableSmartOverride"] = json!(true);
+                }
                 compile::merge(&mut d, v, false)?;
             }
             Ok(d)
@@ -202,13 +210,7 @@ impl Catalog {
             self.item(Kind::Profile, self.current())
                 .context("当前订阅不存在")?;
         }
-        ensure!(
-            matches!(
-                self.core(),
-                "mihomo" | "mihomo-alpha" | "mihomo-smart" | "mihomo-specific"
-            ),
-            "不支持的内核类型"
-        );
+        core::Core::from_id(self.core())?;
         ensure!(self.app["sysProxy"].is_object(), "系统代理配置应为映射");
         for key in ["tun", "dns", "sniffer"] {
             ensure!(self.control[key].is_object(), "{key} 应为映射");
@@ -236,7 +238,7 @@ impl Catalog {
 
     pub fn core(&self) -> &str {
         if self.app["enableSmartCore"] == true {
-            "mihomo-smart"
+            core::Core::Smart.id()
         } else {
             string(&self.app, "core")
         }

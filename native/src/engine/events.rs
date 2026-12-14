@@ -2,7 +2,7 @@ use super::{
     api::{Connections, Proxies, Rule, Speed},
     usage::{Dimension, Range, Report},
 };
-use crate::config::{Catalog, Document, Kind, local, wireguard::Fields};
+use crate::config::{Catalog, Document, Kind, core::Core, local, wireguard::Fields};
 use serde_json::Value;
 use std::{path::PathBuf, sync::Arc};
 
@@ -29,6 +29,8 @@ pub enum Page {
 #[derive(Clone)]
 pub struct Status {
     pub config: Arc<Catalog>,
+    pub installed: Vec<Core>,
+    pub installing: Option<Core>,
     pub version: Option<String>,
     pub pid: Option<u32>,
     pub system_proxy: bool,
@@ -82,6 +84,8 @@ pub enum Action {
     Restart,
     Reload,
     Check,
+    InstallCore(Core, Option<PathBuf>),
+    CancelCoreInstall,
     SystemProxy(bool),
     Change(Change),
     View(Option<Page>),

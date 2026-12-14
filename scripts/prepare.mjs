@@ -103,11 +103,11 @@ async function getLatestReleaseVersion() {
 /*
  * check available
  */
-if (!MIHOMO_MAP[`${platform}-${arch}`]) {
+if (!nativeOnly && !MIHOMO_MAP[`${platform}-${arch}`]) {
   throw new Error(`unsupported platform "${platform}-${arch}"`)
 }
 
-if (!MIHOMO_ALPHA_MAP[`${platform}-${arch}`]) {
+if (!nativeOnly && !MIHOMO_ALPHA_MAP[`${platform}-${arch}`]) {
   throw new Error(`unsupported platform "${platform}-${arch}"`)
 }
 
@@ -477,7 +477,7 @@ const resolveFont = async () => {
   console.log(`[INFO]: NotoColorEmoji.ttf finished`)
 }
 
-const coreTasks = [
+const optionalCoreTasks = [
   {
     name: 'mihomo-alpha',
     func: () => getLatestAlphaVersion().then(() => resolveSidecar(MihomoAlpha())),
@@ -487,7 +487,9 @@ const coreTasks = [
     name: 'mihomo',
     func: () => getLatestReleaseVersion().then(() => resolveSidecar(mihomo())),
     retry: 5
-  },
+  }
+]
+const coreTasks = [
   {
     name: 'mihomo-smart',
     func: () => getLatestSmartVersion().then(() => resolveSidecar(mihomoSmart())),
@@ -541,6 +543,7 @@ const electronTasks = [
   }
 ]
 const tasks = [
+  ...(nativeOnly ? [] : optionalCoreTasks),
   ...coreTasks,
   ...(nativeOnly ? [] : electronTasks),
   {

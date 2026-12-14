@@ -25,6 +25,8 @@ fn RunningFixture() -> impl IntoElement {
     .unwrap();
     s.receive(Event::Ready(Status {
         config: Arc::new(d.catalog),
+        installed: vec![crate::config::core::Core::Smart],
+        installing: None,
         version: Some("fixture".into()),
         pid: Some(1),
         system_proxy: false,

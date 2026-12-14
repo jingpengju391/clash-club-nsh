@@ -503,6 +503,7 @@ dependencies = [
  "chrono",
  "dirs",
  "fancy-regex",
+ "flate2",
  "futures-util",
  "hashbrown 0.17.2",
  "http-body-util",

@@ -22,6 +22,7 @@ const manifest = JSON.parse(readFileSync(join(native, 'nsh.json'), 'utf8'))
 const mac = process.platform === 'darwin'
 const win = process.platform === 'win32'
 const suffix = win ? '.exe' : ''
+const bundledCore = 'mihomo-smart' + suffix
 const toolchain = process.env.RUSTUP_TOOLCHAIN || 'stable'
 const rustup =
   spawnSync('rustup', ['which', '--toolchain', toolchain, 'cargo'], { stdio: 'ignore' }).status ===
@@ -57,11 +58,9 @@ function resources(dir) {
   const sidecar = join(dir, 'sidecar')
   mkdirSync(files, { recursive: true })
   mkdirSync(sidecar, { recursive: true })
-  for (const core of ['mihomo', 'mihomo-alpha', 'mihomo-smart']) {
-    const bin = join(sidecar, core + suffix)
-    copy(join(root, 'extra', 'sidecar', core + suffix), bin, true)
-    if (mac) sign(bin)
-  }
+  const bin = join(sidecar, bundledCore)
+  copy(join(root, 'extra', 'sidecar', bundledCore), bin, true)
+  if (mac) sign(bin)
   for (const name of [
     'country.mmdb',
     'geoip.metadb',
@@ -159,9 +158,7 @@ function macBundle(output, exe) {
   )
   run('/usr/bin/plutil', ['-lint', plist])
   const arch = run('/usr/bin/lipo', ['-archs', join(bin, name)], native, true)
-  for (const core of ['mihomo', 'mihomo-alpha', 'mihomo-smart']) {
-    run('/usr/bin/lipo', [join(res, 'sidecar', core), '-verify_arch', arch])
-  }
+  run('/usr/bin/lipo', [join(res, 'sidecar', bundledCore), '-verify_arch', arch])
   sign(output)
   run('/usr/bin/codesign', ['--verify', '--deep', '--strict', output])
 }
@@ -177,8 +174,8 @@ async function pack() {
   const host = targets.match(/^host: (.+)$/m)?.[1]
   if (!host || (process.env.CARGO_BUILD_TARGET && process.env.CARGO_BUILD_TARGET !== host))
     throw new Error('Package on the target OS and CPU architecture')
-  if (!existsSync(join(root, 'extra', 'sidecar', 'mihomo' + suffix)))
-    throw new Error('Prepare Mihomo assets first with nub run prepare:native')
+  if (!existsSync(join(root, 'extra', 'sidecar', bundledCore)))
+    throw new Error('Prepare Mihomo Smart first with nub run prepare:native')
   const build = ['--release', '--locked', '--bin', 'clash-party-native']
   cargo(mac ? ['rustc', ...build, '--', '-Cstrip=none'] : ['build', ...build])
   const target = process.env.CARGO_BUILD_TARGET

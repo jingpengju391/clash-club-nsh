@@ -1,6 +1,7 @@
 use super::{
     api::{Api, Connections, Proxies, Summary},
     events::{Action, Change, Editor, Event, Page, Provider, Status},
+    installer,
     process::{CoreFiles, Process},
     proxy::Lease,
     streams::{Sample, Streams},
@@ -8,9 +9,11 @@ use super::{
 };
 use crate::{
     config::{
-        Catalog, Draft, Kind, array, backup, local, now, string,
+        Catalog, Draft, Kind, array, backup,
+        core::Core,
+        local, now, string,
         subscription::{self, Download},
-        wireguard,
+        wireguard, yaml,
     },
     storage::{self, Workspace},
 };
@@ -112,10 +115,16 @@ pub(super) struct Service {
     record_from: i64,
     report: (Range, Dimension),
     delay: Option<JoinHandle<()>>,
+    installing: Option<PendingCore>,
     updating: HashSet<String>,
     retry_at: HashMap<String, i64>,
     download_tx: mpsc::Sender<Fetched>,
     download_rx: mpsc::Receiver<Fetched>,
+}
+
+struct PendingCore {
+    channel: Core,
+    task: JoinHandle<Result<installer::Candidate>>,
 }
 
 struct Fetched {
@@ -127,7 +136,19 @@ struct Fetched {
 
 impl Service {
     fn new(ws: Workspace, assets: PathBuf, events: mpsc::Sender<Event>) -> Result<Self> {
-        let catalog = Catalog::load(&ws)?;
+        let mut catalog = Catalog::load(&ws)?;
+        if let Some(old) = catalog.fallback_core(&ws.root)? {
+            // Keep the fallback stable after an optional download. Only an
+            // explicit switch may activate the newly installed executable.
+            storage::atomic_write(
+                &storage::child(&ws.root, "config.yaml")?,
+                yaml(&catalog.app)?.as_bytes(),
+            )?;
+            let _ = events.try_send(Event::Notice(format!(
+                "{}未安装，已改用内置 Smart。可在「内核设置」中重新安装。",
+                old.label()
+            )));
+        }
         let (sample_tx, sample_rx) = mpsc::channel(6);
         let (download_tx, download_rx) = mpsc::channel(2);
         Ok(Self {
@@ -148,6 +169,7 @@ impl Service {
             record_from: now(),
             report: Default::default(),
             delay: None,
+            installing: None,
             updating: HashSet::new(),
             retry_at: HashMap::new(),
             download_tx,
@@ -193,6 +215,18 @@ impl Service {
                     let result=self.fetched(job).await;
                     self.respond(result).await;
                 }
+                finished=async { (&mut self.installing.as_mut().unwrap().task).await }, if self.installing.is_some()=>{
+                    let channel = self.installing.take().unwrap().channel;
+                    let result = finished.context("内核安装任务中断").and_then(|v|v).and_then(|candidate| {
+                        self.can_replace(channel)?;
+                        candidate.install(&self.ws.root, channel)
+                    });
+                    self.status().await;
+                    match result {
+                        Ok(version) => self.emit(Event::Notice(format!("{} {version} 已安装", channel.label()))).await,
+                        Err(e) => self.respond(Err(e.context("内核安装失败"))).await,
+                    }
+                }
                 next=self.mcp.next()=>match next{
                     Some(call)=>self.mcp_request(call).await,
                     None=>self.mcp_cancel(true).await,
@@ -215,6 +249,11 @@ impl Service {
     pub async fn status(&self) {
         self.emit(Event::Ready(Status {
             config: Arc::new(self.catalog.clone()),
+            installed: Core::ALL
+                .into_iter()
+                .filter(|core| core.binary(&self.ws.root, &self.assets).is_ok())
+                .collect(),
+            installing: self.installing.as_ref().map(|i| i.channel),
             version: self.process.as_ref().map(|p| p.version.clone()),
             pid: self.process.as_ref().and_then(Process::id),
             system_proxy: self.proxy.is_some(),
@@ -485,6 +524,16 @@ impl Service {
 
     pub async fn apply(&mut self, mut draft: Draft, reload: bool) -> Result<()> {
         let reload = reload || draft.active_source_changed();
+        if draft.catalog.core() != self.catalog.core() {
+            let core = Core::from_id(draft.catalog.core())?;
+            ensure!(
+                self.installing
+                    .as_ref()
+                    .is_none_or(|job| job.channel != core),
+                "该内核正在安装，请稍后切换"
+            );
+            core.binary(&self.ws.root, &self.assets)?;
+        }
         draft.save_indices(&self.catalog)?;
         let binding = self.mcp.prepare(&draft.catalog).await?;
         let changed_port =
@@ -707,10 +756,34 @@ impl Service {
         self.apply(d, reload).await
     }
 
+    fn can_replace(&self, channel: Core) -> Result<()> {
+        ensure!(channel.optional(), "只支持安装稳定版或 Alpha");
+        ensure!(
+            self.process.is_none() || self.catalog.core() != channel.id(),
+            "请先切换到其他内核或停止内核，再替换正在运行的版本"
+        );
+        Ok(())
+    }
+
     pub(super) async fn handle(&mut self, action: Action) -> Result<()> {
         use Action::*;
         match action {
             McpDecision(..) => anyhow::bail!("仅允许本机确认操作"),
+            InstallCore(channel, source) => {
+                self.can_replace(channel)?;
+                ensure!(self.installing.is_none(), "已有内核正在安装");
+                let task = tokio::spawn(installer::prepare(self.ws.root.clone(), channel, source));
+                self.installing = Some(PendingCore { channel, task });
+                self.status().await;
+            }
+            CancelCoreInstall => {
+                if let Some(job) = self.installing.take() {
+                    job.task.abort();
+                    self.status().await;
+                    self.emit(Event::Notice("已取消安装，现有内核保留".into()))
+                        .await;
+                }
+            }
             Start => self.start().await?,
             Stop => {
                 let result = self.stop().await;
@@ -782,6 +855,9 @@ impl Service {
             }
             View(page) => {
                 self.page = page;
+                if page == Some(Page::Core) {
+                    self.status().await;
+                }
                 self.sync();
                 self.refresh().await?;
             }
@@ -914,8 +990,13 @@ impl Service {
         Ok(())
     }
 
-    async fn restore(&mut self, draft: Draft) -> Result<()> {
+    async fn restore(&mut self, mut draft: Draft) -> Result<()> {
         ensure!(self.updating.is_empty(), "请等待订阅下载完成");
+        let fallback = draft.catalog.fallback_core(&self.ws.root)?;
+        if fallback.is_some() {
+            // apply() serializes the corrected selection relative to this machine.
+            draft.changes.remove("config.yaml");
+        }
         draft.compile(&self.ws)?;
         let saved = backup::export(&self.ws, &self.catalog)?;
         storage::atomic_write(
@@ -928,8 +1009,15 @@ impl Service {
         )?;
         self.apply(draft, false).await?;
         self.emit(Event::Saved).await;
-        self.emit(Event::Notice("已导入，原配置保存在 backups 目录".into()))
-            .await;
+        let notice = if let Some(old) = fallback {
+            format!(
+                "已导入，{}未安装，已改用内置 Smart。原配置保存在 backups 目录",
+                old.label()
+            )
+        } else {
+            "已导入，原配置保存在 backups 目录".into()
+        };
+        self.emit(Event::Notice(notice)).await;
         Ok(())
     }
 

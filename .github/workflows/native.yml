@@ -58,7 +58,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         run: |
           nub run prepare:native
-          cargo +stable test --locked --manifest-path native/Cargo.toml --test aggregate -- --ignored --exact packaged_cores_accept_generated_providers
+          cargo +stable test --locked --manifest-path native/Cargo.toml --test aggregate -- --ignored --exact packaged_smart_accepts_generated_providers
           nub run build
       - name: Upload native package and checksum
         if: github.event_name == 'workflow_dispatch'

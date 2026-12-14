@@ -36,6 +36,7 @@ test('native setup needs no JS packages and preserves existing assets on failure
   // Keep this isolated test process offline for all retries, including late callbacks.
   globalThis.fetch = async (url) => {
     assert.doesNotMatch(url, /sub-store|nodejs\.org/i)
+    assert.doesNotMatch(url, /github\.com\/metacubex\/mihomo\/releases\//i)
     if (url.endsWith('/version.txt')) return new Response('v1.0.0')
     if (url.endsWith('.gz')) return new Response(gzipSync(payload))
     if (url.endsWith('.zip')) {
@@ -52,7 +53,7 @@ test('native setup needs no JS packages and preserves existing assets on failure
   await import(entry)
   const files = ['country.mmdb', 'geoip.metadb', 'geosite.dat', 'geoip.dat', 'ASN.mmdb']
   if (process.platform === 'darwin') files.push('party.mihomo.helper')
-  const cores = ['mihomo', 'mihomo-alpha', 'mihomo-smart'].map((s) => s + (win ? '.exe' : ''))
+  const cores = ['mihomo-smart' + (win ? '.exe' : '')]
   for (const [folder, names] of [
     ['files', files],
     ['sidecar', cores]
