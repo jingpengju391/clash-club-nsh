@@ -18,7 +18,8 @@ import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const native = join(root, 'native')
-const manifest = JSON.parse(readFileSync(join(native, 'nsh.json'), 'utf8'))
+const manifestPath = join(native, 'nsh.json')
+const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
 const mac = process.platform === 'darwin'
 const win = process.platform === 'win32'
 const suffix = win ? '.exe' : ''
@@ -44,6 +45,27 @@ function cargo(args, capture = false) {
   return rustup
     ? run('rustup', ['run', toolchain, 'cargo', ...args], native, capture)
     : run('cargo', args, native, capture)
+}
+
+// Only the release job runs this command, in its disposable checkout.
+function applyReleaseTag(tag) {
+  if (!tag || !/^v(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(tag))
+    throw new Error('Expected an NSH release tag in the form vX.Y.Z')
+  const version = tag.slice(1)
+  const path = join(native, 'Cargo.toml')
+  const toml = readFileSync(path, 'utf8')
+  const pkg = toml.split(/(?=^\[)/m).find((section) => section.startsWith('[package]'))
+  const field = /^version\s*=\s*"[^"]+"/m
+  if (!pkg || !field.test(pkg)) throw new Error('Missing [package] version in native/Cargo.toml')
+
+  writeFileSync(
+    path,
+    toml.replace(pkg, () => pkg.replace(field, `version = "${version}"`))
+  )
+  // Let Cargo refresh the workspace package without upgrading locked dependencies.
+  cargo(['update', '--workspace'])
+  writeFileSync(manifestPath, JSON.stringify({ ...manifest, version }, null, 2) + '\n')
+  process.stdout.write(`NSH release version: ${version}\n`)
 }
 
 function copy(source, dest, exe = false) {
@@ -236,6 +258,9 @@ function runRustVersion() {
 }
 
 switch (process.argv[2]) {
+  case 'release-version':
+    applyReleaseTag(process.env.GITHUB_REF_NAME)
+    break
   case 'dev':
     cargo(['run', '--locked', '--bin', 'clash-party-native'])
     break
@@ -250,5 +275,5 @@ switch (process.argv[2]) {
     await pack()
     break
   default:
-    throw new Error('Usage: node scripts/native.mjs dev|check|test|package')
+    throw new Error('Usage: node scripts/native.mjs dev|check|test|package|release-version')
 }

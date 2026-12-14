@@ -31,7 +31,7 @@
     "dev": "node scripts/native.mjs dev",
     "dev:native": "node scripts/native.mjs dev",
     "dev:electron": "nub run ensure:electron && electron-vite dev",
-    "test:native": "node --test native/tests/prepare.mjs && node scripts/native.mjs test",
+    "test:native": "node --test native/tests/prepare.mjs native/tests/release.mjs && node scripts/native.mjs test",
     "check:native": "node scripts/native.mjs check",
     "build": "node scripts/native.mjs package",
     "build:native": "node scripts/native.mjs package",

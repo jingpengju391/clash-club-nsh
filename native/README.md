@@ -121,13 +121,15 @@ cargo test --release --locked --manifest-path native/Cargo.toml --test telemetry
 
 ## 标签发布
 
-在包含 [NSH Rust 工作流](../.github/workflows/native.yml) 的提交上推送 `vX.Y.Z` 标签即可发布。标签去掉 `v` 后必须与 [nsh.json](nsh.json) 和 [Cargo.toml](Cargo.toml) 中的版本一致。升级版本时，用 `cargo check --manifest-path native/Cargo.toml` 更新 `native/Cargo.lock`，将这三个文件一起提交。
+推送 `vX.Y.Z` 标签时，[NSH Rust 工作流](../.github/workflows/native.yml) 从标签读取发布版本。例如，推送 `v2.0.6` 后，「关于」页、MCP、macOS 应用与助手安装包以及各平台压缩包都使用 `2.0.6`。三个版本段均为不带前导零的十进制整数。
 
-例如，当前检出的 `mod` 提交版本为 `2.0.5`，且目标仓库尚无 `v2.0.5` 时，可直接从当前提交创建远程标签。这样即使本地已有指向上游旧版的同名标签，也不会推错提交或改写本地标签。
+CI 只在临时工作目录中更新 [nsh.json](nsh.json)、[Cargo.toml](Cargo.toml) 和 Cargo 锁文件里的应用版本，无需提前改版本或提交这些改动。本地开发、普通分支构建和手动构建沿用仓库内的版本。
+
+例如，确认当前检出的 `mod` 提交可以发布且远端尚无 `v2.0.6` 时，可以直接从当前提交创建远程标签。这不会改写本地同名标签。
 
 ```sh
 git push origin mod
-git push origin HEAD:refs/tags/v2.0.5
+git push origin HEAD:refs/tags/v2.0.6
 ```
 
 GitHub Actions 在 macOS Apple Silicon、Windows x64 和 Linux x64 上分别运行检查和离线测试，用 Smart 验证两种自动覆写设置下的合成配置，再打包。三个任务都成功后，发布任务核对压缩包、SHA-256 和标签指向，创建包含三个压缩包及三个同名 `.sha256` 文件的 GitHub Release。无需配置订阅。若远程标签已用于其他提交，请使用新版本号。

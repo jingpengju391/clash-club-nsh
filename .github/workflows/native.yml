@@ -47,20 +47,14 @@ jobs:
           nub-version: '0.11.4'
           node-version: 22
           cache: false
-      - name: Check NSH release tag
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - name: Set NSH version from release tag
         if: &release_tag github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
-        shell: bash
-        run: |
-          version=$(node -p 'require("./native/nsh.json").version')
-          if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || $GITHUB_REF_NAME != "v$version" ]]; then
-            echo "::error::Expected v<major>.<minor>.<patch> matching native/nsh.json ($version)"
-            exit 1
-          fi
+        run: node scripts/native.mjs release-version
       - name: Install GTK 4
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev unzip
-      - name: Set up Rust
-        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
       - name: Format and lint
         run: nub run check:native
       - name: Offline tests
