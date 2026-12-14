@@ -447,9 +447,7 @@ pub(super) fn rail_view(s: State) -> View {
                 ),
         )
         .child(pair(s, Overview, Traffic));
-    let mark = include_str!("../../assets/tray.svg")
-        .replace("black", "currentColor")
-        .replace("<circle ", r#"<circle fill="currentColor" "#);
+    let mark = include_str!("../../assets/tray.svg").replace("black", "currentColor");
     let title = row()
         .window_drag(true)
         .h(px(41.))

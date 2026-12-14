@@ -55,6 +55,9 @@ nsh-platform-windows = { version = "=0.9.0", default-features = false, features 
 windows-registry = "0.6"
 windows-sys = { version = "0.61", features = ["Win32_Networking_WinInet"] }
 
+[target.'cfg(target_os = "windows")'.build-dependencies]
+embed-resource = "3.0.7"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

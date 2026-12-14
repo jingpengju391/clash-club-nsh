@@ -333,7 +333,7 @@ pub fn logo(tray: bool) -> ImageSrc {
         // AppKit tints vector menu-bar templates for the active wallpaper.
         return ImageSrc::svg_markup(include_str!("../../assets/tray.svg"));
     }
-    let encoded: &[u8] = include_bytes!("../../../resources/icon.png");
+    let encoded: &[u8] = include_bytes!("../../assets/tray.png");
     let size = if tray { 36 } else { 72 };
     let icon = ::image::load_from_memory(encoded)
         .expect("bundled Clash Party icon")
