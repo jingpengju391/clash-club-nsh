@@ -2,6 +2,7 @@ import { createHash } from 'crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import os from 'os'
 import path from 'path'
+import chokidar from 'chokidar'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   resolveProxyProviderPaths,
@@ -87,6 +88,35 @@ describe('providerWatcher', () => {
     await vi.waitFor(() => expect(h.events).toEqual(['groupsUpdated', 'proxyProvidersUpdated']), {
       timeout: 3000
     })
+  })
+
+  it('recovers a missed creation event during watcher startup and watches subsequent changes', async () => {
+    const cacheFile = path.join(h.workDir, 'providers', 'sub.yaml')
+    h.getRuntimeConfig.mockResolvedValue({
+      'proxy-providers': { Airport: { type: 'file', path: 'providers/sub.yaml' } }
+    })
+    const watch = chokidar.watch
+    const spy = vi.spyOn(chokidar, 'watch').mockImplementationOnce((_, options) => {
+      // Simulate a backend reporting ready but missing the first directory creation.
+      const watcher = watch([], options)
+      queueMicrotask(() => watcher.emit('ready'))
+      return watcher
+    })
+    try {
+      await startProxyProviderWatcher()
+      mkdirSync(path.dirname(cacheFile), { recursive: true })
+      writeFileSync(cacheFile, 'proxies: []\n')
+      await vi.waitFor(() => expect(h.events).toEqual(['groupsUpdated', 'proxyProvidersUpdated']), {
+        timeout: 3000
+      })
+      h.events.length = 0
+      writeFileSync(cacheFile, 'proxies:\n  - name: Updated\n')
+      await vi.waitFor(() => expect(h.events).toEqual(['groupsUpdated', 'proxyProvidersUpdated']), {
+        timeout: 3000
+      })
+    } finally {
+      spy.mockRestore()
+    }
   })
 
   it('stops broadcasting events after stopProxyProviderWatcher', async () => {

@@ -84,16 +84,23 @@ export async function startProxyProviderWatcher(): Promise<void> {
 
   const targetKeys = new Set(providerPaths.map(normalizePath))
   const watchTargets = new Set<string>()
+  const missing = new Map<string, string>()
   const workDirExists = existsSync(workDir)
   for (const filePath of providerPaths) {
-    if (existsSync(filePath)) watchTargets.add(filePath)
-    else if (existsSync(path.dirname(filePath))) watchTargets.add(path.dirname(filePath))
+    if (existsSync(filePath)) {
+      watchTargets.add(filePath)
+      continue
+    }
+    missing.set(normalizePath(filePath), filePath)
+    if (existsSync(path.dirname(filePath))) watchTargets.add(path.dirname(filePath))
     else if (workDirExists) watchTargets.add(workDir)
   }
   if (watchTargets.size === 0) return
 
   const onFileEvent = (changedPath: string): void => {
-    if (currentGeneration !== generation || !targetKeys.has(normalizePath(changedPath))) return
+    const key = normalizePath(changedPath)
+    if (currentGeneration !== generation || !targetKeys.has(key)) return
+    missing.delete(key)
     if (debounceTimer) clearTimeout(debounceTimer)
     debounceTimer = setTimeout(() => {
       debounceTimer = null
@@ -116,4 +123,18 @@ export async function startProxyProviderWatcher(): Promise<void> {
     nextWatcher.once('ready', resolve)
     nextWatcher.once('error', () => resolve())
   })
+
+  // A new provider directory can appear before the OS watch takes effect.
+  // Reconcile once and attach any files whose creation event was missed.
+  if (missing.size > 0) {
+    setTimeout(() => {
+      if (currentGeneration !== generation) return
+      for (const file of missing.values()) {
+        if (!existsSync(file)) continue
+        nextWatcher.add(file)
+        onFileEvent(file)
+      }
+      missing.clear()
+    }, DEBOUNCE_MS).unref()
+  }
 }
