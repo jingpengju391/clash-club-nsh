@@ -14,27 +14,27 @@
     "hooks:install": "node scripts/install-git-hooks.mjs",
     "lint": "eslint . --ext .js,.jsx,.cjs,.mjs,.ts,.tsx,.cts,.mts --fix",
     "lint:check": "eslint . --ext .js,.jsx,.cjs,.mjs,.ts,.tsx,.cts,.mts",
-    "review": "pnpm run format:check && pnpm run lint:check && pnpm run typecheck",
+    "review": "nub run format:check && nub run lint:check && nub run typecheck",
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json --composite false",
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json --composite false",
     "typecheck:test": "tsc --noEmit -p tsconfig.tests.json --composite false",
-    "typecheck": "pnpm run typecheck:node && pnpm run typecheck:web && pnpm run typecheck:test",
-    "prepare": "pnpm run hooks:install && node scripts/prepare.mjs",
-    "prepare:dev": "pnpm run hooks:install && node scripts/update-version.mjs && node scripts/prepare.mjs",
+    "typecheck": "nub run typecheck:node && nub run typecheck:web && nub run typecheck:test",
+    "prepare": "nub run hooks:install && node scripts/prepare.mjs",
+    "prepare:dev": "nub run hooks:install && node scripts/update-version.mjs && node scripts/prepare.mjs",
     "updater": "node scripts/updater.mjs",
     "checksum": "node scripts/checksum.mjs",
     "copy-legacy": "node scripts/copy-legacy-artifacts.mjs",
     "telegram": "node scripts/telegram.mjs release",
     "telegram:dev": "node scripts/telegram.mjs dev",
     "ensure:electron": "node node_modules/electron/install.js",
-    "dev": "pnpm run ensure:electron && electron-vite dev",
-    "postinstall": "pnpm run ensure:electron && electron-builder install-app-deps",
+    "dev": "nub run ensure:electron && electron-vite dev",
+    "postinstall": "nub run ensure:electron && electron-builder install-app-deps",
     "build:win": "electron-vite build && electron-builder --publish never --win",
-    "build:win:dev": "pnpm run prepare:dev && electron-vite build && electron-builder --publish never --win",
+    "build:win:dev": "nub run prepare:dev && electron-vite build && electron-builder --publish never --win",
     "build:mac": "electron-vite build && electron-builder --publish never --mac",
-    "build:mac:dev": "pnpm run prepare:dev && electron-vite build && electron-builder --publish never --mac",
+    "build:mac:dev": "nub run prepare:dev && electron-vite build && electron-builder --publish never --mac",
     "build:linux": "electron-vite build && electron-builder --publish never --linux",
-    "build:linux:dev": "pnpm run prepare:dev && electron-vite build && electron-builder --publish never --linux"
+    "build:linux:dev": "nub run prepare:dev && electron-vite build && electron-builder --publish never --linux"
   },
   "dependencies": {
     "@electron-toolkit/utils": "^4.0.0",
@@ -123,5 +123,22 @@
     "vite-plugin-monaco-editor": "^1.1.0",
     "vitest": "4.1.10"
   },
-  "packageManager": "pnpm@11.8.0"
+  "packageManager": "nub@0.11.4",
+  "devEngines": {
+    "packageManager": {
+      "name": "nub",
+      "version": "^0.11.4",
+      "onFail": "ignore"
+    }
+  },
+  "patchedDependencies": {
+    "vite-plugin-monaco-editor@1.1.0": "patches/vite-plugin-monaco-editor@1.1.0.patch"
+  },
+  "allowScripts": {
+    "@heroui/shared-utils": true,
+    "electron": true,
+    "electron-winstaller": true,
+    "esbuild": true,
+    "meta-json-schema": true
+  }
 }

@@ -9,7 +9,7 @@ license=('GPL3')
 conflicts=("$_pkgname" "$_pkgname-git" "$_pkgname-bin" "$_pkgname-electron-bin")
 depends=('electron' 'gtk3' 'libnotify' 'nss' 'libxss' 'libxtst' 'xdg-utils' 'at-spi2-core' 'util-linux-libs' 'libsecret')
 optdepends=('libappindicator-gtk3: Allow mihomo-party to extend a menu via Ayatana indicators in Unity, KDE or Systray (GTK+ 3 library).')
-makedepends=('nodejs' 'pnpm' 'libxcrypt-compat' 'asar')
+makedepends=('nodejs' 'nub>=0.11.4' 'libxcrypt-compat' 'asar')
 install=$_pkgname.install
 source=(
     "${_pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz"
@@ -25,12 +25,12 @@ options=('!lto')
 prepare(){
     cd $srcdir/clash-party-${pkgver}
     sed -i "s/productName: Clash Party/productName: clash-party/" electron-builder.yml
-    pnpm install
+    nub install
 }
 
 build(){
     cd $srcdir/${_pkgname}-${pkgver}
-    pnpm build:linux deb
+    nub run build:linux deb
 }
 
 package() {

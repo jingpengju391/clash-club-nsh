@@ -26,6 +26,8 @@ vi.mock('electron', () => ({
 }))
 
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }))
+// Its CommonJS require bypasses the Electron mock and downloads a binary on clean installs.
+vi.mock('electron-window-state', () => ({ default: vi.fn() }))
 
 vi.mock('sysproxy-rs', () => ({
   triggerAutoProxy: vi.fn(),

@@ -1,7 +1,7 @@
 out
 dist
 .claude
-pnpm-lock.yaml
+nub.lock
 LICENSE.md
 tsconfig.json
 tsconfig.*.json

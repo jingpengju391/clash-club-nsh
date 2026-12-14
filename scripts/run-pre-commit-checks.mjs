@@ -3,21 +3,6 @@ import { spawnSync } from 'node:child_process'
 const isWin = process.platform === 'win32'
 const windowsShell = process.env.ComSpec || process.env.COMSPEC || 'cmd.exe'
 
-const runners = [
-  {
-    probe: 'pnpm',
-    run(command) {
-      return `pnpm ${command}`
-    }
-  },
-  {
-    probe: 'corepack',
-    run(command) {
-      return `corepack pnpm ${command}`
-    }
-  }
-]
-
 const checks = [
   {
     name: 'Format Check',
@@ -101,10 +86,8 @@ function printDivider() {
   console.log('========================================')
 }
 
-const runner = runners.find(({ probe }) => commandExists(probe))
-
-if (!runner) {
-  console.error('[pre-commit] Unable to find pnpm or corepack in PATH.')
+if (!commandExists('nub')) {
+  console.error('[pre-commit] Unable to find nub in PATH. Install Nub before committing.')
   process.exit(1)
 }
 
@@ -114,7 +97,7 @@ printDivider()
 
 for (const check of checks) {
   console.log(`\n[pre-commit] ${check.name}`)
-  let result = spawnCommand(runner.run(check.command))
+  let result = spawnCommand(`nub ${check.command}`)
 
   if (result.error) {
     console.error(`\n[pre-commit] Failed to run "${check.command}".`)
@@ -124,7 +107,7 @@ for (const check of checks) {
 
   if (result.status !== 0 && check.fixCommand) {
     console.log(`\n[pre-commit] ${check.name} failed. Running auto-fix...`)
-    const fixResult = spawnCommand(runner.run(check.fixCommand))
+    const fixResult = spawnCommand(`nub ${check.fixCommand}`)
 
     if (fixResult.error) {
       console.error(`\n[pre-commit] Failed to run "${check.fixCommand}".`)
@@ -141,7 +124,7 @@ for (const check of checks) {
 
     restageFiles(getStagedFiles())
     console.log(`[pre-commit] Auto-fix completed. Re-running ${check.name}.`)
-    result = spawnCommand(runner.run(check.command))
+    result = spawnCommand(`nub ${check.command}`)
 
     if (result.error) {
       console.error(`\n[pre-commit] Failed to run "${check.command}".`)
