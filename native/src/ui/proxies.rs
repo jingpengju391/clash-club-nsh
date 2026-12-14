@@ -8,8 +8,7 @@ const CHECK: &str = "M4 12l5 5L20 6";
 const TUNE: &str = "M3 7h5M12 7h9M3 17h10M17 17h4M8 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0";
 const TARGET: &str = "M12 2v4M12 18v4M2 12h4M18 12h4M4 12a8 8 0 1 0 16 0 8 8 0 1 0-16 0M10 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0";
 const DOWN: &str = "M6 9l6 6 6-6";
-const LEFT: &str = "M15 6l-6 6 6 6";
-const CLOSE: &str = "M6 6l12 12M6 18L18 6";
+const RIGHT: &str = "M9 6l6 6-6 6";
 
 fn choice(
     title: &'static str,
@@ -106,9 +105,29 @@ pub(super) fn options(s: State) -> View {
         .child(when(
             move || s.running(),
             move || {
-                icon_button("刷新代理组", REFRESH_ICON, muted(), move || {
-                    s.send(Action::Refresh)
-                })
+                row()
+                    .gap(px(2.))
+                    .child(
+                        icon_button(
+                            "搜索全部节点",
+                            SEARCH_ICON,
+                            move || {
+                                if s.find_nodes.get() {
+                                    accent()
+                                } else {
+                                    muted()
+                                }
+                            },
+                            move || commands::find(s),
+                        )
+                        .tooltip(hint(format!("搜索全部节点  {}", key_label("mod+f")))),
+                    )
+                    .child(icon_button(
+                        "刷新代理组",
+                        REFRESH_ICON,
+                        muted(),
+                        move || s.send(Action::Refresh),
+                    ))
             },
         ))
         .child(
@@ -201,7 +220,7 @@ fn members(
 enum Line {
     Header(String, bool),
     Cards(String, Vec<String>),
-    NoMatches,
+    NoMatches(bool),
 }
 
 #[derive(Clone, Copy)]
@@ -210,6 +229,8 @@ struct Layout {
     columns: Memo<usize>,
     simple: Memo<bool>,
     search: Signal<String>,
+    local_query: Signal<String>,
+    collapsed: Signal<std::collections::BTreeSet<String>>,
     list: ElementRef,
     rows: Memo<Vec<Line>>,
 }
@@ -217,6 +238,12 @@ struct Layout {
 impl Layout {
     fn new(s: State) -> Self {
         let search = signal(String::new());
+        let local_query = signal(String::new());
+        let collapsed = signal(std::collections::BTreeSet::<String>::new());
+        effect(move || {
+            s.filter.get();
+            collapsed.set(Default::default());
+        });
         let columns = computed(move || {
             s.config().map_or(2, |c| {
                 column_count(window().width.0, string(&c.app, "proxyCols"))
@@ -232,16 +259,24 @@ impl Layout {
             let order = string(&c.app, "proxyDisplayOrder");
             let hide = c.app["hideUnavailableProxies"] == true;
             let mut rows = vec![];
+            let global = s.filter.get().trim().to_lowercase();
+            let searching = !global.is_empty();
             for group in model.visible_groups(s.show_hidden.get()) {
-                let open = s
-                    .expanded
-                    .with(|set| set.as_ref().is_some_and(|names| names.contains(&group)));
-                rows.push(Line::Header(group.clone(), open));
-                if !open {
+                let open = if searching {
+                    !collapsed.with(|set| set.contains(&group))
+                } else {
+                    s.expanded
+                        .with(|set| set.as_ref().is_some_and(|names| names.contains(&group)))
+                };
+                if !searching && !open {
+                    rows.push(Line::Header(group, false));
                     continue;
                 }
-                let query = if search.with(|q| q == &group) {
-                    s.filter.get()
+                let group_matches = searching && group.to_lowercase().contains(&global);
+                let query = if searching && !group_matches {
+                    global.clone()
+                } else if !s.find_nodes.get() && search.with(|q| q == &group) {
+                    local_query.get()
                 } else {
                     String::new()
                 };
@@ -253,8 +288,15 @@ impl Layout {
                 } else {
                     s.delays.with_untracked(select)
                 };
+                if searching && nodes.is_empty() && !group_matches {
+                    continue;
+                }
+                rows.push(Line::Header(group.clone(), open));
+                if !open {
+                    continue;
+                }
                 if nodes.is_empty() {
-                    rows.push(Line::NoMatches);
+                    rows.push(Line::NoMatches(hide && query.trim().is_empty()));
                 }
                 for chunk in nodes.chunks(columns.get()) {
                     rows.push(Line::Cards(group.clone(), chunk.to_vec()));
@@ -267,11 +309,21 @@ impl Layout {
             columns,
             simple,
             search,
+            local_query,
+            collapsed,
             list: element_ref(),
             rows,
         }
     }
     fn toggle(self, name: &str) {
+        if self.state.filter.with_untracked(|q| !q.trim().is_empty()) {
+            self.collapsed.update(|set| {
+                if !set.remove(name) {
+                    set.insert(name.into());
+                }
+            });
+            return;
+        }
         self.state.expanded.update(|v| {
             let open = v.get_or_insert_default();
             if !open.remove(name) {
@@ -283,10 +335,16 @@ impl Layout {
         }
     }
     fn close_search(self) {
-        self.state.filter.set(String::new());
+        self.local_query.set(String::new());
         self.search.set(String::new())
     }
     fn expand(self, name: &str) {
+        if self.state.filter.with_untracked(|q| !q.trim().is_empty()) {
+            self.collapsed.update(|set| {
+                set.remove(name);
+            });
+            return;
+        }
         self.state.expanded.update(|v| {
             v.get_or_insert_default().insert(name.to_owned());
         });
@@ -294,6 +352,8 @@ impl Layout {
     fn locate(self, group: &str) {
         let s = self.state;
         self.close_search();
+        s.find_nodes.set(false);
+        s.filter.set(String::new());
         self.expand(group);
         let current = s.groups.with_untracked(|g| {
             g.proxies
@@ -345,11 +405,25 @@ fn header(layout: Layout, name: String, open: bool) -> View {
     let clear = name.clone();
     let pinned = name.clone();
     let text = move || {
+        if let Some(preview) = s.feedback.find(|intent| match intent {
+            feedback::Intent::Proxy(group, node) if group == &info => {
+                Some(format!("正在切换至 {node}…"))
+            }
+            _ => None,
+        }) {
+            return preview;
+        }
         s.groups.with(|model| {
             model
                 .proxies
                 .get(&info)
-                .map(|v| format!("{}  {}", v.kind, v.now))
+                .map(|v| {
+                    if v.now.is_empty() {
+                        v.kind.clone()
+                    } else {
+                        format!("{}   ·   {}", v.kind, v.now)
+                    }
+                })
                 .unwrap_or_default()
         })
     };
@@ -364,19 +438,57 @@ fn header(layout: Layout, name: String, open: bool) -> View {
     .flex_1()
     .min_w(px(0.))
     .h_full()
-    .justify_center()
-    .gap(px(1.))
-    .child(label(title).text_size(px(14.)).truncate())
-    .child(secondary(text).text_size(px(10.5)).truncate());
+    .flex_row()
+    .items_center()
+    .gap(px(9.))
+    .child(
+        label(title)
+            .text_size(px(15.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .max_w(|| px((window().width.0 * 0.21).clamp(144., 340.)))
+            .truncate()
+            .tooltip(hint(name.clone())),
+    )
+    .child(
+        view()
+            .rounded(px(6.))
+            .min_w(px(23.))
+            .h(px(21.))
+            .px(px(6.))
+            .bg(inset())
+            .justify_center()
+            .items_center()
+            .child(
+                secondary(move || {
+                    s.groups.with(|data| {
+                        data.proxies
+                            .get(&count)
+                            .map_or(0, |p| p.all.len())
+                            .to_string()
+                    })
+                })
+                .text_size(px(11.)),
+            ),
+    )
+    .child(divider())
+    .child(secondary(text).flex_1().min_w(px(0.)).truncate());
     let active = name.clone();
-    let show = move || query.with(|v| v == &active);
+    let show = move || !s.find_nodes.get() && query.with(|v| v == &active);
     let close = move || layout.close_search();
     row()
-        .h(px(50.))
-        .px(px(8.))
-        .rounded(px(12.))
+        .h(px(49.))
+        .px(px(9.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(border())
         .bg(surface())
-        .gap(px(2.))
+        .gap(px(4.))
+        .child(icon_button(
+            format!("展开或折叠 {name}"),
+            if open { DOWN } else { RIGHT },
+            if open { accent() } else { muted() },
+            move || layout.toggle(&name),
+        ))
         .child(target)
         .child(
             when(show, move || {
@@ -388,45 +500,32 @@ fn header(layout: Layout, name: String, open: bool) -> View {
                             close()
                         }
                     })
-                    .child(text_field("搜索代理节点", "输入节点名", s.filter, false, true).flex_1())
-                    .child(icon_button("关闭节点搜索", CLOSE, muted(), close))
+                    .child(
+                        text_field(
+                            "搜索代理节点",
+                            "输入节点名",
+                            layout.local_query,
+                            false,
+                            true,
+                        )
+                        .flex_1(),
+                    )
+                    .child(icon_button("关闭节点搜索", CLOSE_ICON, muted(), close))
             })
             .otherwise(move || {
                 let find = find.clone();
-                let count = count.clone();
-                row()
-                    .gap(px(3.))
-                    .child(
-                        view()
-                            .rounded(px(12.))
-                            .min_w(px(23.))
-                            .h(px(22.))
-                            .px(px(6.))
-                            .bg(track())
-                            .justify_center()
-                            .items_center()
-                            .child(
-                                label(move || {
-                                    s.groups.with(|data| {
-                                        data.proxies
-                                            .get(&count)
-                                            .map_or(0, |p| p.all.len())
-                                            .to_string()
-                                    })
-                                })
-                                .text_size(px(11.)),
-                            ),
-                    )
-                    .child(icon_button(
-                        format!("搜索 {find}"),
-                        SEARCH_ICON,
-                        muted(),
-                        move || {
-                            layout.expand(&find);
-                            s.filter.set(String::new());
-                            query.set(find.clone());
-                        },
-                    ))
+                row().gap(px(3.)).child(icon_button(
+                    format!("搜索 {find}"),
+                    SEARCH_ICON,
+                    muted(),
+                    move || {
+                        s.filter.set(String::new());
+                        s.find_nodes.set(false);
+                        layout.expand(&find);
+                        layout.local_query.set(String::new());
+                        query.set(find.clone());
+                    },
+                ))
             }),
         )
         .child(when(
@@ -448,31 +547,37 @@ fn header(layout: Layout, name: String, open: bool) -> View {
             },
         ))
         .child(icon_button(
-            format!("定位当前节点 {name}"),
+            format!("定位当前节点 {locate}"),
             TARGET,
             muted(),
             move || layout.locate(&locate),
         ))
         .child(
-            icon_button(format!("组测速 {name}"), TEST_ICON, muted(), move || {
+            icon_button(format!("组测速 {test}"), TEST_ICON, muted(), move || {
                 layout.test(&test)
             })
             .disabled(move || s.testing.get()),
         )
-        .child(icon_button(
-            format!("展开或折叠 {name}"),
-            if open { DOWN } else { LEFT },
-            muted(),
-            move || layout.toggle(&name),
-        ))
 }
 
 fn node(s: State, group: &str, name: String, simple: bool) -> View {
     let key = group.to_owned();
     let selected = name.clone();
+    let pending_group = key.clone();
+    let pending_node = selected.clone();
+    let pending = computed(move || {
+        s.feedback.find(|i| match i {
+            feedback::Intent::Proxy(group, name) if group == &pending_group => {
+                Some(name == &pending_node)
+            }
+            _ => None,
+        })
+    });
     let active = computed(move || {
-        s.groups
-            .with(|model| model.proxies.get(&key).is_some_and(|p| p.now == selected))
+        pending.get().unwrap_or_else(|| {
+            s.groups
+                .with(|model| model.proxies.get(&key).is_some_and(|p| p.now == selected))
+        })
     });
     let details = name.clone();
     let ms = name.clone();
@@ -484,39 +589,67 @@ fn node(s: State, group: &str, name: String, simple: bool) -> View {
         s.send(Action::SelectProxy(channel.clone(), choose.clone()))
     })
     .accessibility_state(move || selected_state(active.get()))
+    .disabled(move || pending.get().is_some())
     .size_full()
-    .rounded(px(8.))
-    .px(px(6.))
-    .py(px(4.))
+    .rounded(px(10.))
+    .px(px(11.))
+    .py(px(5.))
     .justify_center()
-    .gap(px(3.))
-    .bg(move || if active.get() { tint() } else { inset() })
+    .gap(px(6.))
+    .bg(move || if active.get() { tint() } else { surface() })
+    .border_1()
     .border_color(move || {
         if active.get() {
             selected_edge()
         } else {
-            inset()
+            border()
         }
     })
-    .hover(|h| h.opacity(0.86))
+    .hover(|h| h.border_color(selected_edge()))
     .tooltip(hint(name.clone()))
     .child(
         row()
             .gap(px(3.))
-            .pr(px(if simple { 47. } else { 0. }))
-            .child(label(display).flex_1().truncate())
-            .child(when(move || active.get(), || icon(CHECK, 13., accent()))),
+            .pr(px(if simple { 65. } else { 0. }))
+            .child(
+                label(display)
+                    .flex_1()
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || if active.get() { accent() } else { ink() })
+                    .truncate(),
+            )
+            .child(
+                when(
+                    move || pending.get() == Some(true),
+                    || secondary("切换中").text_color(accent()),
+                )
+                .otherwise(move || {
+                    when(
+                        move || active.get(),
+                        || {
+                            view()
+                                .size(px(16.))
+                                .rounded(px(8.))
+                                .items_center()
+                                .justify_center()
+                                .bg(primary())
+                                .child(icon(CHECK, 12., on_primary()))
+                        },
+                    )
+                }),
+            ),
     );
     if !simple {
         target = target.child(
-            row().gap(px(4.)).pr(px(39.)).child(
+            row().gap(px(4.)).pr(px(62.)).child(
                 secondary(move || {
                     s.groups.with(|data| {
                         data.proxies
                             .get(&details)
                             .map(|proxy| {
                                 if proxy.udp {
-                                    format!("{}   udp", proxy.kind)
+                                    format!("{}   ·   UDP", proxy.kind)
                                 } else {
                                     proxy.kind.clone()
                                 }
@@ -524,7 +657,7 @@ fn node(s: State, group: &str, name: String, simple: bool) -> View {
                             .unwrap_or_default()
                     })
                 })
-                .text_size(px(10.5))
+                .text_size(px(11.5))
                 .truncate(),
             ),
         )
@@ -533,7 +666,7 @@ fn node(s: State, group: &str, name: String, simple: bool) -> View {
         .flex_1()
         .relative()
         .min_w(px(0.))
-        .h(px(if simple { 36. } else { 49. }))
+        .h(px(if simple { 40. } else { 62. }))
         .child(target)
         .child(
             control(format!("测速 {group} · {name}"), move || {
@@ -542,13 +675,15 @@ fn node(s: State, group: &str, name: String, simple: bool) -> View {
             .tooltip(hint("测速 · 毫秒"))
             .disabled(move || s.testing.get())
             .absolute()
-            .bottom(px(if simple { 4. } else { 1. }))
-            .right(px(2.))
-            .min_w(px(43.))
-            .h(px(if simple { 28. } else { 24. }))
-            .px(px(3.))
-            .items_end()
-            .justify_center()
+            .bottom(px(if simple { 6. } else { 3. }))
+            .right(px(5.))
+            .min_w(px(50.))
+            .h(px(27.))
+            .px(px(4.))
+            .flex_row()
+            .gap(px(3.))
+            .items_center()
+            .justify_end()
             .hover(|h| h.bg(hover()))
             .child(
                 secondary(move || match duration.get() {
@@ -556,12 +691,17 @@ fn node(s: State, group: &str, name: String, simple: bool) -> View {
                     Some(n) => n.to_string(),
                     None => "测试".into(),
                 })
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(move || match duration.get() {
                     Some(0) => danger(),
                     Some(_) => good(),
                     None => accent(),
                 }),
-            ),
+            )
+            .child(when(
+                move || duration.get().is_some_and(|d| d > 0),
+                || secondary("ms").text_size(px(10.5)).text_color(good()),
+            )),
         )
 }
 
@@ -573,15 +713,29 @@ fn row_view(layout: Layout, line: Line) -> View {
             let simple = layout.simple.get();
             let gap = layout.columns.get().saturating_sub(nodes.len());
             row()
-                .gap(px(7.))
+                .gap(px(9.))
                 .items_stretch()
                 .children(nodes.into_iter().map(|name| node(s, &group, name, simple)))
                 .children((0..gap).map(|_| spacer()))
         }
-        Line::NoMatches => row()
+        Line::NoMatches(hidden) => row()
             .h(px(39.))
             .px(px(10.))
-            .child(secondary("没有匹配的节点，请调整筛选条件。")),
+            .child(secondary(if hidden {
+                "此组的节点均已隐藏。"
+            } else {
+                "组内没有匹配的节点。"
+            }))
+            .child(if hidden {
+                button("显示不可用节点", move || {
+                    s.change(Change::Settings(json!({"hideUnavailableProxies":false})))
+                })
+            } else {
+                button("清除筛选", move || {
+                    layout.close_search();
+                    s.filter.set(String::new());
+                })
+            }),
     }
 }
 
@@ -589,24 +743,64 @@ pub(super) fn page(s: State) -> View {
     activity::only_running(s, move || {
         let layout = Layout::new(s);
         let rows = layout.rows;
-        view().flex_1().min_h(px(0.)).child(
-            list(
-                move || rows.with(Vec::len),
-                move |at| {
-                    let line = computed(move || rows.with(|rows| rows.get(at.index()).cloned()));
-                    view().pb(px(7.)).child(dynamic(move || {
-                        line.get().map_or_else(view, |row| row_view(layout, row))
-                    }))
-                },
-            )
-            .element_ref(&layout.list)
-            .estimated_item_size(px(57.))
+        let count = computed(move || {
+            rows.with(|items| {
+                items
+                    .iter()
+                    .filter(|line| matches!(line, Line::Header(..)))
+                    .count()
+            })
+        });
+        view()
             .flex_1()
-            .empty(empty(
-                "暂无代理组",
-                "请检查订阅配置，或在显示设置中查看隐藏的代理组。",
-            )),
-        )
+            .min_h(px(0.))
+            .gap(px(7.))
+            .child(when(
+                move || s.find_nodes.get(),
+                move || {
+                    row()
+                        .child(activity::search(s, "搜索所有可见代理组和节点", true))
+                        .child(secondary(move || format!("{} 个代理组", count.get())))
+                        .child(button("结束搜索", move || {
+                            s.filter.set(String::new());
+                            s.find_nodes.set(false)
+                        }))
+                },
+            ))
+            .child(
+                list(
+                    move || rows.with(Vec::len),
+                    move |at| {
+                        let line =
+                            computed(move || rows.with(|rows| rows.get(at.index()).cloned()));
+                        view().pb(px(9.)).child(dynamic(move || {
+                            line.get().map_or_else(view, |row| row_view(layout, row))
+                        }))
+                    },
+                )
+                .element_ref(&layout.list)
+                .estimated_item_size(px(62.))
+                .flex_1()
+                .empty(dynamic(move || {
+                    if s.filter.with(|q| q.trim().is_empty())
+                        && !s.show_hidden.get()
+                        && s.groups
+                            .with(|p| p.proxies.values().any(|v| v.hidden && !v.all.is_empty()))
+                    {
+                        return empty("代理组均已隐藏", "可临时显示隐藏的代理组。")
+                            .child(button("显示隐藏代理组", move || {
+                                s.show_hidden.set(true)
+                            }));
+                    }
+                    activity::no_items(
+                        s,
+                        Page::Proxies,
+                        "代理组或节点",
+                        "暂无代理组",
+                        "请检查订阅是否包含代理组。",
+                    )
+                })),
+            )
     })
 }
 

@@ -5,6 +5,8 @@ pub mod backup;
 pub(crate) mod compile;
 pub mod core;
 pub mod local;
+mod removal;
+pub(crate) use removal::Removal;
 pub mod subscription;
 pub mod wireguard;
 

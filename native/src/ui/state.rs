@@ -39,6 +39,12 @@ pub(crate) struct State {
     pub pinned: Signal<bool>,
     pub counts: Signal<(Option<usize>, Option<usize>)>,
     pub(super) panel: Signal<Option<Panel>>,
+    pub(super) feedback: feedback::Feedback,
+    pub palette: Signal<bool>,
+    pub search: ElementRef,
+    pub find_nodes: Signal<bool>,
+    filters: Stored<HashMap<Page, String>>,
+    pub connection_sort: Signal<u8>,
     pub status: Signal<Option<Status>>,
     pub app_update: Signal<UpdateState>,
     pub approval: Signal<Option<(u64, String)>>,
@@ -87,6 +93,12 @@ impl State {
             pinned: signal(false),
             counts: signal((None, None)),
             panel: live(None),
+            feedback: feedback::Feedback::new(),
+            palette: signal(false),
+            search: element_ref(),
+            find_nodes: signal(false),
+            filters: stored(HashMap::new()),
+            connection_sort: signal(0),
             status: live(None),
             app_update: signal(UpdateState::Idle),
             approval: signal(None),
@@ -152,11 +164,20 @@ impl State {
         self.open.set(true);
     }
     pub fn goto(self, page: Page) {
-        if page == self.page.get_untracked() {
+        let old = self.page.get_untracked();
+        if page == old {
             return;
         }
-        self.filter.set(String::new());
+        let current = self.filter.get_untracked();
+        self.filters.with(|filters| {
+            filters.insert(old, current);
+            let query = filters.remove(&page).unwrap_or_default();
+            self.find_nodes
+                .set(page == Page::Proxies && !query.is_empty());
+            self.filter.set(query);
+        });
         self.discard_page_data();
+        self.feedback.load_error.set(None);
         self.page.set(page);
     }
 
@@ -165,7 +186,11 @@ impl State {
         match self.page.get_untracked() {
             Page::Connections => self.connections.set(Arc::default()),
             Page::Rules => self.rules.set(Arc::default()),
-            Page::Logs => self.logs.set(VecDeque::new()),
+            Page::Logs => {
+                self.logs.set(VecDeque::new());
+                self.feedback.cleared.replace(VecDeque::new());
+                self.feedback.can_restore_logs.set(false);
+            }
             Page::Proxies => self.groups.set(Arc::default()),
             Page::Providers => self.providers.set(Arc::default()),
             Page::Traffic => self.report.set(Arc::default()),
@@ -179,10 +204,30 @@ impl State {
         }
         if let Some(c) = self.client.get() {
             let testing = matches!(&action, Action::Delay(_));
-            if let Err(e) = c.send(action) {
-                self.error(e.to_string())
-            } else if testing {
-                self.testing.set(true)
+            let intent = feedback::Intent::from_action(self, &action);
+            if let Some(next) = &intent
+                && self.feedback.duplicate(next)
+            {
+                match next {
+                    feedback::Intent::Download => {
+                        self.error("上次添加的配置仍在下载，请等下载完成后再保存。".into())
+                    }
+                    feedback::Intent::Save => self.error("上次修改仍在保存，请稍后重试。".into()),
+                    _ => {}
+                }
+                return;
+            }
+            let ticket = intent.as_ref().map(|_| self.feedback.next());
+            match c.dispatch(action, ticket) {
+                Err(e) => self.error(e.to_string()),
+                Ok(()) => {
+                    if testing {
+                        self.testing.set(true)
+                    }
+                    if let Some((id, intent)) = ticket.zip(intent) {
+                        self.feedback.start(id, intent)
+                    }
+                }
             }
         } else {
             self.error("后台服务没有启动".into())
@@ -191,11 +236,18 @@ impl State {
     pub(super) fn change(self, change: Change) {
         self.send(Action::Change(change))
     }
+    pub(super) fn messages(self) -> Signal<Option<(bool, String)>> {
+        if self.panel.with_untracked(Option::is_some) {
+            self.feedback.form_notice
+        } else {
+            self.notice
+        }
+    }
     pub fn error(self, msg: String) {
-        self.notice.set(Some((true, msg)))
+        self.messages().set(Some((true, msg)))
     }
     pub fn notify(self, msg: impl Into<String>) {
-        self.notice.set(Some((false, msg.into())))
+        self.messages().set(Some((false, msg.into())))
     }
     pub fn running(self) -> bool {
         self.status
@@ -212,6 +264,20 @@ impl State {
         self.config()
             .is_some_and(|c| c.control["tun"]["enable"] == true)
     }
+    pub fn mixed_port(self) -> Option<u16> {
+        self.config()?.control["mixed-port"]
+            .as_u64()
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|port| *port != 0)
+    }
+    pub fn toggle_proxy(self) {
+        if !self.system_proxy() && (!self.running() || self.mixed_port().is_none()) {
+            self.goto(Page::Proxy);
+            self.show();
+            return;
+        }
+        self.send(Action::SystemProxy(!self.system_proxy()))
+    }
     pub fn start_stop(self) {
         if !self.running() && !self.config().is_some_and(|c| c.has_profile()) {
             self.goto(Page::Profiles);
@@ -226,7 +292,9 @@ impl State {
         })
     }
     pub fn set_mode(self, mode: &str) {
-        self.change(Change::Set(json!({"mode":mode})))
+        if !self.mode_is(mode) {
+            self.change(Change::Set(json!({"mode":mode})))
+        }
     }
     pub fn confirm(self, title: impl Into<String>, message: impl Into<String>, action: Action) {
         self.panel.set(Some(Panel::Confirm {
@@ -236,6 +304,8 @@ impl State {
         }));
     }
     pub fn close(self) {
+        self.feedback.submitting.set(None);
+        self.feedback.form_notice.set(None);
         self.panel.set(None);
         self.name.set(String::new());
         self.draft.set(String::new());
@@ -255,11 +325,38 @@ impl State {
         );
         self.panel.set(Some(Panel::WireGuard));
     }
+    fn viewing(self, page: Page) -> bool {
+        self.page.get_untracked() == page
+            && self.open.get_untracked()
+            && !self.minimized.get_untracked()
+    }
+
     pub fn receive(self, event: Event) {
+        // A previous view may still have one snapshot in the service queue.
+        let page = match &event {
+            Event::Proxies(_) => Some(Page::Proxies),
+            Event::Rules(_) => Some(Page::Rules),
+            Event::Providers(_) => Some(Page::Providers),
+            Event::Usage(_) => Some(Page::Traffic),
+            Event::Log(_) => Some(Page::Logs),
+            Event::RefreshFailed(page, _) => Some(*page),
+            _ => None,
+        };
+        if let Some(page) = page {
+            if !self.viewing(page) {
+                return;
+            }
+            if !matches!(event, Event::RefreshFailed(..))
+                && self.feedback.load_error.with_untracked(Option::is_some)
+            {
+                self.feedback.load_error.set(None);
+            }
+        }
         match event {
             Event::AppUpdate(state) => {
                 if let UpdateState::Available { tag, .. } | UpdateState::Manual { tag, .. } = &state
                     && self.page.get_untracked() != Page::Settings
+                    && self.panel.with_untracked(Option::is_none)
                     && self.notice.with_untracked(Option::is_none)
                 {
                     self.notify(format!("发现新版本 {tag}，请到「应用设置 → 软件更新」查看"));
@@ -274,6 +371,13 @@ impl State {
                 self.approval.set(request)
             }
             Event::Ready(status) => {
+                if self
+                    .feedback
+                    .removal
+                    .with_untracked(|v| v.as_ref().is_some_and(|(rev, _)| *rev != status.revision))
+                {
+                    self.feedback.removal.set(None);
+                }
                 // Keep the setup view until the core is ready. A refresh or
                 // a restart must not pull users away from another page.
                 if status.pid.is_some()
@@ -336,11 +440,7 @@ impl State {
             }
             Event::Connections(snapshot) => {
                 self.summary.set(Summary::from(snapshot.as_ref()));
-                if self.page.get_untracked() == Page::Connections
-                    && self.open.get_untracked()
-                    && !self.minimized.get_untracked()
-                    && !self.paused.get_untracked()
-                {
+                if self.viewing(Page::Connections) && !self.paused.get_untracked() {
                     self.connections.set(snapshot)
                 }
             }
@@ -365,24 +465,17 @@ impl State {
             Event::DelaysDone => self.testing.set(false),
             Event::Usage(report) => self.report.set(report),
             Event::DnsResult(text) => self.dns_result.set(text),
-            Event::Failure(e) => {
-                self.testing.set(false);
-                self.error(e)
+            Event::RefreshFailed(page, message) => {
+                self.discard_page_data();
+                self.feedback.load_error.set(Some((page, message)));
             }
+            Event::Failure(e) => self.error(e),
+            Event::Completed(id, result) => self.completed(id, result),
             Event::Notice(info) => self.notify(info),
             Event::Busy(flag) => self.busy.set(flag),
-            Event::Fetched(kind) => {
-                if self
-                    .panel
-                    .with_untracked(|v| matches!(v,Some(Panel::Add(k)) if *k==kind))
-                {
-                    self.close()
-                }
-            }
-            Event::Saved => {
-                self.close();
-                self.notify("已保存")
-            }
+            // Only a matching submission ticket can dismiss an open editor.
+            Event::Fetched(_) => {}
+            Event::Saved => self.notice.set(Some((false, "已保存".into()))),
             Event::Qr(text) => {
                 if self
                     .panel
@@ -394,15 +487,29 @@ impl State {
                 }
             }
             Event::Local(list) => {
-                self.panel.set(Some(Panel::Local(list)));
+                if !self.palette.get_untracked()
+                    && self.panel.with_untracked(|p| match p {
+                        Some(Panel::Local(previous)) => previous.target.id == list.target.id,
+                        None => self.page.get_untracked() == Page::Profiles,
+                        _ => false,
+                    })
+                {
+                    self.panel.set(Some(Panel::Local(list)));
+                }
             }
             Event::Editor(mut editor) => {
+                if self.panel.with_untracked(Option::is_some) || self.palette.get_untracked() {
+                    return;
+                }
                 self.close();
                 self.draft.set(std::mem::take(&mut editor.text));
                 self.panel.set(Some(Panel::Edit(editor)));
             }
             Event::Exited => {
                 self.client.replace(None);
+                self.feedback.reset();
+                self.palette.set(false);
+                self.panel.set(None);
                 if !self.quitting.get_untracked() {
                     self.offline.set(true);
                     self.busy.set(false);

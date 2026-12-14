@@ -8,25 +8,50 @@ macro_rules! colors {
 }
 
 colors! {
-    canvas:0xf5f5f7ff,0x000000ff;
-    rail:0xf5f5f7ff,0x000000ff;
-    surface:0xffffffff,0x18181bff;
-    inset:0xececf0ff,0x27272aff;
-    hover:0xe3e4e9ff,0x333338ff;
-    border:0xd9d9dfff,0x29292eff;
-    ink:0x18181bff,0xf4f4f5ff;
-    muted:0x52525bff,0xa9a9b3ff;
-    primary:0x2460ceff,0x2d65d8ff;
-    accent:0x144bb0ff,0x80afffff;
-    on_primary:0xffffffff,0xffffffff;
-    tint:0xdeebffff,0x102242ff;
-    selected_edge:0x2460ceff,0x397bf6ff;
-    track:0xd4d4d8ff,0x424247ff;
-    switch_off:0x82828bff,0x66666fff;
-    good:0x006c40ff,0x55d985ff;
-    ok_bg:0xe1f5ecff,0x133522ff;
-    danger:0xb51d38ff,0xff91a7ff;
-    danger_bg:0xffebefff,0x48212aff;
+    canvas:0xf7f6f4ff,0x19171fff;
+    surface:0xffffffff,0x24212bff;
+    inset:0xf1efeeff,0x302d37ff;
+    hover:0xeae7e7ff,0x3a3643ff;
+    border:0xe4e0e1ff,0x393440ff;
+    outline:0xd9d4d6ff,0x4b4654ff;
+    ink:0x261f2aff,0xf7f3f7ff;
+    muted:0x68606cff,0xbcb5c5ff;
+    primary:0xb6480cff,0xffad71ff;
+    accent:0x9f3d0aff,0xffbc86ff;
+    on_primary:0xffffffff,0x331f16ff;
+    tint:0xffeadcff,0x443029ff;
+    selected_edge:0xcc5b20ff,0xf69a5cff;
+    switch_off:0x7c7482ff,0x89808fff;
+    thumb:0xffffffff,0xffffffff;
+    good:0x006a5aff,0x6bd9bcff;
+    ok_bg:0xe1f4edff,0x163a35ff;
+    danger:0xb0254aff,0xff96acff;
+    danger_bg:0xffebefff,0x492031ff;
+    rail:0x282332ff,0x15131aff;
+    rail_ink:0xf9f5fcff,0xf9f5fcff;
+    rail_muted:0xc0b8ccff,0xbab3c6ff;
+    rail_inset:0x383142ff,0x262330ff;
+    rail_line:0x494053ff,0x342f3eff;
+    rail_accent:0xffb575ff,0xffb575ff;
+    rail_selected:0x543a36ff,0x412f2eff;
+    rail_off:0x807887ff,0x756d81ff;
+    scrim:0x1f152755,0x08050e9c;
+}
+
+pub fn resolved(tone: AdaptiveColor) -> Hsla {
+    if dark() { tone.dark } else { tone.light }
+}
+
+pub fn gutter() -> Points {
+    px((window().width.0 * 0.022).clamp(16., 34.))
+}
+
+pub fn divider() -> View {
+    view().w(px(1.)).h(px(16.)).bg(border()).flex_shrink_0()
+}
+
+pub fn dot(tone: impl IntoReactive<AdaptiveColor>) -> View {
+    view().size(px(7.)).rounded(px(4.)).bg(tone).flex_shrink_0()
 }
 
 pub fn bytes(n: u64) -> String {
@@ -69,18 +94,38 @@ pub fn spacer() -> View {
 pub fn card() -> View {
     view()
         .bg(surface())
-        .rounded(px(14.))
+        .rounded(px(12.))
         .border_1()
         .border_color(border())
         .p(px(16.))
         .gap(px(12.))
         .flex_shrink_0()
 }
+pub fn emblem(path: &'static str, highlighted: bool) -> View {
+    view()
+        .size(px(38.))
+        .rounded(px(10.))
+        .items_center()
+        .justify_center()
+        .bg(if highlighted { tint() } else { inset() })
+        .child(icon(
+            path,
+            19.,
+            if highlighted { accent() } else { muted() },
+        ))
+}
+
 pub fn section(title: &'static str) -> View {
-    card().child(heading(title))
+    card().gap(px(10.)).child(
+        row()
+            .border_b_1()
+            .border_color(border())
+            .pb(px(12.))
+            .child(heading(title)),
+    )
 }
 pub fn stack() -> View {
-    view().gap(px(16.)).pb_4().w_full()
+    view().gap(px(14.)).pb_4().w_full()
 }
 pub fn scrolled(v: impl IntoElement) -> View {
     view().flex_1().child(scroll().flex_1().child(v))
@@ -109,8 +154,8 @@ pub fn control(title: impl Into<String>, click: impl Fn() + 'static) -> View {
         .cursor_pointer()
         .border_2()
         .border_color(rgba(0))
-        .rounded(px(9.))
-        .focus_visible(|s| s.border_color(accent()))
+        .rounded(px(8.))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(accent()))
         .active(|s| s.opacity(0.72))
         .disabled_style(|s| s.opacity(0.50))
         .on_press(click)
@@ -121,7 +166,9 @@ pub fn button(title: impl Into<String>, click: impl Fn() + 'static) -> View {
         .px(px(11.))
         .min_h(px(34.))
         .py(px(5.))
-        .bg(inset())
+        .bg(surface())
+        .border_1()
+        .border_color(outline())
         .hover(|s| s.bg(hover()))
         .flex_shrink_0()
         .justify_center()
@@ -169,12 +216,21 @@ pub fn chip(
 ) -> View {
     let title = title.into();
     control(title.clone(), click)
+        .accessibility_state(move || selected_state(selected()))
         .px(px(10.))
         .min_h(px(32.))
         .justify_center()
         .items_center()
         .flex_shrink_0()
-        .bg(move || if selected() { tint() } else { inset() })
+        .border_1()
+        .border_color(move || {
+            if selected() {
+                selected_edge()
+            } else {
+                border()
+            }
+        })
+        .bg(move || if selected() { tint() } else { surface() })
         .hover(|s| s.bg(hover()))
         .child(
             label(title)
@@ -211,7 +267,7 @@ pub fn toggle(
                     view()
                         .size(px(14.))
                         .rounded(px(7.))
-                        .bg(on_primary())
+                        .bg(move || if enabled() { on_primary() } else { thumb() })
                         .ml(move || px(if enabled() { 17. } else { 3. })),
                 ),
         )
@@ -261,10 +317,10 @@ pub fn text_field(
     view()
         .min_h(px(38.))
         .px(px(10.))
-        .rounded(px(9.))
-        .bg(inset())
+        .rounded(px(8.))
+        .bg(canvas())
         .border_1()
-        .border_color(border())
+        .border_color(outline())
         .focus_within(|s| s.border_color(accent()))
         .justify_center()
         .child(
@@ -346,6 +402,7 @@ pub fn dynamic_view(render: impl Fn() -> View + 'static) -> View {
     view().child(dynamic(render))
 }
 
+pub const CLOSE_ICON: &str = "M6 6l12 12M6 18L18 6";
 pub const REFRESH_ICON: &str = "M20 10a8 8 0 1 0 0 4M20 4v6h-6";
 pub const SEARCH_ICON: &str = "M16 16l5 5M3 10a7 7 0 1 0 14 0 7 7 0 1 0-14 0";
 pub const TEST_ICON: &str = "M3 18a10 10 0 1 1 18 0H3zM12 15l5-7M7 11l1 1M12 7v1";
@@ -363,7 +420,7 @@ pub fn icon_button(
         .items_center()
         .justify_center()
         .rounded(px(7.))
-        .hover(|h| h.bg(rgba(0x86868d32)))
+        .hover(|h| h.bg(hover()))
         .child(icon(path, 16., color))
 }
 
@@ -373,8 +430,41 @@ pub fn hint(title: impl IntoReactive<SharedString>) -> View {
         .py_1()
         .rounded(px(7.))
         .max_w(px(400.))
-        .bg(inset())
+        .bg(rail_inset())
         .border_1()
-        .border_color(border())
-        .child(label(title).text_size(px(12.)))
+        .border_color(rail_line())
+        .child(label(title).text_size(px(12.)).text_color(rail_ink()))
+}
+
+pub fn disclosure(
+    title: impl Into<String>,
+    expanded: impl Fn() -> bool + Copy + 'static,
+    toggle: impl Fn() + 'static,
+) -> View {
+    let name = title.into();
+    control(name.clone(), toggle)
+        .accessibility_state(move || AccessibilityState {
+            expanded: Some(expanded()),
+            ..Default::default()
+        })
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(5.))
+        .min_h(px(34.))
+        .px(px(9.))
+        .bg(move || if expanded() { tint() } else { inset() })
+        .hover(|h| h.bg(hover()))
+        .child(label(name))
+        .child(dynamic(move || {
+            icon(
+                if expanded() {
+                    "M6 15l6-6 6 6"
+                } else {
+                    "M6 9l6 6 6-6"
+                },
+                14.,
+                muted(),
+            )
+        }))
 }

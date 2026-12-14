@@ -1,47 +1,28 @@
 use super::*;
 use chrono::{DateTime, Local};
 
-const GAP: f32 = 7.;
-fn height() -> Points {
-    // Nine card rows share what remains after the title, mode control,
-    // gutters and the extra space used by quota, traffic and core details.
-    let fixed = 41. + 38. + 11. * GAP + 13. + 14. + 5.;
-    px(((window().height.0 - fixed) / 9.).clamp(57., 80.))
+fn compact() -> bool {
+    window().height.0 < 690.
+}
+
+fn item_height() -> Points {
+    let fixed = if compact() { 164. } else { 222. };
+    px(((window().height.0 - fixed) / 15.).clamp(29., 40.))
 }
 
 fn current(s: State, page: Page) -> bool {
     s.page.get() == page
 }
 
-fn foreground(s: State, page: Page) -> AdaptiveColor {
-    if current(s, page) {
-        on_primary()
-    } else {
-        ink()
-    }
-}
-
-fn base(s: State, page: Page, title: &'static str) -> View {
-    control(title, move || s.goto(page))
-        .accessibility_state(move || selected_state(current(s, page)))
-        .rounded(px(12.))
-        .px(px(8.))
-        .py(px(6.))
-        .bg(move || {
-            if current(s, page) {
-                primary()
-            } else {
-                surface()
-            }
-        })
-        .hover(|h| h.opacity(0.87))
-        .justify_between()
-}
-
-fn caption(s: State, page: Page, title: &'static str) -> Text {
-    label(title)
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(move || foreground(s, page))
+fn rail_action(
+    title: &'static str,
+    path: &'static str,
+    color: AdaptiveColor,
+    click: impl Fn() + 'static,
+) -> View {
+    icon_button(title, path, color, click)
+        .hover(|v| v.bg(rail_line()))
+        .focus_visible(|v| v.outline_color(rail_accent()))
 }
 
 fn toggle(s: State, page: Page, title: &'static str) -> View {
@@ -58,42 +39,46 @@ fn toggle(s: State, page: Page, title: &'static str) -> View {
         _ => s.config().is_some_and(|c| c.app[key] == true),
     };
     let toggle = move || match page {
-        Proxy => s.send(Action::SystemProxy(!s.system_proxy())),
+        Proxy => s.toggle_proxy(),
         Tun => settings::toggle_tun(s),
         _ => s.change(Change::Settings(json!({key:!active()}))),
     };
     control(format!("{title}开关"), toggle)
         .role(AccessibilityRole::Switch)
         .accessibility_state(move || switch_state(active()))
-        .tooltip(hint(title))
-        .absolute()
-        .top(px(2.))
-        .right(px(3.))
-        .w(px(47.))
-        .h(px(33.))
+        .tooltip(hint(move || {
+            if page == Proxy && !s.system_proxy() && s.mixed_port().is_none() {
+                "请先在内核设置中启用混合端口"
+            } else if page == Proxy && !s.running() && !s.system_proxy() {
+                "先启动内核，再开启系统代理"
+            } else {
+                title
+            }
+        }))
+        .w(px(43.))
+        .h_full()
+        .focus_visible(|v| v.outline_color(rail_accent()))
         .justify_center()
         .items_center()
         .child(
             row()
-                .w(px(36.))
-                .h(px(21.))
+                .w(px(31.))
+                .h(px(18.))
                 .p(px(3.))
-                .rounded(px(11.))
-                .border_1()
-                .border_color(move || {
-                    if current(s, page) {
-                        on_primary()
-                    } else {
-                        rgba(0x00000000).into()
-                    }
-                })
-                .bg(move || if active() { primary() } else { switch_off() })
+                .gap(px(0.))
+                .rounded(px(9.))
+                .bg(move || if active() { rail_accent() } else { rail_off() })
                 .child(when(active, spacer))
-                .child(view().size(px(13.)).rounded(px(7.)).bg(on_primary())),
+                .child(
+                    view()
+                        .size(px(12.))
+                        .rounded(px(6.))
+                        .bg(move || if active() { rail() } else { thumb() }),
+                ),
         )
 }
 
-fn tile(s: State, page: Page) -> View {
+fn entry(s: State, page: Page) -> View {
     use Page::*;
     let title = match page {
         Dns => "DNS 覆写",
@@ -105,43 +90,107 @@ fn tile(s: State, page: Page) -> View {
     } else {
         page.title()
     };
-    let mut top = row().child(icon(page.path(), 19., move || foreground(s, page)));
+    let active = move || current(s, page);
+    let tone = move || if active() { rail_accent() } else { rail_ink() };
+    let mut link = control(name, move || s.goto(page))
+        .flex_1()
+        .min_w(px(0.))
+        .h_full()
+        .flex_row()
+        .items_center()
+        .gap(px(11.))
+        .px(px(10.))
+        .focus_visible(|v| v.outline_color(rail_accent()))
+        .accessibility_state(move || selected_state(active()))
+        .child(icon(page.path(), 17., move || {
+            if active() {
+                rail_accent()
+            } else {
+                rail_muted()
+            }
+        }))
+        .child(
+            label(title)
+                .flex_1()
+                .truncate()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(tone),
+        );
     if matches!(page, Proxies | Rules) {
-        top = top.child(spacer()).child(dynamic(move || {
-            let counts = s.counts.get();
-            let value = if page == Proxies { counts.0 } else { counts.1 };
-            let Some(n) = value else { return view() };
-            let color = move || {
-                if current(s, page) {
-                    on_primary()
-                } else {
-                    accent()
-                }
+        link = link.child(dynamic(move || {
+            let (groups, rules) = s.counts.get();
+            let Some(n) = (if page == Proxies { groups } else { rules }) else {
+                return view();
             };
             view()
+                .rounded(px(5.))
+                .bg(rail_inset())
                 .px(px(6.))
-                .h(px(19.))
-                .rounded(px(10.))
-                .border_1()
-                .border_color(color)
-                .justify_center()
+                .py(px(2.))
                 .child(
                     secondary(n.to_string())
                         .text_size(px(11.))
-                        .text_color(color),
+                        .text_color(rail_muted()),
                 )
         }));
     }
-    let mut tile = view().flex_1().min_w(px(0.)).relative().h(height).child(
-        base(s, page, name)
-            .size_full()
-            .child(top)
-            .child(caption(s, page, title)),
-    );
+    let mut item = row()
+        .gap(px(0.))
+        .h(item_height)
+        .pr(px(2.))
+        .rounded(px(8.))
+        .bg(move || if active() { rail_selected() } else { rail() })
+        .hover(|h| h.bg(rail_inset()))
+        .child(link);
     if matches!(page, Proxy | Tun | Dns | Sniffer | Traffic) {
-        tile = tile.child(toggle(s, page, title));
+        item = item.child(toggle(s, page, title));
     }
-    tile
+    item
+}
+
+fn aggregate_link(s: State) -> View {
+    control("订阅聚合", move || {
+        s.goto(Page::Profiles);
+        s.panel.set(Some(Panel::Aggregate(None)))
+    })
+    .h(item_height)
+    .flex_row()
+    .items_center()
+    .gap(px(11.))
+    .px(px(10.))
+    .focus_visible(|v| v.outline_color(rail_accent()))
+    .hover(|v| v.bg(rail_inset()))
+    .child(icon(
+        "M4 5h7v5H4zM13 14h7v5h-7zM7 10v6h6M16 14V7h-5",
+        17.,
+        rail_muted(),
+    ))
+    .child(
+        label("订阅聚合")
+            .flex_1()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rail_ink()),
+    )
+    .child(icon("M12 5v14M5 12h14", 14., rail_muted()))
+}
+
+fn group(title: &'static str) -> View {
+    view()
+        .h(|| px(if compact() { 9. } else { 20. }))
+        .justify_center()
+        .px(px(11.))
+        .child(
+            when(
+                || !compact(),
+                move || {
+                    secondary(title)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(11.))
+                        .text_color(rail_muted())
+                },
+            )
+            .otherwise(|| view().h(px(1.)).bg(rail_line())),
+        )
 }
 
 fn quota(item: &Value) -> View {
@@ -168,22 +217,32 @@ fn quota(item: &Value) -> View {
     };
     let mut line = view().gap(px(5.)).child(
         row()
-            .child(secondary(usage).text_size(px(11.)).flex_1().truncate())
-            .child(secondary(date).text_size(px(11.))),
+            .child(
+                secondary(usage)
+                    .text_size(px(10.5))
+                    .text_color(rail_muted())
+                    .flex_1()
+                    .truncate(),
+            )
+            .child(secondary(date).text_size(px(10.5)).text_color(rail_muted())),
     );
     if total > 0 {
         line = line.child(
             view()
                 .w_full()
-                .h(px(8.))
-                .bg(track())
+                .h(px(4.))
+                .bg(rail_off())
                 .rounded(px(5.))
                 .overflow_hidden()
                 .child(
                     view()
                         .h_full()
                         .w(relative(used.min(total) as f32 / total as f32))
-                        .bg(if used >= total { danger() } else { ink() })
+                        .bg(if used >= total {
+                            rail_ink()
+                        } else {
+                            rail_accent()
+                        })
                         .rounded(px(5.)),
                 ),
         );
@@ -194,7 +253,8 @@ fn quota(item: &Value) -> View {
 fn profile(s: State) -> View {
     view()
         .relative()
-        .h(move || px(height().0 + 13.))
+        .h(|| px(if compact() { 62. } else { 76. }))
+        .flex_shrink_0()
         .child(dynamic(move || {
             let config = s.config();
             let active = config
@@ -204,58 +264,67 @@ fn profile(s: State) -> View {
                 .map(|p| string(p, "name"))
                 .unwrap_or("订阅管理")
                 .to_owned();
-            let can_update =
-                active.is_some_and(|p| p["type"] == "remote" && !p["pluginId"].is_string());
+            let can_update = active.is_some_and(library::updatable);
             let card = control("订阅管理", move || s.goto(Page::Profiles))
                 .accessibility_state(move || selected_state(current(s, Page::Profiles)))
                 .size_full()
-                .rounded(px(12.))
-                .px(px(9.))
-                .py(px(8.))
+                .rounded(px(10.))
+                .px(px(10.))
+                .py(px(7.))
                 .justify_between()
-                .bg(surface())
+                .bg(rail_inset())
+                .border_1()
+                .focus_visible(|v| v.outline_color(rail_accent()))
                 .border_color(move || {
                     if current(s, Page::Profiles) {
-                        selected_edge()
+                        rail_accent()
                     } else {
-                        surface()
+                        rail_line()
                     }
                 })
                 .hover(|h| h.opacity(0.88))
                 .child(
-                    row().pr(px(if can_update { 54. } else { 26. })).child(
-                        label(title.clone())
-                            .font_weight(FontWeight::BOLD)
-                            .flex_1()
-                            .truncate()
-                            .tooltip(hint(title)),
-                    ),
+                    row()
+                        .h(px(20.))
+                        .pr(px(if can_update { 49. } else { 23. }))
+                        .child(
+                            label(title.clone())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rail_ink())
+                                .flex_1()
+                                .truncate()
+                                .tooltip(hint(title)),
+                        ),
                 )
                 .child(match active {
                     Some(item) => quota(item),
-                    None => view().child(secondary("添加订阅或导入备份")),
+                    None => view().child(secondary("添加订阅或导入备份").text_color(rail_muted())),
                 });
             let mut panel = view().relative().size_full().child(card);
             if let Some(item) = active {
                 let mut actions = row()
                     .gap(px(0.))
                     .absolute()
-                    .right(px(5.))
-                    .top(px(4.))
-                    .child(icon_button(
+                    .right(px(4.))
+                    .top(px(3.))
+                    .child(rail_action(
                         "查看运行配置",
                         Page::Profiles.path(),
-                        ink(),
+                        rail_muted(),
                         move || s.send(Action::Read(Document::Runtime)),
                     ));
                 if can_update {
                     let id = string(item, "id").to_owned();
-                    actions = actions.child(icon_button(
-                        "更新当前订阅",
-                        REFRESH_ICON,
-                        ink(),
-                        move || s.send(Action::RefreshItem(Kind::Profile, id.clone())),
-                    ));
+                    let updating = id.clone();
+                    actions = actions.child(
+                        rail_action(
+                            "更新当前订阅",
+                            REFRESH_ICON,
+                            rail_muted(),
+                            move || s.send(Action::RefreshItem(Kind::Profile, id.clone())),
+                        )
+                        .disabled(move || s.feedback.updating(Kind::Profile, &updating)),
+                    );
                 }
                 panel = panel.child(actions);
             }
@@ -263,10 +332,9 @@ fn profile(s: State) -> View {
         }))
 }
 
-fn connections(s: State) -> View {
-    let page = Page::Connections;
+fn sparkline(s: State) -> impl IntoElement {
     let dims = signal((0f32, 0f32));
-    let graph = nsh_core::element::canvas(move || {
+    nsh_core::element::canvas(move || {
         let (w, h) = dims.get();
         let mut p = Painter::new();
         s.history.with(|values| {
@@ -283,17 +351,8 @@ fn connections(s: State) -> View {
                 point(px(0.), px(0.)),
                 point(px(0.), px(h)),
             )
-            .add_color_stop(
-                Percentage(0.),
-                if current(s, page) {
-                    rgba(0x00184670)
-                } else if dark() {
-                    rgba(0xbfc0d06b)
-                } else {
-                    rgba(0x61769a66)
-                },
-            )
-            .add_color_stop(Percentage(1.), rgba(0x9494a000));
+            .add_color_stop(Percentage(0.), resolved(good()))
+            .add_color_stop(Percentage(1.), resolved(surface()));
             p = p.fill_style(gradient).begin_path().move_to(0., h);
             let mut last = (w * (24 - values.len().min(24)) as f32 / 23., h);
             for (i, v) in samples.enumerate() {
@@ -308,183 +367,144 @@ fn connections(s: State) -> View {
             p.line_to(last.0, last.1).line_to(w, h).close_path().fill()
         })
     })
-    .absolute()
-    .top(px(0.))
-    .left(px(0.))
-    .size_full()
-    .on_layout(move |b: &Bounds<Points>| dims.set((b.size.width.0, b.size.height.0)));
-    let tone = move || foreground(s, page);
-    base(s, page, "连接")
-        .h(move || px(height().0 + 14.))
-        .relative()
-        .overflow_hidden()
-        .child(graph)
-        .child(
-            row()
-                .items_start()
-                .child(icon(page.path(), 19., tone))
-                .child(spacer())
-                .child(
-                    view()
-                        .items_end()
-                        .gap(px(1.))
-                        .child(
-                            label(move || format!("{}  ↑", rate(s.speed.get().up)))
-                                .text_color(tone),
-                        )
-                        .child(
-                            label(move || format!("{}  ↓", rate(s.speed.get().down)))
-                                .text_color(tone),
-                        ),
-                ),
-        )
-        .child(caption(s, page, "连接"))
+    .w(px(89.))
+    .h(px(20.))
+    .on_layout(move |b: &Bounds<Points>| dims.set((b.size.width.0, b.size.height.0)))
 }
 
-fn core(s: State) -> View {
-    let page = Page::Core;
-    view()
-        .relative()
-        .h(move || px(height().0 + 5.))
+pub(super) fn status_bar(s: State) -> View {
+    let core = move || {
+        s.status.with(|st| {
+            st.as_ref()
+                .map(|v| {
+                    v.version
+                        .clone()
+                        .unwrap_or_else(|| v.config.core().to_owned())
+                })
+                .unwrap_or_default()
+        })
+    };
+    row()
+        .h(px(37.))
+        .flex_shrink_0()
+        .px(gutter)
+        .gap(px(6.))
+        .bg(surface())
+        .border_t_1()
+        .border_color(border())
         .child(
-            base(s, page, "内核设置")
-                .size_full()
+            control("打开内核设置", move || s.goto(Page::Core))
+                .flex_row()
+                .gap(px(7.))
+                .items_center()
+                .h(px(28.))
+                .px(px(3.))
+                .hover(|h| h.bg(inset()))
+                .child(icon(Page::Core.path(), 15., muted()))
                 .child(
-                    label(move || {
-                        s.status.with(|state| {
-                            state
-                                .as_ref()
-                                .and_then(|st| st.version.clone())
-                                .or_else(|| state.as_ref().map(|st| st.config.core().to_owned()))
-                                .unwrap_or_default()
-                        })
-                    })
-                    .font_weight(FontWeight::BOLD)
-                    .pr(px(26.))
-                    .truncate()
-                    .text_color(move || foreground(s, page)),
-                )
-                .child(
-                    row()
-                        .child(caption(s, page, "内核设置"))
-                        .child(spacer())
-                        .child(
-                            label(move || {
-                                s.summary.with(|v| {
-                                    if v.memory > 0 {
-                                        bytes(v.memory)
-                                    } else {
-                                        String::new()
-                                    }
-                                })
-                            })
-                            .text_color(move || foreground(s, page)),
-                        ),
+                    secondary(core)
+                        .font_weight(FontWeight::MEDIUM)
+                        .max_w(px(145.))
+                        .truncate(),
                 ),
         )
         .child(when(
             move || s.running(),
             move || {
-                icon_button(
-                    "重启内核",
-                    REFRESH_ICON,
-                    move || foreground(s, page),
-                    move || s.send(Action::Restart),
-                )
-                .absolute()
-                .right(px(5.))
-                .top(px(3.))
+                row()
+                    .gap(px(8.))
+                    .child(
+                        icon_button("重启内核", REFRESH_ICON, muted(), move || {
+                            s.send(Action::Restart)
+                        })
+                        .disabled(move || s.busy.get()),
+                    )
+                    .child(when(
+                        move || s.summary.with(|v| v.memory > 0),
+                        move || {
+                            row()
+                                .gap(px(10.))
+                                .child(divider())
+                                .child(secondary(move || {
+                                    s.summary.with(|v| format!("内存  {}", bytes(v.memory)))
+                                }))
+                        },
+                    ))
+            },
+        ))
+        .child(spacer())
+        .child(when(
+            move || s.running(),
+            move || {
+                control("查看实时连接", move || s.goto(Page::Connections))
+                    .flex_row()
+                    .items_center()
+                    .h(px(30.))
+                    .px(px(3.))
+                    .gap(px(6.))
+                    .hover(|v| v.bg(inset()))
+                    .child(sparkline(s))
+                    .child(icon("M12 4v16M6 14l6 6 6-6", 15., good()))
+                    .child(
+                        secondary(move || rate(s.speed.get().down))
+                            .text_color(ink())
+                            .min_w(px(68.)),
+                    )
+                    .child(icon("M12 20V4M6 10l6-6 6 6", 15., accent()))
+                    .child(
+                        secondary(move || rate(s.speed.get().up))
+                            .text_color(ink())
+                            .min_w(px(68.)),
+                    )
             },
         ))
 }
 
-fn pair(s: State, a: Page, b: Page) -> View {
-    row()
-        .gap(px(GAP))
-        .items_stretch()
-        .child(tile(s, a))
-        .child(tile(s, b))
-}
-
 pub(super) fn rail_view(s: State) -> View {
     use Page::*;
-    let nav = view()
-        .gap(px(GAP))
-        .px(px(GAP))
-        .py(px(GAP))
-        .child(modes(s))
-        .child(pair(s, Proxy, Tun))
-        .child(profile(s))
-        .child(pair(s, Proxies, Rules))
-        .child(pair(s, Providers, Overrides))
-        .child(connections(s))
-        .child(core(s))
-        .child(pair(s, Dns, Sniffer))
-        .child(
-            row()
-                .gap(px(GAP))
-                .items_stretch()
-                .child(tile(s, Logs))
-                .child(
-                    control("订阅聚合", move || {
-                        s.goto(Profiles);
-                        s.panel.set(Some(Panel::Aggregate(None)))
-                    })
-                    .flex_1()
-                    .h(height)
-                    .px(px(8.))
-                    .py(px(6.))
-                    .rounded(px(12.))
-                    .justify_between()
-                    .bg(surface())
-                    .hover(|h| h.bg(hover()))
-                    .child(icon(
-                        "M4 5h7v5H4zM13 14h7v5h-7zM7 10v6h6M16 14V7h-5",
-                        19.,
-                        ink(),
-                    ))
-                    .child(label("订阅聚合").font_weight(FontWeight::SEMIBOLD)),
-                ),
-        )
-        .child(pair(s, Overview, Traffic));
-    let mark = include_str!("../../assets/tray.svg").replace("black", "currentColor");
-    let title = row()
+    let brand = row()
         .window_drag(true)
-        .h(px(41.))
+        .h(|| px(if compact() { 48. } else { 56. }))
         .flex_shrink_0()
-        .gap(px(3.))
-        .pl(px(if cfg!(target_os = "macos") { 76. } else { 11. }))
-        .pr(px(6.))
-        .child(
-            svg(nsh_core::element::ImageSrc::svg_markup(&mark))
-                .size(px(18.))
-                .text_color(ink()),
-        )
+        .gap(px(8.))
+        .pl(px(if cfg!(target_os = "macos") { 77. } else { 18. }))
+        .child(image(logo(false)).size(px(26.)).rounded(px(7.)))
         .child(
             heading("Clash Party")
-                .font_weight(FontWeight::BOLD)
-                .flex_1()
-                .truncate(),
-        )
-        .child(icon_button(
-            "应用设置",
-            Settings.path(),
-            move || {
-                if current(s, Settings) {
-                    accent()
-                } else {
-                    ink()
-                }
-            },
-            move || s.goto(Settings),
-        ));
+                .text_color(rail_ink())
+                .text_size(px(16.))
+                .font_weight(FontWeight::BOLD),
+        );
+    let nav = view()
+        .pt(px(9.))
+        .child(group("工作区"))
+        .children([Overview, Proxies, Connections, Rules, Logs, Traffic].map(|p| entry(s, p)))
+        .child(group("配置"))
+        .children([Providers, Overrides].map(|p| entry(s, p)))
+        .child(aggregate_link(s))
+        .child(group("网络设置"))
+        .children([Proxy, Tun, Dns, Sniffer].map(|p| entry(s, p)));
     view()
-        .w(|| px((window().width.0 * 0.205).clamp(236., 290.)))
+        .w(|| px((window().width.0 * 0.211).clamp(225., 254.)))
         .h_full()
         .flex_shrink_0()
-        .border_r_1()
-        .border_color(border())
         .bg(rail())
-        .child(title)
-        .child(scroll().flex_1().child(nav))
+        .child(brand)
+        .child(view().px(px(11.)).flex_shrink_0().child(profile(s)))
+        .child(
+            scroll()
+                .flex_1()
+                .min_h(px(0.))
+                .child(view().px(px(10.)).child(nav)),
+        )
+        .child(
+            view()
+                .mx(px(11.))
+                .py(px(6.))
+                .border_t_1()
+                .border_color(rail_line())
+                .flex_shrink_0()
+                .child(entry(s, Core))
+                .child(entry(s, Settings)),
+        )
 }

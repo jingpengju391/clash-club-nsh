@@ -98,51 +98,142 @@ fn metadata(item: &Value, kind: Kind) -> String {
     parts.join("    ·    ")
 }
 
-fn entry(s: State, c: &Catalog, item: &Value, kind: Kind) -> View {
+pub(super) fn migrate(s: State) {
+    if let Ok(path) = storage::legacy_dir()
+        && path.join("profile.yaml").is_file()
+    {
+        import(s, path)
+    } else {
+        pick(s, "选择旧版数据目录", true, move |path| {
+            import(s, path)
+        })
+    }
+}
+
+pub(super) fn restore(s: State) {
+    pick(s, "选择 ZIP 备份", false, move |path| import(s, path))
+}
+
+pub(super) fn updatable(item: &Value) -> bool {
+    item["type"] == "remote" && !item["pluginId"].is_string()
+}
+
+fn more_actions(s: State, kind: Kind, item: &Value, position: usize, c: &Catalog) -> View {
+    let id = string(item, "id").to_owned();
+    let name = string(item, "name").to_owned();
+    let title = name.clone();
+    let key = id.clone();
+    let mut actions = row()
+        .gap(px(7.))
+        .flex_wrap()
+        .child(button("重命名", move || {
+            s.name.set(title.clone());
+            s.panel.set(Some(Panel::Rename(kind, key.clone())));
+        }));
+    if updatable(item) {
+        let key = id.clone();
+        actions = actions.child(button("订阅设置", move || {
+            s.panel.set(Some(Panel::Source(kind, key.clone())))
+        }));
+    }
+    if kind == Kind::Profile {
+        let key = id.clone();
+        actions = actions.child(button("规则覆写", move || {
+            s.send(Action::Read(Document::Rules(key.clone())))
+        }));
+    }
+    let len = c.items(kind).len();
+    if len > 1 {
+        for (delta, label, at_end) in [
+            (-1, "上移", position == 0),
+            (1, "下移", position + 1 == len),
+        ] {
+            let key = id.clone();
+            actions = actions.child(
+                button(label, move || {
+                    s.change(Change::Move(kind, key.clone(), delta))
+                })
+                .disabled(move || {
+                    at_end || s.busy.get() || !s.filter.with(|q| q.trim().is_empty())
+                }),
+            );
+        }
+    }
+    let active = kind == Kind::Profile && id == c.current();
+    let replacement = c
+        .items(kind)
+        .iter()
+        .find(|v| v["id"] != id)
+        .map(|v| string(v, "name").to_owned());
+    actions.child(spacer()).child(
+        destructive("删除", move || {
+            let action = Action::Change(Change::Remove(kind, id.clone()));
+            if active && s.running() {
+                if let Some(next) = &replacement {
+                    s.confirm(
+                        format!("删除「{name}」"),
+                        format!(
+                            "内核正在使用这份订阅。删除后会立即改用「{next}」，现有连接可能中断。"
+                        ),
+                        action,
+                    );
+                } else {
+                    s.error("这是正在使用的唯一订阅，请先停止内核。".into());
+                }
+            } else {
+                s.send(action)
+            }
+        })
+        .disabled(move || s.busy.get())
+        .tooltip(hint("删除后可在下次更改配置前撤销")),
+    )
+}
+
+fn entry(s: State, c: &Catalog, kind: Kind, position: usize, expanded: Signal<String>) -> View {
+    let item = &c.items(kind)[position];
     let id = string(item, "id").to_owned();
     let name = string(item, "name").to_owned();
     let active = kind == Kind::Profile && c.current() == id;
     let aggregate = kind == Kind::Profile && is_aggregate(item);
-    let doc = if kind == Kind::Profile {
-        Document::Profile(id.clone())
-    } else {
-        Document::Override(id.clone())
-    };
-    let mut top = row()
-        .flex_wrap()
-        .child(heading(name.clone()).flex_1().truncate())
-        .child(when(
-            move || active,
-            || {
-                secondary("使用中")
-                    .text_color(good())
-                    .font_weight(FontWeight::BOLD)
-            },
-        ));
-    if item["type"] == "remote" {
-        let key = id.clone();
-        if !item["pluginId"].is_string() {
-            let source = id.clone();
-            top = top.child(button("订阅设置", move || {
-                s.panel.set(Some(Panel::Source(kind, source.clone())))
-            }));
-            top = top.child(button("更新", move || {
-                s.send(Action::RefreshItem(kind, key.clone()))
-            }));
-        } else {
-            top = top.child(secondary("插件订阅 · 请在旧版更新"));
-        }
-    }
+    let key = id.clone();
+    let switching = computed(move || {
+        s.feedback.find(|i| match i {
+            feedback::Intent::Profile(v) if kind == Kind::Profile => Some(*v == key),
+            _ => None,
+        })
+    });
+    let selected = move || switching.get().unwrap_or(active);
+    let mut actions = row().gap(px(7.)).flex_wrap();
     if kind == Kind::Profile && !active {
         let key = id.clone();
-        top = top.child(button("使用", move || {
-            s.change(Change::SelectProfile(key.clone()))
-        }));
+        actions = actions.child(
+            button("使用", move || {
+                s.change(Change::SelectProfile(key.clone()))
+            })
+            .disabled(move || switching.get().is_some())
+            .accessibility_description(format!("切换到「{name}」")),
+        );
+    }
+    if item["type"] == "remote" {
+        if !item["pluginId"].is_string() {
+            let key = id.clone();
+            let status = id.clone();
+            actions = actions.child(dynamic(move || {
+                let waiting = s.feedback.updating(kind, &status);
+                let key = key.clone();
+                button(if waiting { "更新中…" } else { "更新" }, move || {
+                    s.send(Action::RefreshItem(kind, key.clone()))
+                })
+                .disabled(waiting)
+            }));
+        } else {
+            actions = actions.child(secondary("请在旧版更新此订阅"));
+        }
     }
     if kind == Kind::Override {
         let global = item["global"] == true;
         let key = id.clone();
-        top = top.child(secondary("全局")).child(toggle(
+        actions = actions.child(secondary("全局")).child(toggle(
             "全局覆写",
             move || global,
             move || s.change(Change::Global(key.clone(), !global)),
@@ -151,7 +242,7 @@ fn entry(s: State, c: &Catalog, item: &Value, kind: Kind) -> View {
             let key = id.clone();
             let pid = c.current().to_owned();
             let attached = array(profile, "override").iter().any(|v| v == &id);
-            top = top.child(button(
+            actions = actions.child(button(
                 if attached {
                     "取消关联"
                 } else {
@@ -167,111 +258,289 @@ fn entry(s: State, c: &Catalog, item: &Value, kind: Kind) -> View {
             ));
         }
     }
-    let up = id.clone();
-    let down = id.clone();
-    let rename = id.clone();
-    let title = name.clone();
-    let edit = if aggregate {
-        let key = id.clone();
+    let key = id.clone();
+    actions = actions.child(if aggregate {
         button("编辑聚合", move || {
             s.panel.set(Some(Panel::Aggregate(Some(key.clone()))))
         })
     } else {
+        let doc = if kind == Kind::Profile {
+            Document::Profile(key)
+        } else {
+            Document::Override(key)
+        };
         button("编辑", move || s.send(Action::Read(doc.clone())))
-    };
-    let mut actions = row()
-        .flex_wrap()
-        .child(edit)
-        .child(button("重命名", move || {
-            s.name.set(title.clone());
-            s.panel.set(Some(Panel::Rename(kind, rename.clone())));
-        }));
-    if kind == Kind::Profile {
+    });
+    if kind == Kind::Profile && item["type"] == "local" && !item["pluginId"].is_string() {
         let key = id.clone();
-        if item["type"] == "local" && !item["pluginId"].is_string() {
-            let pid = id.clone();
-            actions = actions.child(button("节点与规则", move || {
-                s.send(Action::BrowseLocal(
-                    pid.clone(),
-                    crate::config::local::Section::Nodes,
-                ))
-            }));
-        }
-        actions = actions.child(button("规则覆写", move || {
-            s.send(Action::Read(Document::Rules(key.clone())))
+        actions = actions.child(button("节点与规则", move || {
+            s.send(Action::BrowseLocal(
+                key.clone(),
+                crate::config::local::Section::Nodes,
+            ))
         }));
     }
-    actions = actions
-        .child(button("上移", move || {
-            s.change(Change::Move(kind, up.clone(), -1))
-        }))
-        .child(button("下移", move || {
-            s.change(Change::Move(kind, down.clone(), 1))
-        }))
-        .child(spacer())
-        .child(destructive("删除", move || {
-            s.confirm(
-                format!("删除「{name}」"),
-                if aggregate {
-                    "将删除聚合设置和对应的规则覆写，保留原订阅。"
-                } else {
-                    "将删除本地配置文件和关联关系。"
-                },
-                Action::Change(Change::Remove(kind, id.clone())),
-            )
+    let key = id.clone();
+    let open = computed(move || expanded.with(|v| v == &key));
+    let more_id = id.clone();
+    let more = disclosure(
+        "更多",
+        move || open.get(),
+        move || {
+            expanded.set(if open.get_untracked() {
+                String::new()
+            } else {
+                more_id.clone()
+            })
+        },
+    )
+    .label(format!("更多操作 {name}"));
+    let details = metadata(item, kind);
+    let title = row()
+        .min_w(px(0.))
+        .gap(px(8.))
+        .child(
+            heading(name.clone())
+                .truncate()
+                .min_w(px(0.))
+                .tooltip(hint(name)),
+        )
+        .child(when(selected, move || {
+            row()
+                .gap(px(6.))
+                .rounded(px(6.))
+                .px(px(7.))
+                .py(px(3.))
+                .flex_shrink_0()
+                .bg(move || {
+                    if switching.get() == Some(true) {
+                        tint()
+                    } else {
+                        ok_bg()
+                    }
+                })
+                .child(dot(move || {
+                    if switching.get() == Some(true) {
+                        accent()
+                    } else {
+                        good()
+                    }
+                }))
+                .child(
+                    secondary(move || {
+                        if switching.get() == Some(true) {
+                            "切换中…"
+                        } else {
+                            "使用中"
+                        }
+                    })
+                    .text_color(move || {
+                        if switching.get() == Some(true) {
+                            accent()
+                        } else {
+                            good()
+                        }
+                    })
+                    .text_size(px(11.)),
+                )
         }));
+    let glyph = if aggregate {
+        "M4 5h7v5H4zM13 14h7v5h-7zM7 10v6h6M16 14V7h-5"
+    } else if kind == Kind::Override {
+        Page::Overrides.path()
+    } else if item["type"] == "remote" {
+        "M6 18a4.5 4.5 0 0 1-.6-9A6.5 6.5 0 0 1 18 8a5 5 0 1 1 .8 10H6Z"
+    } else {
+        Page::Profiles.path()
+    };
+    let more_key = id.clone();
     card()
-        .border_color(if active { accent() } else { border() })
-        .child(top)
-        .child(secondary(metadata(item, kind)))
-        .child(actions)
+        .key(id)
+        .p(px(15.))
+        .gap(px(13.))
+        .border_color(move || {
+            if selected() {
+                selected_edge()
+            } else {
+                border()
+            }
+        })
+        .child(
+            row()
+                .gap(px(12.))
+                .child(emblem(glyph, active))
+                .child(
+                    view()
+                        .min_w(px(0.))
+                        .flex_1()
+                        .gap(px(5.))
+                        .child(title)
+                        .child(secondary(details.clone()).tooltip(hint(details))),
+                )
+                .child(more),
+        )
+        .child(actions.pl(px(50.)))
+        .child(when(
+            move || open.get(),
+            move || {
+                let Some(c) = s.config() else { return view() };
+                let Some((pos, item)) = c
+                    .items(kind)
+                    .iter()
+                    .enumerate()
+                    .find(|(_, v)| v["id"] == more_key)
+                else {
+                    return view();
+                };
+                more_actions(s, kind, item, pos, &c)
+                    .pt(px(11.))
+                    .border_t_1()
+                    .border_color(border())
+            },
+        ))
 }
 
 pub(super) fn library(s: State, kind: Kind) -> View {
     let profiles = kind == Kind::Profile;
-    let mut toolbar = row().flex_wrap().child(primary_button(
-        if profiles {
-            "添加订阅"
-        } else {
-            "添加覆写"
-        },
-        move || s.add(kind),
-    ));
+    let expanded = signal(String::new());
+    let backups = signal(false);
+    let mut toolbar = row().gap(px(7.)).child(
+        primary_button(
+            if profiles {
+                "添加订阅"
+            } else {
+                "添加覆写"
+            },
+            move || s.add(kind),
+        )
+        .tooltip(hint(format!(
+            "{}  {}",
+            if profiles {
+                "添加订阅"
+            } else {
+                "添加覆写"
+            },
+            key_label("mod+n")
+        ))),
+    );
     if profiles {
         toolbar = toolbar
             .child(button("新建聚合", move || {
                 s.panel.set(Some(Panel::Aggregate(None)))
             }))
-            .child(button("从旧版导入", move || {
-                if let Ok(path) = storage::legacy_dir()
-                    && path.join("profile.yaml").is_file()
-                {
-                    import(s, path)
-                } else {
-                    pick(s, "选择旧版数据目录", true, move |p| import(s, p))
-                }
-            }))
-            .child(button("导入备份", move || {
-                pick(s, "选择 ZIP 备份", false, move |p| import(s, p))
-            }))
-            .child(button("导出备份", move || backup(s)));
+            .child(disclosure(
+                "导入与备份",
+                move || backups.get(),
+                move || backups.update(|v| *v = !*v),
+            ));
     } else {
         toolbar = toolbar.child(button("添加 WireGuard", move || s.wg()).test_id("add-wg"));
     }
-    toolbar = toolbar.child(spacer()).child(button("运行配置", move || {
-        s.send(Action::Read(Document::Runtime))
-    }));
-    view().flex_1().gap_3().child(toolbar)
-        .child(when(move||!profiles,move||secondary(move||s.config().map_or_else(String::new,|c|{
-            let current=c.item(Kind::Profile,c.current()).map(|p|string(p,"name")).unwrap_or("未选择");
-            format!("当前订阅   {current}     ·     全局覆写先执行，随后按关联顺序执行订阅覆写。")
-        }))))
-        .child(view().flex_1().child(dynamic(move||{
-            let c=s.config().unwrap();
-            let items=c.items(kind);
-            if items.is_empty(){
-                return empty(if profiles{"还没有订阅"}else{"还没有覆写"},if profiles{"添加远程订阅、本地 YAML，或导入旧版配置。"}else{"添加 YAML、JavaScript 或 WireGuard 配置。"})
-            }
-            scrolled(stack().children(items.iter().map(|item|entry(s,&c,item,kind))))
-        })))
+    let what = if profiles { "订阅" } else { "覆写" };
+    view()
+        .flex_1()
+        .min_h(px(0.))
+        .gap_3()
+        .child(toolbar.child(activity::search(
+            s,
+            if profiles {
+                "搜索订阅名称"
+            } else {
+                "搜索覆写名称"
+            },
+            false,
+        )))
+        .child(when(
+            move || profiles && backups.get(),
+            move || {
+                card()
+                    .p(px(11.))
+                    .gap_2()
+                    .child(
+                        row()
+                            .flex_wrap()
+                            .child(
+                                button("从旧版导入", move || migrate(s))
+                                    .disabled(move || s.running()),
+                            )
+                            .child(
+                                button("导入备份", move || restore(s))
+                                    .disabled(move || s.running()),
+                            )
+                            .child(button("导出备份", move || backup(s))),
+                    )
+                    .child(secondary(move || {
+                        if s.running() {
+                            "导入前请先停止内核。运行期间仍可导出备份。"
+                        } else {
+                            "导入会替换当前配置，替换前会自动备份。"
+                        }
+                    }))
+            },
+        ))
+        .child(
+            row()
+                .child(
+                    secondary(move || {
+                        s.config().map_or_else(String::new, |c| {
+                            if profiles {
+                                let count = c.items(kind).len();
+                                format!("共 {count} 份订阅")
+                            } else {
+                                let current = c
+                                    .item(Kind::Profile, c.current())
+                                    .map(|p| string(p, "name"))
+                                    .unwrap_or("未选择");
+                                format!(
+                                    "当前订阅 · {current}    先执行全局覆写，再按关联顺序执行。"
+                                )
+                            }
+                        })
+                    })
+                    .flex_1()
+                    .truncate(),
+                )
+                .child(when(
+                    move || s.config().is_some_and(|c| c.has_profile()),
+                    move || {
+                        button("运行配置", move || {
+                            s.send(Action::Read(Document::Runtime))
+                        })
+                    },
+                )),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.))
+                .child(scroll().flex_1().child(dynamic(move || {
+                    let c = s.config().unwrap();
+                    let items = c.items(kind);
+                    if items.is_empty() {
+                        return empty(
+                            if profiles {
+                                "还没有订阅"
+                            } else {
+                                "还没有覆写"
+                            },
+                            if profiles {
+                                "添加远程地址、本地 YAML，或导入已有配置。"
+                            } else {
+                                "使用 YAML、JavaScript 或 WireGuard 调整订阅配置。"
+                            },
+                        );
+                    }
+                    let q = s.filter.get().trim().to_lowercase();
+                    let rows: Vec<_> = items
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, item)| activity::matches_filter(&q, string(item, "name")))
+                        .map(|(i, _)| entry(s, &c, kind, i, expanded))
+                        .collect();
+                    if rows.is_empty() {
+                        return activity::clear_filter(s, what);
+                    }
+                    stack().gap(px(10.)).children(rows)
+                }))),
+        )
 }

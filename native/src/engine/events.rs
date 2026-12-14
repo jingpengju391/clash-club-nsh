@@ -6,7 +6,7 @@ use crate::config::{Catalog, Document, Kind, core::Core, local, wireguard::Field
 use serde_json::Value;
 use std::{path::PathBuf, sync::Arc};
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug)]
 pub enum Page {
     #[default]
     Overview,
@@ -92,6 +92,8 @@ pub enum Action {
     InstallAppUpdate(String),
     SystemProxy(bool),
     Change(Change),
+    UndoRemoval(u64),
+    ForgetRemoval(u64),
     View(Option<Page>),
     Refresh,
     Read(Document),
@@ -117,7 +119,10 @@ pub enum Action {
 
 impl Action {
     pub fn quiet(&self) -> bool {
-        matches!(self, Self::View(_) | Self::Usage(_, _) | Self::Read(_))
+        matches!(
+            self,
+            Self::View(_) | Self::Usage(_, _) | Self::Read(_) | Self::ForgetRemoval(_)
+        )
     }
 }
 
@@ -158,6 +163,10 @@ pub enum Event {
     DnsResult(String),
     Notice(String),
     Failure(String),
+    /// Correlate UI previews and form submissions with their own result.
+    Completed(u64, Result<(), String>),
+    /// The mutation was accepted, but a stale list must no longer be shown.
+    RefreshFailed(Page, String),
     Fetched(Kind),
     Saved,
     Busy(bool),

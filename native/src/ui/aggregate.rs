@@ -286,7 +286,7 @@ pub(super) fn panel(s: State, id: Option<String>) -> View {
             Err(e) => s.error(e.to_string()),
         }
     };
-    forms::content(s, title, primary_button("保存聚合", save).disabled(move || s.busy.get()),
+    forms::content(s, title, forms::submit(s,"保存聚合",save),
         scrolled(stack()
             .child(card()
                 .child(row().child(field("聚合名称", "例如 日常线路", name, false).flex_1())

@@ -341,3 +341,97 @@ async fn smart_fallback_and_installed_channel_survive_restore_and_restart() -> R
     client.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn remove_and_undo_restores_files_order_and_links_without_overwriting() -> Result<()> {
+    use clash_party_native::config::Document;
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let ws = Workspace::open(root.into())?;
+    let original = Catalog::load(&ws)?;
+    let mut edit = original.draft();
+    let body = "# keep formatting\nrules: ['MATCH,DIRECT']\n";
+    let one = edit.add(Kind::Profile, json!({"name":"First"}), body.into())?;
+    let two = edit.add(Kind::Profile, json!({"name":"Second"}), body.into())?;
+    let rules = "prepend: ['DOMAIN,test.invalid,DIRECT']\n";
+    edit.edit(&Document::Rules(one.clone()), rules.into())?;
+    let ov = edit.add(
+        Kind::Override,
+        json!({"name":"Options","ext":"yaml"}),
+        "ipv6: false\n".into(),
+    )?;
+    edit.attach(&ov, &one, true)?;
+    edit.attach(&ov, &two, true)?;
+    edit.save_indices(&original)?;
+    ws.stage(&edit.changes)?.commit()?;
+    drop(ws);
+    let (client, mut rx) = Client::start(root.into(), root.join("empty"))?;
+    let before = status(&mut rx).await?;
+    let catalog = &before.config;
+    let ov_file = root.join(catalog.path(&Document::Override(ov.clone()))?);
+    let profile_file = root.join(catalog.path(&Document::Profile(one.clone()))?);
+    let rules_file = root.join(catalog.path(&Document::Rules(one.clone()))?);
+
+    client.send(Action::Change(Change::Remove(Kind::Override, ov.clone())))?;
+    let after = status(&mut rx).await?;
+    assert!(!ov_file.exists());
+    assert!(
+        after
+            .config
+            .items(Kind::Profile)
+            .iter()
+            .all(|p| p["override"] == json!([]))
+    );
+    std::fs::write(&ov_file, "external: true\n")?;
+    client.send(Action::UndoRemoval(after.revision))?;
+    assert!(
+        status(&mut rx)
+            .await
+            .err()
+            .expect("restore must fail")
+            .to_string()
+            .contains("已有文件")
+    );
+    assert_eq!(std::fs::read_to_string(&ov_file)?, "external: true\n");
+    std::fs::remove_file(&ov_file)?;
+    client.send(Action::UndoRemoval(after.revision))?;
+    let restored = status(&mut rx).await?;
+    assert_eq!(restored.config.profiles, catalog.profiles);
+    assert_eq!(restored.config.overrides, catalog.overrides);
+    assert_eq!(std::fs::read_to_string(&ov_file)?, "ipv6: false\n");
+
+    client.send(Action::Change(Change::Remove(Kind::Profile, one.clone())))?;
+    let removed = status(&mut rx).await?;
+    assert_eq!(removed.config.current(), two);
+    assert!(!profile_file.exists() && !rules_file.exists());
+    client.send(Action::UndoRemoval(removed.revision))?;
+    let restored = status(&mut rx).await?;
+    assert_eq!(restored.config.profiles, catalog.profiles);
+    assert_eq!(std::fs::read_to_string(&profile_file)?, body);
+    assert_eq!(std::fs::read_to_string(&rules_file)?, rules);
+
+    client.send(Action::Change(Change::Remove(Kind::Profile, one.clone())))?;
+    let removed = status(&mut rx).await?;
+    client.send(Action::Change(Change::Rename(
+        Kind::Profile,
+        two.clone(),
+        "Updated".into(),
+    )))?;
+    status(&mut rx).await?;
+    client.send(Action::UndoRemoval(removed.revision))?;
+    assert!(
+        status(&mut rx)
+            .await
+            .err()
+            .expect("restore must fail")
+            .to_string()
+            .contains("配置已更改")
+    );
+    client.shutdown().await;
+    let saved = Catalog::load(&Workspace::open(root.into())?)?;
+    assert_eq!(saved.current(), two);
+    assert_eq!(saved.item(Kind::Profile, &two)?["name"], "Updated");
+    assert!(!profile_file.exists() && !rules_file.exists());
+    Ok(())
+}

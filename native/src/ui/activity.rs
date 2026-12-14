@@ -4,24 +4,172 @@ use crate::engine::{
     usage::{Dimension, Range},
 };
 
-fn toolbar(s: State, placeholder: &'static str) -> View {
+pub(super) fn search(s: State, placeholder: &'static str, autofocus: bool) -> View {
+    let escape = move || {
+        if s.filter.with_untracked(String::is_empty) {
+            s.find_nodes.set(false);
+        } else {
+            s.filter.set(String::new());
+            s.search.focus();
+        }
+    };
+    let value = s.filter;
     row()
-        .child(input_box("筛选", placeholder, s.filter, false).flex_1())
-        .child(button("清除", move || s.filter.set(String::new())))
+        .flex_1()
+        .min_w(px(0.))
+        .min_h(px(38.))
+        .gap(px(6.))
+        .px(px(8.))
+        .rounded(px(9.))
+        .bg(inset())
+        .border_2()
+        .border_color(inset())
+        .focus_within(|h| h.border_color(accent()))
+        .child(icon(SEARCH_ICON, 16., muted()))
+        .child(
+            nsh_base::input()
+                .label("筛选")
+                .accessibility_description(placeholder)
+                .element_ref(&s.search)
+                .auto_focus(autofocus)
+                .flex_1()
+                .min_w(px(0.))
+                .h(px(28.))
+                .text_size(px(13.))
+                .text_color(ink())
+                .placeholder(placeholder)
+                .placeholder_color(|| if dark() { muted().dark } else { muted().light })
+                .value(move || value.get())
+                .on_change(move |v: &str| value.set(v.to_owned()))
+                .on_key_press(move |key: &str| {
+                    if key == "Escape" {
+                        escape()
+                    }
+                }),
+        )
+        .child(
+            when(
+                move || value.with(String::is_empty),
+                move || secondary(key_label("mod+f")).text_size(px(11.)),
+            )
+            .otherwise(move || {
+                icon_button("清除", CLOSE_ICON, muted(), move || {
+                    value.set(String::new());
+                    s.search.focus();
+                })
+            }),
+        )
 }
 
-fn matches_filter(q: &str, v: &str) -> bool {
+fn table() -> View {
+    card().flex_1().min_h(px(0.)).p(px(12.)).gap(px(8.))
+}
+
+fn table_header() -> View {
+    row()
+        .flex_shrink_0()
+        .h(px(32.))
+        .bg(style::canvas())
+        .rounded(px(6.))
+        .px(px(9.))
+}
+
+fn table_row(height: f32) -> View {
+    row()
+        .h(px(height))
+        .px(px(9.))
+        .border_b_1()
+        .border_color(border())
+}
+
+fn toolbar(s: State, placeholder: &'static str) -> View {
+    row().child(search(s, placeholder, false))
+}
+
+pub(super) fn matches_filter(q: &str, v: &str) -> bool {
     q.is_empty() || v.to_lowercase().contains(q)
+}
+
+pub(super) fn clear_filter(s: State, what: &'static str) -> View {
+    view()
+        .min_h(px(135.))
+        .justify_center()
+        .items_center()
+        .gap_2()
+        .child(heading(format!("没有匹配的{what}")))
+        .child(
+            secondary(move || format!("未找到「{}」", s.filter.get().trim()))
+                .max_w(px(380.))
+                .truncate(),
+        )
+        .child(button("清除筛选", move || {
+            s.filter.set(String::new());
+            s.search.focus();
+        }))
+}
+
+pub(super) fn no_items(
+    s: State,
+    page: Page,
+    what: &'static str,
+    title: &'static str,
+    detail: &'static str,
+) -> View {
+    view().flex_1().child(dynamic(move || {
+        if s.feedback
+            .has(|i| matches!(i,feedback::Intent::Load(p) if *p==page))
+        {
+            return empty("正在加载…", "正在读取内核数据。");
+        }
+        if s.feedback.failed(page) {
+            return empty("无法读取列表", "请检查内核状态后重试。");
+        }
+        if s.filter.with(|v| !v.trim().is_empty()) {
+            return clear_filter(s, what);
+        }
+        if s.paused.get() && matches!(page, Page::Logs | Page::Connections) {
+            return empty("实时更新已暂停", "恢复后将继续接收新数据。")
+                .child(button("继续更新", move || s.paused.set(false)));
+        }
+        empty(title, detail)
+    }))
 }
 
 pub(super) fn only_running(s: State, content: impl Fn() -> View + 'static) -> View {
     view()
         .flex_1()
-        .child(when(move || s.running(), content).otherwise(|| {
-            empty(
-                "内核已停止",
-                "请从右上角启动内核，或先在订阅管理中选择配置。",
-            )
+        .min_h(px(0.))
+        .child(when(move || s.running(), content).otherwise(move || {
+            dynamic(move || {
+                let ready = s.config().is_some_and(|c| c.has_profile());
+                let page = s.page.get();
+                let detail = match page {
+                    Page::Proxies => "启动内核后即可选择节点和测试延迟。",
+                    Page::Connections => "启动内核后可查看哪些应用正在联网。",
+                    Page::Logs => "启动内核后可在此查看实时日志。",
+                    Page::Providers => "启动内核后可更新节点集和规则集。",
+                    _ => "启动内核后可查看实际生效的分流规则。",
+                };
+                if ready {
+                    empty("内核已停止", detail).child(
+                        row()
+                            .child(
+                                primary_button("启动并查看", move || s.start_stop())
+                                    .disabled(move || s.busy.get()),
+                            )
+                            .child(
+                                button("检查配置", move || s.send(Action::Check))
+                                    .disabled(move || s.busy.get()),
+                            ),
+                    )
+                } else {
+                    empty("尚未选择订阅", "先添加或选择一份订阅，再启动内核。").child(
+                        row()
+                            .child(primary_button("添加订阅", move || s.add(Kind::Profile)))
+                            .child(button("管理订阅", move || s.goto(Page::Profiles))),
+                    )
+                }
+            })
         }))
 }
 
@@ -78,7 +226,7 @@ impl std::ops::Deref for ConnectionRow {
 
 pub(super) fn connections(s: State) -> View {
     only_running(s, move || {
-        let sort = signal(0u8);
+        let sort = s.connection_sort;
         let rows = computed(move || {
             s.connections
                 .with(|c| indices(c, &s.filter.get(), sort.get()))
@@ -86,11 +234,11 @@ pub(super) fn connections(s: State) -> View {
         view().flex_1().gap_3()
             .child(toolbar(s,"搜索域名、进程、IP、节点或规则")
                 .child(pause(s))
-                .child(destructive("关闭全部",move||s.confirm("关闭所有连接","进行中的网络请求将会中断。",Action::Close(None)))))
+                .child(destructive("关闭全部",move||s.confirm("关闭所有连接","将中断所有正在进行的网络请求，包括当前筛选结果之外的连接。",Action::Close(None))).disabled(move||s.connections.with(|v|v.connections.is_empty()))))
             .child(row().child(secondary(move||format!("{} 条连接",rows.with(Vec::len)))).child(spacer())
                 .children(["时间","下载","上传"].into_iter().enumerate().map(|(i,k)|chip(k,move||sort.get()==i as u8,move||sort.set(i as u8)))))
-            .child(card().flex_1()
-                .child(row().child(secondary("目标与进程").flex_1()).child(secondary("代理链与规则").flex_1())
+            .child(table()
+                .child(table_header().child(secondary("目标与进程").flex_1()).child(secondary("代理链与规则").flex_1())
                     .child(secondary("下载").w(px(88.))).child(secondary("上传").w(px(88.))).child(view().w(px(58.))))
                 .child(list(move||rows.with(Vec::len),move|at|{
                     let conn=move||{
@@ -98,7 +246,7 @@ pub(super) fn connections(s: State) -> View {
                         let data=s.connections.get();
                         (i<data.connections.len()).then_some(ConnectionRow(data,i))
                     };
-                    row().h(px(60.)).border_b_1().border_color(border())
+                    table_row(60.)
                         .child(control("查看连接详情",move||{
                             if let Some(c)=conn(){
                                 let m=&c.metadata;
@@ -116,14 +264,14 @@ pub(super) fn connections(s: State) -> View {
                         .child(secondary(move||conn().map(|c|bytes(c.download)).unwrap_or_default()).w(px(88.)).text_color(good()))
                         .child(secondary(move||conn().map(|c|bytes(c.upload)).unwrap_or_default()).w(px(88.)).text_color(accent()))
                         .child(button("关闭",move||if let Some(c)=conn(){s.send(Action::Close(Some(c.id.clone())))}))
-                }).estimated_item_size(px(60.)).flex_1().empty(empty("暂无连接","发起网络请求后可在这里查看。"))))
+                }).estimated_item_size(px(60.)).flex_1().empty(no_items(s,Page::Connections,"连接","暂无连接","发起网络请求后可在这里查看。"))))
     })
 }
 
 pub(super) fn logs(s: State) -> View {
     only_running(s, move || {
         let indices = computed(move || {
-            let q = s.filter.get().to_lowercase();
+            let q = s.filter.get().trim().to_lowercase();
             s.logs.with(|logs| {
                 logs.iter()
                     .enumerate()
@@ -136,16 +284,23 @@ pub(super) fn logs(s: State) -> View {
             .flex_1()
             .gap_3()
             .child(
-                toolbar(s, "搜索日志内容或级别")
-                    .child(pause(s))
-                    .child(button("清空", move || s.logs.set(Default::default()))),
+                toolbar(s, "搜索日志内容或级别").child(pause(s)).child(
+                    button("清空", move || s.clear_logs())
+                        .disabled(move || s.logs.with(|v| v.is_empty())),
+                ),
             )
             .child(
-                card()
-                    .flex_1()
-                    .child(secondary(
-                        "仅在打开本页时接收内核日志，最多保留最近 600 条。",
-                    ))
+                table()
+                    .child(
+                        secondary("仅在打开本页时接收内核日志，最多保留最近 600 条。").px(px(9.)),
+                    )
+                    .child(
+                        table_header()
+                            .gap_3()
+                            .child(secondary("时间").w(px(62.)))
+                            .child(secondary("级别").w(px(65.)))
+                            .child(secondary("日志内容")),
+                    )
                     .child(
                         list(
                             move || indices.with(Vec::len),
@@ -169,6 +324,7 @@ pub(super) fn logs(s: State) -> View {
                                 .items_center()
                                 .gap_3()
                                 .h(px(36.))
+                                .px(px(7.))
                                 .hover(|h| h.bg(inset()))
                                 .child(secondary(move || log().time).w(px(62.)))
                                 .child(secondary(move || log().level).w(px(65.)).text_color(
@@ -185,7 +341,13 @@ pub(super) fn logs(s: State) -> View {
                         )
                         .estimated_item_size(px(36.))
                         .flex_1()
-                        .empty(empty("暂无日志", "等待内核上报事件。")),
+                        .empty(no_items(
+                            s,
+                            Page::Logs,
+                            "日志",
+                            "暂无日志",
+                            "等待内核上报事件。",
+                        )),
                     ),
             )
     })
@@ -193,7 +355,7 @@ pub(super) fn logs(s: State) -> View {
 
 pub(super) fn rules(s: State) -> View {
     let ids = computed(move || {
-        let q = s.filter.get().to_lowercase();
+        let q = s.filter.get().trim().to_lowercase();
         s.rules.with(|rules| {
             rules
                 .iter()
@@ -225,11 +387,21 @@ pub(super) fn rules(s: State) -> View {
             })),
         )
         .child(only_running(s, move || {
-            card()
-                .flex_1()
-                .child(secondary(move || {
-                    format!("共 {} 条规则，开关仅在本次运行生效。", ids.with(Vec::len))
-                }))
+            table()
+                .child(
+                    secondary(move || {
+                        format!("共 {} 条规则，开关仅在本次运行生效。", ids.with(Vec::len))
+                    })
+                    .px(px(9.)),
+                )
+                .child(
+                    table_header()
+                        .child(secondary("序号").w(px(44.)))
+                        .child(secondary("类型").w(px(103.)))
+                        .child(secondary("匹配内容").flex_1())
+                        .child(secondary("目标").w(px(125.)))
+                        .child(secondary("状态").w(px(93.))),
+                )
                 .child(
                     list(
                         move || ids.with(Vec::len),
@@ -241,10 +413,21 @@ pub(super) fn rules(s: State) -> View {
                                 })
                                 .unwrap_or_default()
                             };
-                            row()
-                                .h(px(45.))
-                                .border_b_1()
-                                .border_color(border())
+                            let index = move || {
+                                ids.with(|rows| rows.get(at.index()).copied())
+                                    .map(|pos| rule().index.unwrap_or(pos))
+                            };
+                            let pending = move || {
+                                s.feedback.find(|i| match i {
+                                    feedback::Intent::Rule(id, disabled)
+                                        if Some(*id) == index() =>
+                                    {
+                                        Some(!*disabled)
+                                    }
+                                    _ => None,
+                                })
+                            };
+                            table_row(45.)
                                 .child(
                                     secondary(move || {
                                         ids.with(|i| {
@@ -262,104 +445,157 @@ pub(super) fn rules(s: State) -> View {
                                 )
                                 .child(label(move || rule().payload).flex_1().truncate())
                                 .child(secondary(move || rule().proxy).w(px(125.)).truncate())
-                                .child(toggle(
-                                    "规则状态",
-                                    move || !rule().is_disabled(),
-                                    move || {
-                                        if let Some(i) = ids.with(|v| v.get(at.index()).copied()) {
-                                            let r = rule();
-                                            s.send(Action::ToggleRule(
-                                                r.index.unwrap_or(i),
-                                                !r.is_disabled(),
-                                            ))
-                                        }
-                                    },
-                                ))
+                                .child(
+                                    toggle(
+                                        "规则状态",
+                                        move || pending().unwrap_or_else(|| !rule().is_disabled()),
+                                        move || {
+                                            if let Some(i) =
+                                                ids.with(|v| v.get(at.index()).copied())
+                                            {
+                                                let r = rule();
+                                                s.send(Action::ToggleRule(
+                                                    r.index.unwrap_or(i),
+                                                    !r.is_disabled(),
+                                                ))
+                                            }
+                                        },
+                                    )
+                                    .disabled(move || pending().is_some()),
+                                )
                         },
                     )
                     .estimated_item_size(px(45.))
                     .flex_1()
-                    .empty(empty("暂无规则", "请检查当前配置的规则列表。")),
+                    .empty(no_items(
+                        s,
+                        Page::Rules,
+                        "规则",
+                        "暂无规则",
+                        "请检查当前配置的规则列表。",
+                    )),
                 )
         }))
 }
 
 pub(super) fn providers(s: State) -> View {
     only_running(s, move || {
+        let rows = computed(move || {
+            let q = s.filter.get().trim().to_lowercase();
+            s.providers.with(|data| {
+                data.iter()
+                    .enumerate()
+                    .filter(|(_, p)| {
+                        matches_filter(&q, &p.name)
+                            || matches_filter(&q, &p.driver)
+                            || matches_filter(
+                                &q,
+                                if p.kind == "rules" {
+                                    "规则集"
+                                } else {
+                                    "节点集"
+                                },
+                            )
+                    })
+                    .map(|(i, _)| i)
+                    .collect::<Vec<_>>()
+            })
+        });
         view()
             .flex_1()
             .gap_3()
             .child(
-                row()
+                toolbar(s, "搜索名称、类型或来源")
                     .child(button("刷新列表", move || s.send(Action::Refresh)))
                     .child(button("更新地理数据", move || {
                         s.send(Action::UpdateGeo)
                     })),
             )
             .child(
-                card().flex_1().child(
-                    list(
-                        move || s.providers.with(|v| v.len()),
-                        move |at| {
-                            let get = move || {
-                                s.providers
-                                    .with(|v| v.get(at.index()).cloned())
-                                    .unwrap_or_default()
-                            };
-                            row()
-                                .h(px(66.))
-                                .border_b_1()
-                                .border_color(border())
-                                .child(
-                                    view()
-                                        .flex_1()
-                                        .gap_1()
-                                        .child(label(move || get().name).truncate())
-                                        .child(secondary(move || {
-                                            let p = get();
-                                            format!(
-                                                "{}   ·   {}   ·   {} 项",
-                                                if p.kind == "rules" {
-                                                    "规则集"
-                                                } else {
-                                                    "节点集"
-                                                },
-                                                p.driver,
-                                                p.count
-                                            )
-                                        })),
-                                )
-                                .child(secondary(move || {
-                                    get()
-                                        .updated
-                                        .chars()
-                                        .take(19)
-                                        .collect::<String>()
-                                        .replace('T', " ")
-                                }))
-                                .child(dynamic(move || {
-                                    let p = get();
-                                    // Mihomo's inline Update only changes its timestamp.
-                                    if p.kind == "proxies"
-                                        && p.driver.eq_ignore_ascii_case("inline")
-                                    {
-                                        return button("管理订阅", move || {
-                                            s.goto(Page::Profiles)
-                                        });
-                                    }
-                                    button("更新", move || {
-                                        s.send(Action::UpdateProvider(
-                                            p.kind.clone(),
-                                            p.name.clone(),
-                                        ))
-                                    })
-                                }))
-                        },
+                table()
+                    .child(
+                        table_header()
+                            .child(secondary("资源与来源").flex_1())
+                            .child(secondary("更新时间").w(px(158.)))
+                            .child(secondary("操作").w(px(81.))),
                     )
-                    .flex_1()
-                    .estimated_item_size(px(66.))
-                    .empty(empty("暂无外部资源", "当前订阅未配置外部规则集或节点集。")),
-                ),
+                    .child(
+                        list(
+                            move || rows.with(Vec::len),
+                            move |at| {
+                                let get = move || {
+                                    rows.with(|ids| {
+                                        ids.get(at.index())
+                                            .and_then(|i| s.providers.with(|v| v.get(*i).cloned()))
+                                    })
+                                    .unwrap_or_default()
+                                };
+                                table_row(66.)
+                                    .child(
+                                        view()
+                                            .flex_1()
+                                            .gap_1()
+                                            .child(label(move || get().name).truncate())
+                                            .child(secondary(move || {
+                                                let p = get();
+                                                format!(
+                                                    "{}   ·   {}   ·   {} 项",
+                                                    if p.kind == "rules" {
+                                                        "规则集"
+                                                    } else {
+                                                        "节点集"
+                                                    },
+                                                    p.driver,
+                                                    p.count
+                                                )
+                                            })),
+                                    )
+                                    .child(
+                                        secondary(move || {
+                                            let updated = get().updated;
+                                            if updated.is_empty() {
+                                                "—".to_owned()
+                                            } else {
+                                                updated
+                                                    .chars()
+                                                    .take(19)
+                                                    .collect::<String>()
+                                                    .replace('T', " ")
+                                            }
+                                        })
+                                        .w(px(158.)),
+                                    )
+                                    .child(dynamic(move || {
+                                        let p = get();
+                                        // Mihomo's inline Update only changes its timestamp.
+                                        if p.kind == "proxies"
+                                            && p.driver.eq_ignore_ascii_case("inline")
+                                        {
+                                            return button("管理订阅", move || {
+                                                s.goto(Page::Profiles)
+                                            })
+                                            .w(px(81.));
+                                        }
+                                        button("更新", move || {
+                                            s.send(Action::UpdateProvider(
+                                                p.kind.clone(),
+                                                p.name.clone(),
+                                            ))
+                                        })
+                                        .w(px(81.))
+                                    }))
+                            },
+                        )
+                        .flex_1()
+                        .estimated_item_size(px(66.))
+                        .empty(no_items(
+                            s,
+                            Page::Providers,
+                            "外部资源",
+                            "暂无外部资源",
+                            "当前订阅未配置外部规则集或节点集。",
+                        )),
+                    ),
             )
     })
 }
@@ -464,7 +700,19 @@ pub(super) fn usage(s: State) -> View {
                     )
                     .estimated_item_size(px(36.))
                     .flex_1()
-                    .empty(empty("暂无统计数据", "可在应用设置中启用流量记录。")),
+                    .empty(dynamic(move || {
+                        if s.feedback.failed(Page::Traffic) {
+                            empty("统计数据读取失败", "请稍后重试。")
+                        } else if s
+                            .config()
+                            .is_some_and(|c| c.app["enableTrafficLogger"] == true)
+                        {
+                            empty("暂无统计数据", "此时间段还没有记录到流量。")
+                        } else {
+                            empty("流量记录已关闭", "开启后会在本机记录新连接的流量。")
+                                .child(button("前往应用设置", move || s.goto(Page::Settings)))
+                        }
+                    })),
                 ),
         )
 }

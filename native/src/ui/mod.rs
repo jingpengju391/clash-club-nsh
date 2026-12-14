@@ -1,6 +1,8 @@
 mod activity;
 mod aggregate;
+mod commands;
 mod cores;
+mod feedback;
 mod forms;
 mod library;
 mod local;
@@ -126,7 +128,7 @@ pub(crate) fn tray(s: State) {
             entries.push(
                 MenuItem::new("系统代理")
                     .checked(proxy)
-                    .on_select(move || s.send(Action::SystemProxy(!proxy))),
+                    .on_select(move || s.toggle_proxy()),
             );
             entries.push(MenuItem::new("虚拟网卡").checked(tun).on_select(move || {
                 s.show();
@@ -170,68 +172,134 @@ const MODES: [(&str, &str); 3] = [("rule", "规则"), ("global", "全局"), ("di
 
 fn modes(s: State) -> View {
     row()
-        .p(px(4.))
-        .gap(px(3.))
-        .bg(surface())
-        .rounded(px(11.))
+        .p(px(3.))
+        .gap(px(2.))
+        .bg(inset())
+        .w(|| px((window().width.0 * 0.21).clamp(181., 238.)))
+        .rounded(px(9.))
         .children(MODES.map(|(key, title)| {
-            let active = move || s.config().is_some_and(|c| c.control["mode"] == key);
+            let active = move || s.mode_is(key);
             control(title, move || s.set_mode(key))
+                .tooltip(hint(match key {
+                    "rule" => "按订阅的规则选择代理或直连",
+                    "global" => "所有请求都使用全局代理组",
+                    _ => "所有请求都直接连接",
+                }))
+                .disabled(move || s.feedback.has(|i| matches!(i, feedback::Intent::Mode(_))))
                 .accessibility_state(move || selected_state(active()))
                 .flex_1()
-                .h(px(30.))
+                .h(px(29.))
                 .items_center()
                 .justify_center()
-                .bg(move || if active() { primary() } else { surface() })
+                .bg(move || if active() { surface() } else { inset() })
+                .rounded(px(7.))
+                .border_1()
+                .border_color(move || if active() { outline() } else { inset() })
                 .hover(|h| h.opacity(0.8))
                 .child(
                     label(title)
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || if active() { on_primary() } else { muted() }),
+                        .text_color(move || if active() { accent() } else { muted() }),
                 )
         }))
 }
 
-fn titlebar(s: State, page: Page) -> View {
+fn page_header(s: State, page: Page) -> View {
+    let title = if page == Page::Proxies {
+        "代理组与节点"
+    } else {
+        page.title()
+    };
+    let line = row()
+        .flex_shrink_0()
+        .h(|| px(if window().height.0 < 670. { 53. } else { 65. }))
+        .px(gutter)
+        .gap(px(12.))
+        .child(
+            heading(title)
+                .text_size(px(21.))
+                .font_weight(FontWeight::BOLD),
+        );
+    if page == Page::Proxies {
+        return line
+            .child(when(
+                move || s.running() && !s.find_nodes.get() && s.counts.with(|v| v.0.is_some()),
+                move || {
+                    secondary(move || format!("{} 个代理组", s.counts.get().0.unwrap_or_default()))
+                },
+            ))
+            .child(spacer())
+            .child(proxies::options(s));
+    }
+    line
+}
+
+fn titlebar(s: State) -> View {
     row()
         .window_drag(true)
-        .h(px(41.))
+        .h(px(56.))
         .flex_shrink_0()
-        .pl(px(10.))
-        .pr(px(5.))
-        .gap(px(3.))
+        .px(gutter)
+        .gap(px(10.))
+        .bg(surface())
         .border_b_1()
         .border_color(border())
+        .child(modes(s))
+        .child(spacer())
+        .child(commands::trigger(s))
+        .child(divider())
+        .child(dot(move || if s.running() { good() } else { switch_off() }))
         .child(
-            heading(if page == Page::Proxies {
-                "代理组与节点"
-            } else {
-                page.title()
+            secondary(move || {
+                let progress = s.feedback.progress();
+                progress.unwrap_or_else(|| {
+                    if s.testing.get() {
+                        "正在测速…"
+                    } else if s.busy.get() {
+                        "处理中…"
+                    } else if s.running() {
+                        "运行中"
+                    } else if s.config().is_some_and(|c| c.has_profile()) {
+                        "已停止"
+                    } else {
+                        "等待订阅"
+                    }
+                })
             })
-            .text_size(px(14.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .flex_1()
-            .truncate(),
+            .text_color(move || {
+                if s.running() && !s.busy.get() {
+                    good()
+                } else {
+                    muted()
+                }
+            })
+            .mx(px(4.)),
         )
-        .child(when(
-            move || page == Page::Proxies,
-            move || proxies::options(s),
-        ))
-        .child(when(move || s.busy.get(), || secondary("处理中…")))
         .child(
             when(
                 move || s.running(),
                 move || {
-                    icon_button("停止内核", "M6 6h12v12H6z", muted(), move || {
-                        s.start_stop()
-                    })
+                    icon_button(
+                        "停止内核",
+                        "M7 4h10q3 0 3 3v10q0 3-3 3H7q-3 0-3-3V7q0-3 3-3Z",
+                        ink(),
+                        move || s.start_stop(),
+                    )
+                    .disabled(move || s.feedback.has(|i| matches!(i, feedback::Intent::Core(_))))
                 },
             )
             .otherwise(move || {
-                button("启动内核", move || s.start_stop())
-                    .min_h(px(28.))
-                    .py(px(2.))
-                    .text_color(accent())
+                dynamic(move || {
+                    if !s.config().is_some_and(|c| c.has_profile()) {
+                        return view();
+                    }
+                    primary_button("启动内核", move || s.start_stop())
+                        .disabled(move || {
+                            s.feedback.has(|i| matches!(i, feedback::Intent::Core(_)))
+                        })
+                        .min_h(px(29.))
+                        .py(px(2.))
+                })
             }),
         )
         .child(
@@ -252,88 +320,164 @@ fn titlebar(s: State, page: Page) -> View {
         )
 }
 
-pub(crate) fn shell(s: State) -> View {
+fn status_line(error: bool, message: String, action: View) -> View {
+    let tone = if error { danger() } else { good() };
+    let long = message.chars().count() > 32 || message.contains('\n');
+    let text = label(message).text_color(tone).role(if error {
+        AccessibilityRole::Alert
+    } else {
+        AccessibilityRole::Summary
+    });
+    let line = row()
+        .px_3()
+        .py_1()
+        .rounded(px(10.))
+        .bg(if error { danger_bg() } else { ok_bg() });
+    let line = if long {
+        line.child(
+            scroll()
+                .flex_1()
+                .min_w(px(0.))
+                .min_h(px(26.))
+                .max_h(px(76.))
+                .child(text),
+        )
+    } else {
+        line.child(text.flex_1())
+    };
+    line.child(action)
+}
+
+fn feedback_bar(s: State) -> View {
+    let f = s.feedback;
+    view().flex_shrink_0().child(dynamic(move || {
+        if let Some((id, details)) = s.approval.get() {
+            return card()
+                .child(heading("MCP 请求操作"))
+                .child(scroll().max_h(px(126.)).child(label(details)))
+                .child(
+                    row()
+                        .child(button("拒绝", move || {
+                            s.send(Action::McpDecision(id, false))
+                        }))
+                        .child(destructive("允许本次操作", move || {
+                            s.send(Action::McpDecision(id, true))
+                        })),
+                );
+        }
+        let mut bars = view().gap(px(4.));
+        let notice = s.messages();
+        if let Some((error, msg)) = notice.get() {
+            bars = bars.child(status_line(
+                error,
+                msg,
+                icon_button(
+                    "关闭",
+                    CLOSE_ICON,
+                    if error { danger() } else { good() },
+                    move || notice.set(None),
+                ),
+            ));
+        }
+        if s.panel.with(Option::is_none)
+            && let Some((page, message)) = f.load_error.get()
+            && page == s.page.get()
+        {
+            bars = bars.child(status_line(
+                true,
+                message,
+                button("重试", move || s.send(Action::Refresh)),
+            ));
+        }
+        if !s.panel.with(Option::is_some) && s.can_undo() {
+            let info = if f.can_restore_logs.get() {
+                "已清空日志 · 离开此页前可撤销".to_owned()
+            } else {
+                let (_, name) = f.removal.get().unwrap();
+                format!("已删除「{name}」 · 下次修改配置前可撤销")
+            };
+            bars = bars.child(
+                row()
+                    .px_3()
+                    .py_1()
+                    .bg(tint())
+                    .rounded(px(10.))
+                    .child(
+                        label(info.clone())
+                            .role(AccessibilityRole::Summary)
+                            .flex_1()
+                            .truncate()
+                            .tooltip(hint(info)),
+                    )
+                    .child(
+                        button("撤销", move || s.undo())
+                            .tooltip(hint(format!("撤销  {}", key_label("mod+z"))))
+                            .disabled(move || f.has(|i| matches!(i, feedback::Intent::Restore))),
+                    )
+                    .child(icon_button(
+                        "不再撤销",
+                        CLOSE_ICON,
+                        muted(),
+                        move || s.forget(),
+                    )),
+            );
+        }
+        bars
+    }))
+}
+
+fn workspace(s: State) -> View {
     view()
-        .size_full()
-        .bg(style::canvas())
-        .text_color(ink())
         .flex_row()
-        .child(when(
-            move || s.panel.with(|p| p.is_none()),
-            move || sidebar::rail_view(s),
-        ))
+        .size_full()
+        .child(sidebar::rail_view(s))
         .child(
             view()
                 .flex_1()
-                .h_full()
                 .min_w(px(0.))
-                .pt(move || {
-                    px(if s.panel.with(Option::is_some) && cfg!(target_os="macos") {
-                        30.
-                    } else {
-                        0.
-                    })
-                })
-                .child(when(
-                    move || s.panel.with(Option::is_none) && !s.offline.get(),
-                    move || dynamic(move || titlebar(s, s.page.get())),
-                ))
+                .h_full()
+                .child(titlebar(s))
+                .child(dynamic(move || page_header(s, s.page.get())))
                 .child(dynamic(move || {
-                    if let Some((id, details)) = s.approval.get() {
-                        return card()
-                            .child(heading("MCP 请求操作"))
-                            .child(scroll().max_h(px(126.)).child(label(details)))
-                            .child(
-                                row()
-                                    .child(button("拒绝", move || {
-                                        s.send(Action::McpDecision(id, false))
-                                    }))
-                                    .child(destructive("允许本次操作", move || {
-                                        s.send(Action::McpDecision(id, true))
-                                    })),
-                            );
-                    }
-                    let Some((error, msg)) = s.notice.get() else {
-                        return view().h(px(0.));
-                    };
-                    row()
-                        .px_3()
-                        .py_1()
-                        .rounded(px(10.))
-                        .bg(if error { danger_bg() } else { ok_bg() })
-                        .child(
-                            label(msg)
-                                .flex_1()
-                                .text_color(if error { danger() } else { good() })
-                                .role(if error {
-                                    AccessibilityRole::Alert
-                                } else {
-                                    AccessibilityRole::Summary
-                                }),
-                        )
-                        .child(button("关闭", move || s.notice.set(None)))
-                }))
-                .child(dynamic(move || {
-                    if s.offline.get() && !s.busy.get(){
-                        return card().child(heading("无法打开工作目录"))
-                            .child(secondary("请检查配置文件和目录权限，并确认没有另一个原生版实例在使用此目录。"))
-                            .child(row().child(button("打开数据目录",move||{
-                                if let Ok(path)=crate::storage::data_dir(){spawn(async move{if let Err(e)=open_path(path).await{s.error(e)}});}
-                            })).child(button("退出",move||s.quit())))
-                    }
-                    if let Some(panel) = s.panel.get() {
-                        return forms::panel(s, panel).p(px(14.));
-                    }
                     let page = s.page.get();
-                    let margin = if page == Page::Proxies { 7. } else { 14. };
                     view()
                         .flex_1()
                         .min_h(px(0.))
-                        .p(px(margin))
-                        .child(when(
-                            move || s.status.with(|v| v.is_some()),
-                            move || page.content(s),
-                        ))
-                })),
+                        .px(gutter)
+                        .pb(px(12.))
+                        .child(untracked(|| page.content(s)))
+                }))
+                .child(when(
+                    move || s.panel.with(Option::is_none),
+                    move || view().px(gutter).pb(px(4.)).child(feedback_bar(s)),
+                ))
+                .child(sidebar::status_bar(s)),
         )
+        .child(dynamic(move || {
+            let Some(panel) = s.panel.get() else {
+                return view();
+            };
+            forms::overlay(s, panel)
+        }))
+        .child(when(move || s.palette.get(), move || commands::palette(s)))
+}
+
+pub(crate) fn shell(s: State) -> View {
+    commands::bind(s);
+    view().size_full().bg(style::canvas()).text_color(ink())
+        .child(when(move||s.offline.get(), move||{
+            view().size_full().items_center().justify_center().gap_3()
+                .child(card().w(px(500.)).child(heading("无法打开工作目录"))
+                    .child(secondary("检查配置文件和目录权限，并确认没有另一个 Clash Party 实例在使用此目录。"))
+                    .child(feedback_bar(s))
+                    .child(row().child(button("打开数据目录",move||{
+                        match crate::storage::data_dir() {
+                            Ok(path)=>{spawn(async move{if let Err(e)=open_path(path).await{s.error(e)}});},
+                            Err(err)=>s.error(err.to_string()),
+                        }
+                    })).child(button("退出",move||s.quit()))))
+        }).otherwise(move||{
+            when(move||s.status.with(Option::is_some), move||workspace(s))
+                .otherwise(move||empty("正在读取配置…","正在打开本地订阅和设置。").child(feedback_bar(s)))
+        }))
 }

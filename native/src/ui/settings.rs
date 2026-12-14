@@ -252,12 +252,68 @@ fn proxy(s: State) -> View {
     let raw = &c.app["sysProxy"];
     let bypass = signal(join(raw, "bypass"));
     let script = signal(string(raw, "pacScript").to_owned());
+    let pac = move || {
+        s.config()
+            .is_some_and(|c| c.app["sysProxy"]["mode"] == "auto")
+    };
+    let mode = row().children(
+        [("manual", "手动代理"), ("auto", "PAC")].map(|(key, title)| {
+            chip(
+                title,
+                move || pac() == (key == "auto"),
+                move || s.change(Change::Settings(json!({"sysProxy":{"mode":key}}))),
+            )
+            .disabled(move || s.system_proxy())
+        }),
+    );
+    let status = dynamic(move || {
+        if s.system_proxy() {
+            setting(
+                "代理开关",
+                "关闭后可更改代理方式和配置。",
+                toggle(
+                    "系统代理",
+                    move || s.system_proxy(),
+                    move || s.toggle_proxy(),
+                ),
+            )
+        } else if !s.config().is_some_and(|c| c.has_profile()) {
+            setting(
+                "代理开关",
+                "选择订阅并启动内核后可用。",
+                button("管理订阅", move || s.goto(Page::Profiles)),
+            )
+        } else if s.mixed_port().is_none() {
+            setting(
+                "代理开关",
+                "请在「监听端口」中将 mixed-port 设为 1 至 65535。",
+                button("设置混合端口", move || s.goto(Page::Core)),
+            )
+        } else if !s.running() {
+            setting(
+                "代理开关",
+                "启动内核后可手动开启系统代理。",
+                button("启动内核", move || s.start_stop()).disabled(move || s.busy.get()),
+            )
+        } else {
+            setting(
+                "代理开关",
+                "退出应用时自动关闭。",
+                toggle(
+                    "系统代理",
+                    move || s.system_proxy(),
+                    move || s.toggle_proxy(),
+                ),
+            )
+        }
+    });
     scrolled(stack()
         .child(section("系统代理")
-            .child(setting("代理开关","仅接管本机，退出应用时释放",toggle("系统代理",move||s.system_proxy(),move||s.send(Action::SystemProxy(!s.system_proxy())))))
-            .child(setting("方式","切换前请关闭系统代理",row().children([("manual","手动代理"),("auto","PAC")].map(|(k,t)|chip(t,
-                move||s.config().is_some_and(|c|c.app["sysProxy"]["mode"]==k),move||s.change(Change::Settings(json!({"sysProxy":{"mode":k}}))))))))
-            .child(secondary(move||s.config().map(|c|format!("监听地址   127.0.0.1:{}",c.control["mixed-port"])).unwrap_or_default()))
+            .child(status)
+            .child(setting("方式", "", mode))
+            .child(when(move || s.mixed_port().is_some(), move || {
+                secondary(move || format!("监听地址   127.0.0.1:{}", s.mixed_port().unwrap_or_default()))
+            }))
             .child(when(||cfg!(target_os="macos"),move||row()
                 .child(secondary("macOS 使用 Clash Party Helper。已安装旧版助手时可直接使用。").flex_1())
                 .child(button("打开助手安装包",move||{
@@ -265,11 +321,20 @@ fn proxy(s: State) -> View {
                     if !path.is_file(){s.error("请从打包的 macOS 应用打开助手安装包".into());return}
                     spawn(async move{if let Err(e)=open_path(path).await{s.error(e)}});
                 })))))
-        .child(section("例外和自动配置")
-            .child(field("绕过代理的地址","用逗号分隔，留空使用默认值",bypass,false))
-            .child(secondary("PAC 脚本支持 %mixed-port% 占位符，留空使用内置脚本。"))
-            .child(area("PAC 脚本","function FindProxyForURL(url, host) { … }",script).h(px(146.)).flex_none())
-            .child(row().child(primary_button("保存",move||s.change(Change::Settings(json!({"sysProxy":{"bypass":csv(&bypass.get_untracked()),"pacScript":script.get_untracked()}}))))))))
+        .child(when(pac, move || {
+            section("PAC 自动配置")
+                .child(secondary("脚本支持 %mixed-port% 占位符，留空使用内置脚本。"))
+                .child(area("PAC 脚本", "function FindProxyForURL(url, host) { … }", script).h(px(146.)).flex_none())
+                .child(row().child(primary_button("保存 PAC 脚本", move || {
+                    s.change(Change::Settings(json!({"sysProxy":{"pacScript":script.get_untracked()}})))
+                }).disabled(move || s.system_proxy())))
+        }).otherwise(move || {
+            section("代理例外")
+                .child(field("绕过代理的地址", "用逗号分隔，留空使用默认值", bypass, false))
+                .child(row().child(primary_button("保存例外", move || {
+                    s.change(Change::Settings(json!({"sysProxy":{"bypass":csv(&bypass.get_untracked())}})))
+                }).disabled(move || s.system_proxy())))
+        })))
 }
 
 fn dns(s: State) -> View {
@@ -488,7 +553,8 @@ fn settings(s: State) -> View {
             .child(flag(s,"托盘显示速率","关闭窗口后仍订阅实时速率","traySpeed",true))
             .child(flag(s,"流量记录","在本地保存域名、进程与流量统计，最长 31 天","enableTrafficLogger",true))
             .child(flag(s,"切换节点时关闭连接","让已有连接重新选择出口","autoCloseConnection",true))
-            .child(flag(s,"仅关闭对应代理组的连接","在切换节点时生效","autoCloseConnectionOnlyGroup",true)))
+            .child(when(move || s.config().is_some_and(|c| c.app["autoCloseConnection"] == true),
+                move || flag(s,"仅关闭对应代理组的连接","关闭此项时，切换节点会断开所有连接。","autoCloseConnectionOnlyGroup",true))))
         .child(updates(s))
         .child(mcp::settings(s))
         .child(section("数据与备份")

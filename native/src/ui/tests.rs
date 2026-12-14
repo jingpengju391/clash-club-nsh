@@ -13,6 +13,10 @@ use std::{sync::Arc, time::Duration};
 // Use the same sidebar and pages as the app, without starting any service.
 #[component]
 fn RunningFixture() -> impl IntoElement {
+    crate::window(running_state())
+}
+
+fn running_state() -> State {
     let dir = tempfile::tempdir().unwrap();
     let ws = Workspace::open(dir.path().into()).unwrap();
     let s = State::new();
@@ -137,12 +141,21 @@ fn RunningFixture() -> impl IntoElement {
         ]))),
         _ => {}
     });
-    crate::window(s)
+    s
 }
 
 fn fixture(width: f32, height: f32) -> Headless {
-    let mut config = EngineConfig::new(Root::of::<RunningFixture>());
-    config.environment.os = nsh_core::platform::Os::MacOs;
+    fixture_on(
+        Root::of::<RunningFixture>(),
+        nsh_core::platform::Os::MacOs,
+        width,
+        height,
+    )
+}
+
+fn fixture_on(root: Root, os: nsh_core::platform::Os, width: f32, height: f32) -> Headless {
+    let mut config = EngineConfig::new(root);
+    config.environment.os = os;
     config.environment.idiom = nsh_core::platform::Idiom::Desktop;
     config.environment.window = size(px(width), px(height));
     config.viewport = config.environment.window;
@@ -177,7 +190,7 @@ fn UpdateFixture() -> impl IntoElement {
         }))
         .child(dynamic(move || {
             if let Some(panel) = s.panel.get() {
-                forms::panel(s, panel)
+                forms::overlay(s, panel)
             } else {
                 settings::updates(s)
             }
@@ -333,5 +346,350 @@ fn native_lists_filter_pause_and_clear() -> Result<(), String> {
     app.wait_for("Offline log entry")?;
     app.press("清空")?;
     app.wait_for("暂无日志")?;
+    Ok(())
+}
+
+#[test]
+fn palette_keyboard_can_search_cancel_and_open_a_screen() -> Result<(), String> {
+    let mut app = fixture(892., 600.);
+    app.wait_for("代理组与节点")?;
+    let title = app.screen().layout("代理组与节点")?;
+    app.press_key("mod+k")?;
+    app.wait_for("role:dialog[命令面板]")?;
+    app.wait_for("label:搜索命令")?;
+    app.press_key("x")?;
+    assert_eq!(app.screen().input_field_text("label:搜索命令")?, Some("x"));
+    app.type_text("label:搜索命令", "zzz")?;
+    app.wait_for("没有匹配的命令")?;
+    app.press_key("escape")?;
+    app.wait_for("role:option[搜索全部节点]")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("role:dialog", Duration::from_secs(1))?;
+    assert_eq!(app.screen().layout("代理组与节点")?, title);
+    app.press("label:命令面板")?;
+    app.type_text("label:搜索命令", "connections")?;
+    app.press_key("enter")?;
+    app.wait_for("5000 条连接")?;
+    app.press_key("mod+f")?;
+    app.press_key("q")?;
+    assert_eq!(app.screen().input_field_text("label:筛选")?, Some("q"));
+    app.wait_for("没有匹配的连接")?;
+    app.press("清除筛选")?;
+    app.wait_for("5000 条连接")?;
+    Ok(())
+}
+
+#[test]
+fn find_filters_across_collapsed_groups_then_restores_expansion() -> Result<(), String> {
+    let mut app = fixture(1120., 740.);
+    app.wait_for("label:展开 Video")?;
+    app.press_key("mod+f")?;
+    app.wait_for("label:筛选")?;
+    app.type_text("label:筛选", "example b")?;
+    app.wait_for("label:选择 Video · Example B")?;
+    app.wait_for("label:选择 Test group · Example B")?;
+    assert!(
+        app.screen()
+            .layout("label:选择 Test group · Example A")?
+            .is_none()
+    );
+    app.type_text("label:筛选", "xyz")?;
+    app.wait_for("没有匹配的代理组或节点")?;
+    app.press("结束搜索")?;
+    app.wait_for("label:展开 Video")?;
+    app.wait_for("label:选择 Test group · Example A")?;
+    Ok(())
+}
+
+#[test]
+fn details_and_page_changes_keep_per_page_context() -> Result<(), String> {
+    let mut app = fixture(1120., 740.);
+    app.wait_for("代理组与节点")?;
+    app.press("连接")?;
+    app.wait_for("5000 条连接")?;
+    app.press("暂停")?;
+    app.press("label:下载")?;
+    app.type_text("label:筛选", "site-1782.")?;
+    let cell = "site-1782.invalid:443";
+    app.wait_for(cell)?;
+    let position = app.screen().layout(cell)?;
+    app.press("label:查看连接详情")?;
+    app.wait_for("label:详细内容")?;
+    app.press_key("mod+k")?;
+    assert!(app.screen().layout("label:搜索命令")?.is_none());
+    app.press_key("escape")?;
+    app.wait_for_gone("role:dialog", Duration::from_secs(1))?;
+    assert_eq!(app.screen().layout(cell)?, position);
+    app.wait_for("继续")?;
+    assert!(app.screen().accessibility_state("label:下载")?.selected);
+    app.press("外部资源")?;
+    app.wait_for("LocalProvider")?;
+    app.type_text("label:筛选", "Inline")?;
+    app.wait_for_gone("LocalProvider", Duration::from_secs(1))?;
+    app.press("连接")?;
+    app.wait_for("1 条连接")?;
+    assert_eq!(
+        app.screen().input_field_text("label:筛选")?,
+        Some("site-1782.")
+    );
+    assert!(app.screen().accessibility_state("label:下载")?.selected);
+    app.press("外部资源")?;
+    assert_eq!(app.screen().input_field_text("label:筛选")?, Some("Inline"));
+    Ok(())
+}
+
+#[test]
+fn windows_shortcuts_target_the_current_page_and_respect_dialogs() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<RunningFixture>(),
+        nsh_core::platform::Os::Windows,
+        892.,
+        600.,
+    );
+    app.wait_for("代理组与节点")?;
+    app.wait_for("Ctrl+K")?;
+    app.press_key("ctrl+k")?;
+    app.type_text("label:搜索命令", "logs")?;
+    app.press_key("enter")?;
+    app.wait_for("Offline log entry")?;
+    app.press("清空")?;
+    app.wait_for("暂无日志")?;
+    app.press_key("ctrl+f")?;
+    app.press_key("ctrl+z")?;
+    app.wait_for("撤销")?;
+    assert!(!app.shows("Offline log entry"));
+    app.press("撤销")?;
+    app.wait_for("Offline log entry")?;
+    app.press("覆写")?;
+    app.press_key("ctrl+n")?;
+    app.wait_for("role:dialog[添加覆写]")?;
+    app.press_key("ctrl+k")?;
+    assert!(!app.shows("label:搜索命令"));
+    app.press_key("escape")?;
+    app.wait_for_gone("role:dialog", Duration::from_secs(1))?;
+    app.press("label:路由规则")?;
+    app.press_key("ctrl+f")?;
+    app.press_key("z")?;
+    app.wait_for("没有匹配的规则")?;
+    app.press_key("escape")?;
+    app.wait_for("offline.invalid")?;
+    Ok(())
+}
+
+#[component]
+fn ResponseFixture() -> impl IntoElement {
+    let s = running_state();
+    let start = move |id, action| {
+        let intent = feedback::Intent::from_action(s, &action).unwrap();
+        s.feedback.start(id, intent);
+    };
+    on_key("f3", move |_| {
+        start(
+            1,
+            Action::SelectProxy("Test group".into(), "Example B".into()),
+        )
+    });
+    on_key("f4", move |_| {
+        s.receive(Event::Completed(1, Err("模拟内核拒绝".into())))
+    });
+    on_key("f5", move |_| {
+        start(2, Action::Change(Change::Set(json!({"mode":"global"}))))
+    });
+    on_key("f6", move |_| {
+        s.receive(Event::Completed(2, Err("模拟校验失败".into())))
+    });
+    on_key("f7", move |_| {
+        start(3, Action::Fetch(Kind::Profile, json!({})))
+    });
+    on_key("f8", move |_| s.receive(Event::Completed(3, Ok(()))));
+    on_key("f10", move |_| {
+        s.receive(Event::RefreshFailed(
+            Page::Proxies,
+            "已切换节点，但刷新列表失败。内核响应超时，请检查运行状态后重试。".into(),
+        ));
+        s.receive(Event::Completed(1, Ok(())));
+    });
+    on_key("ctrl+shift+e", move |_| {
+        start(4, Action::ToggleRule(37, false))
+    });
+    on_key("ctrl+shift+r", move |_| {
+        s.receive(Event::Completed(4, Err("规则更新未生效".into())))
+    });
+    on_key("f9", move |_| {
+        s.receive(Event::Log(Log {
+            text: "New log entry".into(),
+            ..Default::default()
+        }))
+    });
+    crate::window(s)
+}
+
+#[test]
+fn pending_selections_are_scoped_and_fail_back_to_confirmed_values() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<ResponseFixture>(),
+        nsh_core::platform::Os::Windows,
+        1120.,
+        740.,
+    );
+    let old = "label:选择 Test group · Example A";
+    let new = "label:选择 Test group · Example B";
+    app.wait_for(old)?;
+    assert!(app.screen().accessibility_state(old)?.selected);
+    app.press_key("f3")?;
+    app.wait_for("切换中")?;
+    app.wait_for("正在切换至 Example B…")?;
+    assert!(app.screen().accessibility_state(new)?.selected);
+    assert!(!app.screen().accessibility_state(old)?.selected);
+    app.press_key("f5")?;
+    assert!(app.screen().accessibility_state("label:全局")?.selected);
+    app.press_key("f4")?;
+    app.wait_for("无法切换到「Test group / Example B」。模拟内核拒绝")?;
+    assert!(app.screen().accessibility_state(old)?.selected);
+    assert!(!app.screen().accessibility_state(new)?.selected);
+    assert!(app.screen().accessibility_state("label:全局")?.selected);
+    app.press_key("f6")?;
+    app.wait_for("无法切换代理模式。模拟校验失败")?;
+    assert!(!app.screen().accessibility_state("label:全局")?.selected);
+    Ok(())
+}
+
+#[test]
+fn late_download_does_not_dismiss_a_new_draft_and_log_undo_keeps_new_data() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<ResponseFixture>(),
+        nsh_core::platform::Os::Windows,
+        1120.,
+        740.,
+    );
+    app.wait_for("代理组与节点")?;
+    app.press_key("mod+n")?;
+    app.wait_for("label:配置地址")?;
+    app.press_key("f7")?;
+    app.wait_for("role:dialog >> 正在下载配置…")?;
+    app.press("返回")?;
+    app.press_key("mod+n")?;
+    app.type_text("label:名称", "Second")?;
+    app.press_key("mod+s")?;
+    app.wait_for("请输入 HTTP 或 HTTPS 地址")?;
+    app.press_key("f8")?;
+    app.wait_for("role:dialog[添加订阅]")?;
+    app.wait_for("请输入 HTTP 或 HTTPS 地址")?;
+    assert_eq!(app.screen().input_field_text("label:名称")?, Some("Second"));
+    app.press("返回")?;
+    app.press("日志")?;
+    app.wait_for("Offline log entry")?;
+    app.press("清空")?;
+    app.press_key("f9")?;
+    app.wait_for("New log entry")?;
+    app.press_key("mod+z")?;
+    app.wait_for("Offline log entry")?;
+    app.wait_for("New log entry")?;
+    Ok(())
+}
+
+#[test]
+fn command_palette_fits_desktop_sizes_and_transfers_focus_to_search() -> Result<(), String> {
+    for (width, height) in [(892., 600.), (960., 690.), (1120., 740.), (1600., 1000.)] {
+        let mut app = fixture_on(
+            Root::of::<RunningFixture>(),
+            nsh_core::platform::Os::Windows,
+            width,
+            height,
+        );
+        app.wait_for("代理组与节点")?;
+        // The window is created with its own default bounds before the first resize.
+        app.set_viewport(size(px(width), px(height)))?;
+        let bottom = app.screen().layout("label:查看实时连接")?.unwrap().bounds;
+        assert!(
+            (height - 40. ..=height).contains(&bottom.origin.y.0),
+            "{width}×{height} {bottom:?}"
+        );
+        let visible = |app: &Headless, query: &str| -> Result<(), String> {
+            let layout = app
+                .screen()
+                .layout(query)?
+                .ok_or_else(|| format!("missing {query}"))?;
+            assert!(
+                !layout.clipped && !layout.hidden,
+                "{width}×{height} {query}: {layout:?}"
+            );
+            Ok(())
+        };
+        for control in [
+            "label:订阅管理",
+            "label:代理组",
+            "label:连接",
+            "label:流量统计开关",
+            "label:订阅聚合",
+            "label:系统代理开关",
+            "label:嗅探覆写开关",
+            "label:内核设置",
+            "label:应用设置",
+            "label:打开内核设置",
+            "label:重启内核",
+            "label:查看实时连接",
+            "label:命令面板",
+            "label:搜索全部节点",
+            "label:停止内核",
+            "label:窗口置顶",
+        ] {
+            visible(&app, control)?;
+        }
+        app.press_key("ctrl+k")?;
+        app.wait_for("role:option[搜索全部节点]")?;
+        for control in [
+            "role:dialog[命令面板]",
+            "label:搜索命令",
+            "role:option[搜索全部节点]",
+            "Esc  清空或关闭",
+        ] {
+            visible(&app, control)?;
+        }
+        app.press_key("enter")?;
+        app.wait_for("label:筛选")?;
+        app.press_key("x")?;
+        assert_eq!(app.screen().input_field_text("label:筛选")?, Some("x"));
+        app.press_key("escape")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("label:筛选", Duration::from_secs(1))?;
+        app.press("连接")?;
+        app.wait_for("5000 条连接")?;
+        app.press_key("ctrl+k")?;
+        app.wait_for("role:option[筛选连接]")?;
+        app.press_key("enter")?;
+        app.wait_for_gone("role:dialog", Duration::from_secs(1))?;
+        app.press_key("x")?;
+        assert_eq!(app.screen().input_field_text("label:筛选")?, Some("x"));
+    }
+    Ok(())
+}
+
+#[test]
+fn accepted_selection_never_reverts_to_a_stale_list_and_rule_rejections_do_revert()
+-> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<ResponseFixture>(),
+        nsh_core::platform::Os::Windows,
+        892.,
+        600.,
+    );
+    app.wait_for("label:选择 Test group · Example A")?;
+    app.press_key("f3")?;
+    app.press_key("f10")?;
+    app.wait_for("无法读取列表")?;
+    app.wait_for("重试")?;
+    assert!(!app.shows("label:选择 Test group · Example A"));
+    let retry = app.screen().layout("重试")?.unwrap();
+    assert!(!retry.clipped && !retry.hidden, "{retry:?}");
+    app.press("label:路由规则")?;
+    app.wait_for("offline.invalid")?;
+    app.wait_for("已关闭")?;
+    assert!(!app.shows("重试"));
+    app.press_key("ctrl+shift+e")?;
+    app.wait_for("已开启")?;
+    app.press_key("ctrl+shift+r")?;
+    app.wait_for("规则更新未生效")?;
+    app.wait_for("已关闭")?;
     Ok(())
 }

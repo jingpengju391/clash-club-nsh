@@ -6,6 +6,134 @@ use crate::{
 use anyhow::{Context, Result};
 use library::pick;
 
+pub(super) fn overlay(s: State, value: Panel) -> View {
+    let local = matches!(value, Panel::Local(_));
+    let (title, width, height) = match &value {
+        Panel::Confirm { title, .. } => (title.clone(), 500., 268.),
+        Panel::Detail(title, ..) => (title.clone(), 720., 510.),
+        Panel::Rename(..) => ("重命名".into(), 470., 232.),
+        Panel::WebDav => ("WebDAV 设置".into(), 620., 540.),
+        Panel::Add(Kind::Profile) => ("添加订阅".into(), 684., 650.),
+        Panel::Add(Kind::Override) => ("添加覆写".into(), 684., 650.),
+        Panel::Source(..) => ("订阅设置".into(), 760., 690.),
+        Panel::Edit(_) => ("编辑配置".into(), 1120., 900.),
+        Panel::WireGuard => ("添加 WireGuard".into(), 890., 750.),
+        Panel::Local(_) => ("本地订阅".into(), 920., 790.),
+        Panel::Aggregate(_) => ("订阅聚合".into(), 980., 780.),
+    };
+    let confirm = matches!(value, Panel::Confirm { .. });
+    let role = if confirm {
+        AccessibilityRole::AlertDialog
+    } else {
+        AccessibilityRole::Dialog
+    };
+    let dismissible = confirm || matches!(value, Panel::Detail(..));
+    let mut backdrop = view()
+        .absolute()
+        .top(px(0.))
+        .left(px(0.))
+        .size_full()
+        .bg(scrim());
+    if dismissible {
+        backdrop = backdrop.on_press(move || s.close());
+    }
+    let adding = matches!(value, Panel::Add(_));
+    let top = move || {
+        let h = window().height.0;
+        if adding {
+            ((h - 420.) * 0.34).clamp(40., 180.)
+        } else {
+            ((h - height) * 0.5).max(28.)
+        }
+    };
+    let compact = signal(matches!(value, Panel::Add(Kind::Profile)));
+    let body = untracked(|| panel(s, value, compact));
+    view().child(
+        nsh_base::dialog()
+            .label(title)
+            .role(role)
+            .animation(nsh_core::ModalAnimation::None)
+            .close_on_escape(!local)
+            .on_cancel(move || {
+                if !local {
+                    s.close()
+                }
+            })
+            .child(
+                view()
+                    .size_full()
+                    .items_center()
+                    // Expanding advanced fields grows down from the same header.
+                    .pt(move || px(top()))
+                    .child(backdrop)
+                    .child(
+                        card()
+                            .bg(style::canvas())
+                            .rounded(px(16.))
+                            .p(px(20.))
+                            .text_color(ink())
+                            .w(move || px((window().width.0 - 44.).min(width)))
+                            .h(move || {
+                                let preferred = if compact.get() {
+                                    if s.feedback.form_notice.with(Option::is_some) {
+                                        492.
+                                    } else {
+                                        420.
+                                    }
+                                } else {
+                                    height
+                                };
+                                px((window().height.0 - top() - 28.).min(preferred))
+                            })
+                            .child(body)
+                            .child(feedback_bar(s)),
+                    ),
+            ),
+    )
+}
+
+pub(super) fn submit(s: State, title: &'static str, save: impl Fn() + 'static) -> View {
+    let save = std::rc::Rc::new(save);
+    let action = save.clone();
+    on_key_with(
+        "mod+s",
+        KeyOptions {
+            when: nsh_core::keymap::When::Always,
+            ..Default::default()
+        },
+        move |_| {
+            if !s.saving() && !s.busy.get_untracked() {
+                action()
+            }
+        },
+    );
+    primary_button(title, move || save())
+        .disabled(move || s.saving() || s.busy.get())
+        .tooltip(hint(format!("{title}  {}", key_label("mod+s"))))
+}
+
+pub(super) fn back(title: impl Into<String>, go_back: impl Fn() + 'static) -> View {
+    row()
+        .border_b_1()
+        .border_color(border())
+        .pb(px(13.))
+        .flex_shrink_0()
+        .child(
+            control("返回", go_back)
+                .tooltip(hint("返回  Esc"))
+                .flex_row()
+                .items_center()
+                .gap(px(4.))
+                .h(px(34.))
+                .px(px(6.))
+                .hover(|h| h.bg(hover()))
+                .child(icon("M15 5l-7 7 7 7", 16., muted()))
+                .child(label("返回")),
+        )
+        .child(divider())
+        .child(heading(title.into()).text_size(px(18.)).flex_1().truncate())
+}
+
 pub(super) fn content(
     s: State,
     title: impl Into<String>,
@@ -14,24 +142,28 @@ pub(super) fn content(
 ) -> View {
     view()
         .flex_1()
-        .gap_4()
-        .on_key_down(move |e: &KeyEvent| {
-            if e.key.as_str() == "Escape" {
-                s.close()
-            }
-        })
+        .min_h(px(0.))
+        .gap_3()
         .child(
-            row()
-                .child(button("返回", move || s.close()))
-                .child(heading(title.into()).text_size(px(19.)).flex_1().truncate())
+            back(title, move || s.close())
+                .child(when(
+                    move || s.saving(),
+                    move || secondary(move || s.feedback.progress().unwrap_or("正在保存…")),
+                ))
                 .child(action),
         )
-        .child(body)
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.))
+                .disabled(move || s.saving())
+                .child(body),
+        )
 }
 
-pub(super) fn panel(s: State, panel: Panel) -> View {
+fn panel(s: State, panel: Panel, compact: Signal<bool>) -> View {
     match panel {
-        Panel::Add(kind) => add(s, kind),
+        Panel::Add(kind) => add(s, kind, compact),
         Panel::Aggregate(id) => aggregate::panel(s, id),
         Panel::Local(list) => local::panel(s, list),
         Panel::Edit(editor) => {
@@ -61,12 +193,11 @@ pub(super) fn panel(s: State, panel: Panel) -> View {
             content(
                 s,
                 title,
-                primary_button("保存", move || {
+                submit(s, "保存", move || {
                     let mut change = editor.clone();
                     change.text = s.draft.get_untracked();
                     s.change(Change::Write(change))
-                })
-                .disabled(move || s.busy.get()),
+                }),
                 view()
                     .flex_1()
                     .gap_3()
@@ -78,27 +209,65 @@ pub(super) fn panel(s: State, panel: Panel) -> View {
         Panel::Rename(kind, id) => content(
             s,
             "重命名",
-            primary_button("保存", move || {
+            submit(s, "保存", move || {
                 s.change(Change::Rename(kind, id.clone(), s.name.get_untracked()))
             }),
-            card().child(field("名称", "请输入名称", s.name, false)),
+            card().child(secondary("名称")).child(text_field(
+                "名称",
+                "请输入名称",
+                s.name,
+                false,
+                true,
+            )),
         ),
         Panel::Confirm {
             title,
             message,
             action,
         } => {
-            let install = matches!(action, Action::InstallAppUpdate(_));
+            let verb = match &action {
+                Action::InstallAppUpdate(_) => "确认安装并重启",
+                Action::Close(_) => "关闭所有连接",
+                Action::Restore => "恢复并替换配置",
+                Action::Upload => "覆盖远程备份",
+                Action::Import(_) => "导入并替换配置",
+                Action::InstallCore(_, _) => "安装内核",
+                Action::Change(Change::Settings(p)) if p.get("mcpAutoApprove").is_some() => {
+                    "允许免确认写入"
+                }
+                Action::Change(Change::Settings(_)) => "允许本机操作",
+                Action::Change(Change::Set(_)) => "启用虚拟网卡",
+                Action::Change(Change::Remove(..)) => "删除并切换订阅",
+                _ => "继续",
+            };
+            let destructive_action = matches!(
+                action,
+                Action::Close(_)
+                    | Action::Import(_)
+                    | Action::Upload
+                    | Action::Restore
+                    | Action::Change(Change::Remove(..))
+            );
             let confirm = move || {
                 s.close();
                 s.send(action.clone())
             };
-            let button = if install {
-                primary_button("确认安装并重启", confirm)
+            let button = if destructive_action {
+                destructive(verb, confirm)
             } else {
-                destructive("确认操作", confirm)
+                primary_button(verb, confirm)
             };
-            content(s, title, button, card().child(label(message)))
+            view()
+                .flex_1()
+                .gap_3()
+                .child(heading(title).text_size(px(17.)).truncate())
+                .child(scroll().flex_1().child(label(message)))
+                .child(
+                    row()
+                        .justify_end()
+                        .child(super::button("返回", move || s.close()))
+                        .child(button),
+                )
         }
         Panel::Detail(title, text) => detail(s, title, text),
         Panel::WebDav => webdav(s),
@@ -114,8 +283,13 @@ fn detail(s: State, title: String, body: String) -> View {
         button("复制", move || {
             let text = value.get_untracked();
             spawn(async move {
-                let _ = set_clipboard_text(text).await;
-                s.notify("已复制")
+                match set_clipboard_text(text).await {
+                    nsh_core::element::ClipboardWrite::Written => s.notify("已复制"),
+                    nsh_core::element::ClipboardWrite::Requested => s.notify("已请求系统复制"),
+                    nsh_core::element::ClipboardWrite::Failed => {
+                        s.error("无法写入剪贴板，请稍后重试。".into())
+                    }
+                }
             });
         }),
         view().flex_1().gap_2().child(secondary("只读")).child(
@@ -182,7 +356,7 @@ fn source(s: State, kind: Kind, id: String) -> View {
     content(
         s,
         "订阅设置",
-        primary_button("保存", save),
+        submit(s, "保存", save),
         scrolled(
             stack()
                 .child(
@@ -271,7 +445,7 @@ fn read_file(s: State, image: bool) {
     )
 }
 
-fn add(s: State, kind: Kind) -> View {
+fn add(s: State, kind: Kind, compact: Signal<bool>) -> View {
     let profile = kind == Kind::Profile;
     let remote = signal(profile);
     let script = signal(false);
@@ -282,6 +456,8 @@ fn add(s: State, kind: Kind) -> View {
     let auth = blank();
     let agent = blank();
     let identity = blank();
+    let advanced = signal(false);
+    effect(move || compact.set(remote.get() && !advanced.get()));
     let save = move || {
         let mut item = json!({"name":s.name.get_untracked()});
         if !profile {
@@ -290,16 +466,24 @@ fn add(s: State, kind: Kind) -> View {
         }
         if remote.get_untracked() {
             let url = address.get_untracked();
-            if crate::config::subscription::parse_url(&url).is_err() {
+            if crate::config::subscription::parse_url(url.trim()).is_err() {
                 s.error("请输入 HTTP 或 HTTPS 地址".into());
                 return;
             }
-            let Ok(mins) = interval.get_untracked().trim().parse::<u32>() else {
-                s.error("更新间隔请填写分钟数".into());
+            let Some(mins) = interval
+                .get_untracked()
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|v| *v <= 35791)
+            else {
+                advanced.set(true);
+                s.error("更新间隔请填写 0 至 35791 的整数，0 表示仅手动更新。".into());
                 return;
             };
-            if mins > 35791 {
-                s.error("更新间隔不能超过 35791 分钟".into());
+            if via_proxy.get_untracked() && !s.running() {
+                advanced.set(true);
+                s.error("内核已停止。请关闭「通过本地代理下载」后重试，或先启动内核。".into());
                 return;
             }
             item["url"] = json!(url.trim());
@@ -317,8 +501,15 @@ fn add(s: State, kind: Kind) -> View {
             item["autoUpdate"] = json!(mins > 0);
             item["allowFixedInterval"] = json!(true);
             s.send(Action::Fetch(kind, item));
-            s.notify("正在下载配置…");
         } else {
+            if crate::config::valid_name(&s.name.get_untracked()).is_err() {
+                s.error("请为本地配置填写名称，最长 160 个字符。".into());
+                return;
+            }
+            if local.with_untracked(|v| v.trim().is_empty()) {
+                s.error("请读取文件或粘贴配置内容。".into());
+                return;
+            }
             s.change(Change::Add(kind, item, local.get_untracked()))
         }
     };
@@ -329,7 +520,7 @@ fn add(s: State, kind: Kind) -> View {
         } else {
             "添加覆写"
         },
-        primary_button("保存并检查", save).disabled(move || s.busy.get()),
+        submit(s, "保存并检查", save),
         view()
             .flex_1()
             .gap_3()
@@ -368,62 +559,93 @@ fn add(s: State, kind: Kind) -> View {
                         },
                     )),
             )
-            .child(field("名称", "远程订阅留空时使用域名", s.name, false))
+            .child(
+                when(
+                    move || remote.get(),
+                    move || field("名称", "可选，留空使用域名", s.name, false),
+                )
+                .otherwise(move || field("名称", "为本地配置命名", s.name, false)),
+            )
             .child(
                 when(
                     move || remote.get(),
                     move || {
                         scrolled(
                             card()
-                                .child(field("配置地址", "https://…", address, true))
-                                .child(
-                                    row()
-                                        .child(
-                                            field(
-                                                "Authorization",
-                                                "可选，完整请求头的值",
-                                                auth,
-                                                true,
+                                .child(secondary("配置地址"))
+                                .child(text_field("配置地址", "https://…", address, true, true))
+                                .child(secondary(
+                                    "地址会隐藏显示。保存时下载并检查配置，默认仅手动更新。",
+                                ))
+                                .child(row().child(disclosure(
+                                    "认证与更新设置",
+                                    move || advanced.get(),
+                                    move || advanced.update(|v| *v = !*v),
+                                )))
+                                .child(when(
+                                    move || advanced.get(),
+                                    move || {
+                                        view()
+                                            .gap_3()
+                                            .child(
+                                                row()
+                                                    .child(
+                                                        field(
+                                                            "Authorization",
+                                                            "可选，完整请求头的值",
+                                                            auth,
+                                                            true,
+                                                        )
+                                                        .flex_1(),
+                                                    )
+                                                    .child(
+                                                        field(
+                                                            "User-Agent",
+                                                            "可选，留空使用默认值",
+                                                            agent,
+                                                            false,
+                                                        )
+                                                        .flex_1(),
+                                                    ),
                                             )
-                                            .flex_1(),
-                                        )
-                                        .child(when(
-                                            move || profile,
-                                            move || {
-                                                field(
-                                                    "age 私钥",
-                                                    "可选，多个密钥用逗号分隔",
-                                                    identity,
-                                                    true,
-                                                )
-                                                .flex_1()
-                                            },
-                                        )),
-                                )
-                                .child(
-                                    row()
-                                        .child(
-                                            field("User-Agent", "留空使用应用默认值", agent, false)
-                                                .flex_1(),
-                                        )
-                                        .child(
-                                            field(
-                                                "自动更新间隔（分钟）",
-                                                "0 表示仅手动更新",
-                                                interval,
-                                                false,
+                                            .child(when(
+                                                move || profile,
+                                                move || {
+                                                    field(
+                                                        "age 私钥",
+                                                        "可选，多个密钥用逗号分隔",
+                                                        identity,
+                                                        true,
+                                                    )
+                                                },
+                                            ))
+                                            .child(
+                                                row()
+                                                    .child(
+                                                        field(
+                                                            "自动更新间隔（分钟）",
+                                                            "0 表示仅手动更新",
+                                                            interval,
+                                                            false,
+                                                        )
+                                                        .flex_1(),
+                                                    )
+                                                    .child(
+                                                        setting(
+                                                            "通过本地代理下载",
+                                                            "需要先启动内核",
+                                                            toggle(
+                                                                "代理下载",
+                                                                move || via_proxy.get(),
+                                                                move || {
+                                                                    via_proxy.update(|v| *v = !*v)
+                                                                },
+                                                            ),
+                                                        )
+                                                        .flex_1(),
+                                                    ),
                                             )
-                                            .flex_1(),
-                                        ),
-                                )
-                                .child(setting(
-                                    "通过本地代理下载",
-                                    "需要已启动的混合端口",
-                                    toggle(
-                                        "代理下载",
-                                        move || via_proxy.get(),
-                                        move || via_proxy.update(|v| *v = !*v),
-                                    ),
+                                    },
                                 )),
                         )
                     },
@@ -587,12 +809,11 @@ fn wg(s: State) -> View {
     content(
         s,
         "添加 WireGuard",
-        primary_button("导入覆写", move || {
+        submit(s, "导入覆写", move || {
             if let Err(e) = save() {
                 s.error(e.to_string())
             }
-        })
-        .disabled(move || s.busy.get()),
+        }),
         body,
     )
 }
@@ -604,7 +825,7 @@ fn webdav(s: State) -> View {
     let dir = field_value("webdavDir");
     let user = field_value("webdavUsername");
     let password = field_value("webdavPassword");
-    content(s,"WebDAV 设置",primary_button("保存",move||s.change(Change::Settings(json!({
+    content(s,"WebDAV 设置",submit(s,"保存",move||s.change(Change::Settings(json!({
         "webdavUrl":url.get_untracked(),"webdavDir":dir.get_untracked(),"webdavUsername":user.get_untracked(),"webdavPassword":password.get_untracked()
     })))),scrolled(stack().child(card()
         .child(field("服务器","https://…",url,false)).child(field("备份目录","clash-party",dir,false))

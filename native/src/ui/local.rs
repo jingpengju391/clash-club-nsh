@@ -44,10 +44,7 @@ impl Browser {
     }
 
     fn title(self, text: String, action: impl IntoElement) -> View {
-        row()
-            .child(button("返回", move || self.back()))
-            .child(heading(text).text_size(px(19.)).flex_1().truncate())
-            .child(action)
+        forms::back(text, move || self.back()).child(action)
     }
 
     fn browse(self) -> View {
@@ -319,7 +316,7 @@ impl Browser {
             .gap_3()
             .child(self.title(
                 format!("{verb}{}", section.label()),
-                primary_button("保存条目", save).disabled(move || self.state.busy.get()),
+                forms::submit(self.state, "保存条目", save),
             ))
             .child(scrolled(body))
     }
@@ -332,16 +329,17 @@ pub(super) fn panel(s: State, data: Arc<local::List>) -> View {
         mode: signal(Mode::Browse),
         filter: signal(String::new()),
     };
-    view()
-        .flex_1()
-        .on_key_down(move |e: &KeyEvent| {
-            if e.key.as_str() == "Escape" {
-                b.back()
-            }
-        })
-        .child(dynamic(move || match b.mode.get() {
-            Mode::Browse => b.browse(),
-            Mode::Edit(i) => b.edit(i),
-            Mode::Remove(i) => b.remove(i),
-        }))
+    on_key_with(
+        "escape",
+        KeyOptions {
+            when: nsh_core::keymap::When::Always,
+            ..Default::default()
+        },
+        move |_| b.back(),
+    );
+    view().flex_1().child(dynamic(move || match b.mode.get() {
+        Mode::Browse => b.browse(),
+        Mode::Edit(i) => b.edit(i),
+        Mode::Remove(i) => b.remove(i),
+    }))
 }

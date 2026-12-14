@@ -36,7 +36,7 @@ use tokio::{
 /// tasks only pass messages, so file IO and IPC never run on the NSH thread.
 #[derive(Clone)]
 pub struct Client {
-    actions: mpsc::Sender<Action>,
+    actions: mpsc::Sender<(Action, Option<u64>)>,
     stop: watch::Sender<bool>,
     done: watch::Receiver<bool>,
 }
@@ -83,8 +83,12 @@ impl Client {
     }
 
     pub fn send(&self, cmd: Action) -> Result<()> {
+        self.dispatch(cmd, None)
+    }
+
+    pub(crate) fn dispatch(&self, cmd: Action, ticket: Option<u64>) -> Result<()> {
         self.actions
-            .try_send(cmd)
+            .try_send((cmd, ticket))
             .map_err(|_| anyhow::anyhow!("后台正在处理其他操作，请稍后重试"))
     }
     pub async fn shutdown(&self) {
@@ -104,6 +108,7 @@ pub(super) struct Service {
     pub assets: PathBuf,
     pub process: Option<Process>,
     pub revision: u64,
+    removal: Option<crate::config::Removal>,
     pub page: Option<Page>,
     pub events: mpsc::Sender<Event>,
     dns_guarded: bool,
@@ -134,6 +139,7 @@ struct Fetched {
     item: Value,
     result: Result<Download>,
     automatic: bool,
+    ticket: Option<u64>,
 }
 
 impl Service {
@@ -159,6 +165,7 @@ impl Service {
             assets,
             catalog,
             revision: 1,
+            removal: None,
             process: None,
             page: Some(Page::Overview),
             events,
@@ -184,7 +191,7 @@ impl Service {
         Ok(&self.process.as_ref().context("请先启动内核")?.api)
     }
 
-    async fn run(&mut self, mut actions: mpsc::Receiver<Action>) {
+    async fn run(&mut self, mut actions: mpsc::Receiver<(Action, Option<u64>)>) {
         self.mcp_init().await;
         self.status().await;
         if self.catalog.app["autoStartCore"] == true && self.catalog.has_profile() {
@@ -201,7 +208,7 @@ impl Service {
             tokio::select! {
                 biased;
                 action=actions.recv()=>{
-                    let Some(action)=action else{break};
+                    let Some((action,ticket))=action else{break};
                     if let Action::McpDecision(id,accept)=action {
                         self.mcp_decide(id,accept).await;
                         continue
@@ -209,12 +216,17 @@ impl Service {
                     let busy=!action.quiet();
                     if busy{self.emit(Event::Busy(true)).await}
                     let restart = matches!(action, Action::InstallAppUpdate(_));
-                    let result=self.handle(action).await;
+                    let download = matches!(action,Action::Fetch(..) | Action::RefreshItem(..));
+                    let result=self.handle_request(action,ticket).await;
                     if restart && result.is_ok() {
                         self.emit(Event::RestartApp).await;
                         break;
                     }
-                    self.respond(result).await;
+                    // A queued download hasn't saved anything yet. Its ticket
+                    // belongs to the completion of fetched(), not this turn.
+                    if !download || result.is_err() {
+                        self.complete(ticket,result).await;
+                    }
                     if busy{self.emit(Event::Busy(false)).await}
                 }
                 _=async{self.process.as_mut().unwrap().wait().await},if self.process.is_some()=>{
@@ -224,8 +236,9 @@ impl Service {
                     self.emit(Event::Failure("内核意外退出，请检查配置或端口占用后重启".into())).await;
                 }
                 Some(job)=self.download_rx.recv()=>{
+                    let ticket=job.ticket;
                     let result=self.fetched(job).await;
-                    self.respond(result).await;
+                    self.complete(ticket,result).await;
                 }
                 state=self.app_update.next()=>self.emit(Event::AppUpdate(state)).await,
                 finished=async { (&mut self.installing.as_mut().unwrap().task).await }, if self.installing.is_some()=>{
@@ -256,6 +269,15 @@ impl Service {
     async fn respond(&self, result: Result<()>) {
         if let Err(e) = result {
             self.emit(Event::Failure(format!("{e:#}"))).await
+        }
+    }
+
+    async fn complete(&self, ticket: Option<u64>, result: Result<()>) {
+        if let Some(id) = ticket {
+            self.emit(Event::Completed(id, result.map_err(|e| format!("{e:#}"))))
+                .await
+        } else {
+            self.respond(result).await
         }
     }
 
@@ -452,6 +474,39 @@ impl Service {
         Ok(())
     }
 
+    // A failed follow-up read cannot undo a change the core already accepted.
+    async fn refresh_after_change(&mut self, applied: &str) {
+        if let Some(page) = self.page
+            && let Err(error) = self.refresh().await
+        {
+            self.emit(Event::RefreshFailed(
+                page,
+                format!("{applied}，但刷新列表失败。{error:#}"),
+            ))
+            .await;
+        }
+    }
+
+    async fn close_previous(&self, group: &str) -> Result<()> {
+        if self.catalog.app["autoCloseConnection"] != true {
+            return Ok(());
+        }
+        let api = self.api()?;
+        if self.catalog.app["autoCloseConnectionOnlyGroup"] != true {
+            return api.close(None).await;
+        }
+        let snapshot: super::api::Connections = api.get("/connections").await?;
+        for c in snapshot
+            .connections
+            .iter()
+            .filter(|c| c.chains.iter().any(|g| g == group))
+        {
+            // Connections can disappear between taking the snapshot and closing.
+            let _ = api.close(Some(&c.id)).await;
+        }
+        Ok(())
+    }
+
     fn scheduled(&mut self) {
         if self.updating.len() >= 2 {
             return;
@@ -474,11 +529,17 @@ impl Service {
             })
             .map(|(k, i)| (k, i.clone()));
         if let Some((kind, item)) = due {
-            let _ = self.fetch(kind, item, true);
+            let _ = self.fetch(kind, item, true, None);
         }
     }
 
-    fn fetch(&mut self, kind: Kind, item: Value, automatic: bool) -> Result<()> {
+    fn fetch(
+        &mut self,
+        kind: Kind,
+        item: Value,
+        automatic: bool,
+        ticket: Option<u64>,
+    ) -> Result<()> {
         let id = string(&item, "id").to_owned();
         ensure!(
             item["useProxy"] != true || self.process.is_some(),
@@ -499,6 +560,7 @@ impl Service {
                     item,
                     result,
                     automatic,
+                    ticket,
                 })
                 .await;
         });
@@ -523,7 +585,7 @@ impl Service {
         };
         self.apply(d, active).await?;
         self.retry_at.remove(&id);
-        if !job.automatic {
+        if !job.automatic && job.ticket.is_none() {
             if id.is_empty() {
                 self.emit(Event::Fetched(job.kind)).await;
             }
@@ -630,6 +692,7 @@ impl Service {
         }
         self.catalog = draft.catalog;
         self.revision += 1;
+        self.removal = None;
         self.mcp.activate(binding);
         if self.mcp.approval_invalid(self.revision) {
             self.mcp_cancel(false).await
@@ -637,8 +700,7 @@ impl Service {
         self.sync();
         self.status().await;
         if reload {
-            let result = self.refresh().await;
-            self.respond(result).await;
+            self.refresh_after_change("配置已生效").await;
         }
         Ok(())
     }
@@ -734,7 +796,13 @@ impl Service {
                 d.catalog.item_mut(kind, &id)?["name"] = json!(crate::config::valid_name(&name)?);
                 reload = false
             }
-            Change::Remove(kind, id) => d.remove(kind, &id)?,
+            Change::Remove(kind, id) => {
+                d.remove(kind, &id)?;
+                let removal = crate::config::Removal::capture(&self.ws, &self.catalog, &d)?;
+                self.apply(d, true).await?;
+                self.removal = Some(removal);
+                return Ok(());
+            }
             Change::Move(kind, id, n) => {
                 d.reorder(kind, &id, n)?;
                 reload = kind == Kind::Override;
@@ -776,8 +844,23 @@ impl Service {
     }
 
     pub(super) async fn handle(&mut self, action: Action) -> Result<()> {
+        self.handle_request(action, None).await
+    }
+
+    async fn handle_request(&mut self, action: Action, ticket: Option<u64>) -> Result<()> {
         use Action::*;
         match action {
+            ForgetRemoval(revision) => {
+                if self.revision == revision {
+                    self.removal = None;
+                }
+            }
+            UndoRemoval(revision) => {
+                ensure!(self.revision == revision, "配置已更改，无法撤销这次删除");
+                let previous = self.removal.as_mut().context("没有可以恢复的配置")?;
+                let restored = previous.restore(&self.ws, &self.catalog)?;
+                self.apply(restored, true).await?;
+            }
             McpDecision(..) => anyhow::bail!("仅允许本机确认操作"),
             CheckAppUpdate => {
                 let state = self.app_update.check(&self.ws.root)?;
@@ -891,7 +974,9 @@ impl Service {
                         | Edit::Rename(..)
                 ) || matches!(&action,Edit::Settings(p) if p.get("webdavUrl").is_some());
                 self.change(action).await?;
-                if submitted {
+                if ticket.is_some() {
+                    return Ok(());
+                } else if submitted {
                     self.emit(Event::Saved).await;
                 } else if !display {
                     self.emit(Event::Notice("已保存".into())).await;
@@ -927,32 +1012,23 @@ impl Service {
                 }))
                 .await;
             }
-            Fetch(kind, item) => self.fetch(kind, item, false)?,
+            Fetch(kind, item) => self.fetch(kind, item, false, ticket)?,
             RefreshItem(kind, id) => {
-                self.fetch(kind, self.catalog.item(kind, &id)?.clone(), false)?
+                self.fetch(kind, self.catalog.item(kind, &id)?.clone(), false, ticket)?
             }
             SelectProxy(group, name) => {
                 self.api()?.select(&group, &name).await?;
-                if self.catalog.app["autoCloseConnection"] == true {
-                    if self.catalog.app["autoCloseConnectionOnlyGroup"] == true {
-                        let snapshot: super::api::Connections =
-                            self.api()?.get("/connections").await?;
-                        for c in snapshot
-                            .connections
-                            .iter()
-                            .filter(|c| c.chains.contains(&group))
-                        {
-                            let _ = self.api()?.close(Some(&c.id)).await;
-                        }
-                    } else {
-                        self.api()?.close(None).await?
-                    }
+                if let Err(error) = self.close_previous(&group).await {
+                    self.emit(Event::Failure(format!(
+                        "已切换节点，但无法关闭旧连接。{error:#}"
+                    )))
+                    .await;
                 }
-                self.refresh().await?;
+                self.refresh_after_change("已切换节点").await;
             }
             Unfix(group) => {
                 self.api()?.unfix(&group).await?;
-                self.refresh().await?;
+                self.refresh_after_change("已取消固定节点").await;
             }
             Delay(names) => self.delay(names)?,
             Close(id) => self.api()?.close(id.as_deref()).await?,
@@ -964,11 +1040,11 @@ impl Service {
                         Some(json!({i.to_string():disabled})),
                     )
                     .await?;
-                self.refresh().await?;
+                self.refresh_after_change("已更新规则").await;
             }
             UpdateProvider(kind, name) => {
                 self.api()?.refresh_provider(&kind, &name).await?;
-                self.refresh().await?;
+                self.refresh_after_change("已更新外部资源").await;
             }
             UpdateGeo => {
                 self.api()?.update_geo().await?;

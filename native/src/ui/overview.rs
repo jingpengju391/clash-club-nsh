@@ -1,24 +1,32 @@
 use super::*;
 
 fn metric(title: &'static str, value: impl Fn() -> String + 'static, tone: AdaptiveColor) -> View {
-    view().gap(px(7.)).flex_1().child(secondary(title)).child(
-        text(value)
-            .text_size(px(21.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(tone)
-            .truncate(),
-    )
+    view()
+        .gap(px(5.))
+        .flex_1()
+        .min_w(px(0.))
+        .child(secondary(title))
+        .child(
+            text(value)
+                .text_size(|| px(if window().width.0 < 960. { 18. } else { 22. }))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tone)
+                .truncate(),
+        )
 }
 
 pub(super) fn chart(series: impl Fn() -> Vec<(u64, u64)> + 'static) -> View {
-    let width = signal(0f32);
+    let size = signal((0f32, 0f32));
     view()
         .w_full()
-        .h(px(142.))
-        .on_layout(move |b: &Bounds<Points>| width.set(b.size.width.0))
+        .h(|| px(((window().height.0 - 600.) * 0.22 + 86.).clamp(86., 178.)))
+        .on_layout(move |b: &Bounds<Points>| size.set((b.size.width.0, b.size.height.0)))
         .child(
             nsh_core::element::canvas(move || {
-                let w = width.get().max(1.);
+                let (w, h) = size.get();
+                if w < 1. || h < 1. {
+                    return Painter::new();
+                }
                 let values = series();
                 let max = values
                     .iter()
@@ -26,21 +34,26 @@ pub(super) fn chart(series: impl Fn() -> Vec<(u64, u64)> + 'static) -> View {
                     .max()
                     .unwrap_or_default()
                     .max(1) as f32;
-                let color = |tone: AdaptiveColor| if dark() { tone.dark } else { tone.light };
-                let mut painter = Painter::new().stroke_color(color(border())).line_width(1.);
-                for n in 0..=4 {
-                    let y = 6. + n as f32 * 32.;
+                let mut painter = Painter::new()
+                    .stroke_color(resolved(border()))
+                    .line_width(1.);
+                for n in 0..=3 {
+                    let y = 4. + n as f32 * (h - 8.) / 3.;
                     painter = painter.begin_path().move_to(0., y).line_to(w, y).stroke();
                 }
                 let count = values.len().saturating_sub(1).max(1) as f32;
                 for down in [false, true] {
-                    painter = painter
-                        .begin_path()
-                        .line_width(2.)
-                        .stroke_color(color(if down { good() } else { accent() }));
+                    let tone = resolved(if down { good() } else { accent() });
+                    let fill = nsh_core::canvas::CanvasGradient::linear(
+                        point(px(0.), px(0.)),
+                        point(px(0.), px(h)),
+                    )
+                    .add_color_stop(Percentage(0.), tone.alpha(0.18))
+                    .add_color_stop(Percentage(1.), tone.alpha(0.01));
+                    painter = painter.begin_path().line_width(2.).stroke_color(tone);
                     for (i, (up, dn)) in values.iter().enumerate() {
                         let x = i as f32 * w / count;
-                        let y = 134. - 122. * if down { *dn } else { *up } as f32 / max;
+                        let y = h - 4. - (h - 12.) * if down { *dn } else { *up } as f32 / max;
                         painter = if i == 0 {
                             painter.move_to(x, y)
                         } else {
@@ -48,6 +61,14 @@ pub(super) fn chart(series: impl Fn() -> Vec<(u64, u64)> + 'static) -> View {
                         };
                     }
                     painter = painter.stroke();
+                    if values.len() > 1 {
+                        painter = painter
+                            .line_to(w, h - 4.)
+                            .line_to(0., h - 4.)
+                            .close_path()
+                            .fill_style(fill)
+                            .fill();
+                    }
                 }
                 painter
             })
@@ -55,7 +76,78 @@ pub(super) fn chart(series: impl Fn() -> Vec<(u64, u64)> + 'static) -> View {
         )
 }
 
+fn welcome(s: State) -> View {
+    let has_profiles = s
+        .config()
+        .is_some_and(|c| !c.items(Kind::Profile).is_empty());
+    let title = if has_profiles {
+        "选择要使用的订阅"
+    } else {
+        "添加第一份订阅"
+    };
+    let intro = if has_profiles {
+        "选择订阅后可检查配置，再启动内核。"
+    } else {
+        "粘贴订阅链接或本地 YAML，保存后再启动内核。"
+    };
+    view()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .pb(px(25.))
+        .child(
+            view()
+                .w_full()
+                .max_w(px(475.))
+                .items_center()
+                .gap(px(14.))
+                .child(image(logo(false)).size(px(72.)).rounded(px(18.)))
+                .child(
+                    heading(title)
+                        .text_size(px(23.))
+                        .font_weight(FontWeight::BOLD),
+                )
+                .child(label(intro).text_color(muted()))
+                .child(
+                    row()
+                        .pt(px(9.))
+                        .gap(px(9.))
+                        .child(
+                            primary_button(
+                                if has_profiles {
+                                    "管理订阅"
+                                } else {
+                                    "添加订阅"
+                                },
+                                move || {
+                                    if has_profiles {
+                                        s.goto(Page::Profiles)
+                                    } else {
+                                        s.add(Kind::Profile)
+                                    }
+                                },
+                            )
+                            .min_h(px(39.))
+                            .px(px(19.)),
+                        )
+                        .child(button("从旧版导入", move || library::migrate(s)).min_h(px(39.)))
+                        .child(button("导入备份", move || library::restore(s)).min_h(px(39.))),
+                )
+                .child(secondary("导入后不会自动开启系统代理或虚拟网卡。").mt(px(6.))),
+        )
+}
+
 pub(super) fn page(s: State) -> View {
+    view().flex_1().child(
+        when(
+            move || s.config().is_some_and(|c| c.has_profile()),
+            move || overview(s),
+        )
+        .otherwise(move || welcome(s)),
+    )
+}
+
+fn overview(s: State) -> View {
     let mode = move || {
         let c = s.config().unwrap();
         let title = MODES
@@ -74,9 +166,12 @@ pub(super) fn page(s: State) -> View {
             .child(
                 card().child(
                     row()
+                        .gap(px(13.))
+                        .child(emblem(Page::Profiles.path(), true))
                         .child(
                             view()
                                 .flex_1()
+                                .min_w(px(0.))
                                 .gap(px(7.))
                                 .child(
                                     heading(move || {
@@ -90,61 +185,67 @@ pub(super) fn page(s: State) -> View {
                                 )
                                 .child(secondary(mode)),
                         )
-                        .child(dynamic(move || {
-                            if s.config()
-                                .is_some_and(|c| c.items(Kind::Profile).is_empty())
-                            {
-                                button("导入订阅", move || s.add(Kind::Profile))
-                            } else {
-                                button("管理订阅", move || s.goto(Page::Profiles))
-                            }
-                        }))
-                        .child(button("检查配置", move || s.send(Action::Check))),
+                        .child(button("管理订阅", move || s.goto(Page::Profiles)))
+                        .child(
+                            button("检查配置", move || s.send(Action::Check))
+                                .disabled(move || s.busy.get()),
+                        ),
                 ),
             )
             .child(
-                card()
-                    .child(
-                        row()
-                            .child(heading("实时流量"))
-                            .child(spacer())
-                            .child(secondary("最近 60 个采样"))
-                            .child(button("历史统计", move || s.goto(Page::Traffic))),
-                    )
-                    .child(
-                        row()
-                            .child(metric("↓ 下载", move || rate(s.speed.get().down), good()))
-                            .child(metric("↑ 上传", move || rate(s.speed.get().up), accent()))
-                            .child(metric(
-                                "活动连接",
-                                move || s.summary.with(|c| c.count.to_string()),
-                                ink(),
-                            ))
-                            .child(metric(
-                                "内核内存",
-                                move || {
-                                    s.summary.with(|c| {
-                                        if c.memory == 0 {
-                                            "—".to_owned()
-                                        } else {
-                                            bytes(c.memory)
-                                        }
-                                    })
-                                },
-                                ink(),
-                            )),
-                    )
-                    .child(chart(move || {
-                        s.history.with(|h| {
-                            let mut data = vec![(0, 0); 60 - h.len()];
-                            data.extend(h.iter().map(|v| (v.up, v.down)));
-                            data
-                        })
-                    }))
-                    .child(
-                        row()
-                            .justify_between()
-                            .child(secondary(move || {
+                when(
+                    move || s.running(),
+                    move || {
+                        card()
+                            .child(
+                                row()
+                                    .child(heading("实时流量"))
+                                    .child(spacer())
+                                    .child(secondary("最近 60 个采样"))
+                                    .child(button("历史统计", move || s.goto(Page::Traffic)))
+                                    .child(button("查看连接", move || {
+                                        s.goto(Page::Connections)
+                                    })),
+                            )
+                            .child(
+                                row()
+                                    .child(metric(
+                                        "↓ 下载",
+                                        move || rate(s.speed.get().down),
+                                        good(),
+                                    ))
+                                    .child(metric(
+                                        "↑ 上传",
+                                        move || rate(s.speed.get().up),
+                                        accent(),
+                                    ))
+                                    .child(metric(
+                                        "活动连接",
+                                        move || s.summary.with(|c| c.count.to_string()),
+                                        ink(),
+                                    ))
+                                    .child(metric(
+                                        "内核内存",
+                                        move || {
+                                            s.summary.with(|c| {
+                                                if c.memory == 0 {
+                                                    "—".to_owned()
+                                                } else {
+                                                    bytes(c.memory)
+                                                }
+                                            })
+                                        },
+                                        ink(),
+                                    )),
+                            )
+                            .child(chart(move || {
+                                s.history.with(|h| {
+                                    let mut data = vec![(0, 0); 60 - h.len()];
+                                    data.extend(h.iter().map(|v| (v.up, v.down)));
+                                    data
+                                })
+                            }))
+                            .child(row().justify_between().child(secondary(move || {
                                 s.summary.with(|c| {
                                     format!(
                                         "本次下载 {}    上传 {}",
@@ -152,28 +253,46 @@ pub(super) fn page(s: State) -> View {
                                         bytes(c.upload_total)
                                     )
                                 })
-                            }))
-                            .child(button("查看连接", move || s.goto(Page::Connections))),
-                    ),
+                            })))
+                    },
+                )
+                .otherwise(move || {
+                    card()
+                        .gap_3()
+                        .child(heading("内核已停止"))
+                        .child(secondary(
+                            "启动时会先校验配置。启动后可选择节点，再按需开启系统代理。",
+                        ))
+                        .child(
+                            row()
+                                .child(
+                                    primary_button("启动并查看节点", move || s.start_stop())
+                                        .disabled(move || s.busy.get()),
+                                )
+                                .child(button("历史统计", move || s.goto(Page::Traffic))),
+                        )
+                }),
             )
             .child(
                 row()
+                    .gap(px(14.))
                     .items_stretch()
                     .child(
                         section("网络接管")
                             .flex_1()
                             .child(setting(
                                 "系统代理",
-                                "使用当前混合端口",
+                                "启动后使用混合端口",
                                 toggle(
                                     "切换系统代理",
                                     move || s.system_proxy(),
-                                    move || s.send(Action::SystemProxy(!s.system_proxy())),
-                                ),
+                                    move || s.toggle_proxy(),
+                                )
+                                .disabled(move || !s.running() && !s.system_proxy()),
                             ))
                             .child(setting(
                                 "虚拟网卡",
-                                "TUN",
+                                "TUN · 接管系统路由",
                                 toggle(
                                     "切换虚拟网卡",
                                     move || s.tun(),
@@ -187,7 +306,7 @@ pub(super) fn page(s: State) -> View {
                             .child(secondary(move || {
                                 s.status.with(|st| {
                                     st.as_ref().and_then(|v| v.pid).map_or_else(
-                                        || "启动内核后可切换节点和查看连接".to_owned(),
+                                        || "可调整监听端口和内核版本".to_owned(),
                                         |pid| format!("进程 ID   {pid}"),
                                     )
                                 })
@@ -196,14 +315,25 @@ pub(super) fn page(s: State) -> View {
                                 row()
                                     .flex_wrap()
                                     .child(button("内核设置", move || s.goto(Page::Core)))
-                                    .child(
-                                        button("重新加载", move || s.send(Action::Reload))
-                                            .disabled(move || !s.running()),
-                                    )
-                                    .child(
-                                        button("重启", move || s.send(Action::Restart))
-                                            .disabled(move || !s.running()),
-                                    ),
+                                    .child(when(
+                                        move || s.running(),
+                                        move || {
+                                            row()
+                                                .flex_wrap()
+                                                .child(
+                                                    button("重载配置", move || {
+                                                        s.send(Action::Reload)
+                                                    })
+                                                    .disabled(move || s.busy.get()),
+                                                )
+                                                .child(
+                                                    button("重启", move || {
+                                                        s.send(Action::Restart)
+                                                    })
+                                                    .disabled(move || s.busy.get()),
+                                                )
+                                        },
+                                    )),
                             ),
                     ),
             ),
