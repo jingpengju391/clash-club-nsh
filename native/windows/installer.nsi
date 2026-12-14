@@ -23,8 +23,8 @@ VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "Clash Party contributors"
 
-!define MUI_ICON "${SOURCE}/icon.ico"
-!define MUI_UNICON "${SOURCE}/icon.ico"
+!define MUI_ICON "${SOURCE}\icon.ico"
+!define MUI_UNICON "${SOURCE}\icon.ico"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "${EXE}"
@@ -76,7 +76,7 @@ Section "Install"
   !insertmacro CheckApp
   ; The app updater replaces this child directory. Keep the uninstaller outside it.
   SetOutPath "${APP}"
-  File /r "${SOURCE}/*"
+  File /r "${SOURCE}\*"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "${EXE}" "" "${APP}\icon.ico"
   CreateShortcut "$DESKTOP\${PRODUCT}.lnk" "${EXE}" "" "${APP}\icon.ico"
