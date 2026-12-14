@@ -146,14 +146,7 @@ function macBundle(output, exe) {
   resources(res)
   copy(join(root, 'build', 'icon.icns'), join(res, 'AppIcon.icns'))
   const name = 'clash-party-native'
-  const main = join(bin, name)
-  copy(exe, main, true)
-  // Some compiler wrappers drop the LLVM loader path needed by rust-objcopy.
-  // Strip only the staged binary with Xcode's tools before signing the bundle.
-  if (spawnSync('/usr/bin/codesign', ['-d', main], { stdio: 'ignore' }).status === 0) {
-    run('/usr/bin/codesign', ['--remove-signature', main])
-  }
-  run('/usr/bin/strip', [main])
+  copy(exe, join(bin, name), true)
   const fields = {
     CFBundleDevelopmentRegion: 'zh_CN',
     CFBundleDisplayName: manifest.name,
@@ -198,8 +191,10 @@ async function pack() {
     throw new Error('Package on the target OS and CPU architecture')
   if (!existsSync(join(root, 'extra', 'sidecar', bundledCore)))
     throw new Error('Prepare Mihomo Smart first with nub run prepare:native')
-  const build = ['--release', '--locked', '--bin', 'clash-party-native']
-  cargo(mac ? ['rustc', ...build, '--', '-Cstrip=none'] : ['build', ...build])
+  // Keep stripping in Cargo. Xcode 16's strip can reject __LINKEDIT after
+  // signature removal, and macOS shell wrappers can hide libLLVM from rust-objcopy.
+  if (mac) process.env.RUSTC_WRAPPER = ''
+  cargo(['build', '--release', '--locked', '--bin', 'clash-party-native'])
   const target = process.env.CARGO_BUILD_TARGET
     ? join(cargoMeta.target_directory, host)
     : cargoMeta.target_directory
