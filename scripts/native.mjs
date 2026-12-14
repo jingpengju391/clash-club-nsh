@@ -178,6 +178,22 @@ function macBundle(output, exe) {
   run('/usr/bin/codesign', ['--verify', '--deep', '--strict', output])
 }
 
+function windowsInstaller(app, output) {
+  const programFiles = process.env['ProgramFiles(x86)'] || process.env.ProgramFiles
+  const nsis = programFiles && join(programFiles, 'NSIS', 'makensis.exe')
+  const compiler = nsis && existsSync(nsis) ? nsis : 'makensis.exe'
+  run(compiler, [
+    '/V2',
+    '/WX',
+    '/INPUTCHARSET',
+    'UTF8',
+    '/DVERSION=' + manifest.version,
+    '/DSOURCE=' + app,
+    '/DOUTPUT=' + output,
+    join(native, 'windows', 'installer.nsi')
+  ])
+}
+
 async function pack() {
   const cargoMeta = JSON.parse(
     cargo(['metadata', '--locked', '--no-deps', '--format-version', '1'], true)
@@ -227,9 +243,18 @@ async function pack() {
       )
       run('tar', [win ? '-acf' : '-czf', zip, name], staging)
     }
-    const hash = createHash('sha256')
-    for await (const chunk of createReadStream(zip)) hash.update(chunk)
-    const digest = hash.digest('hex')
+    // Keep the ZIP for in-app updates. The installer wraps the same clean tree.
+    const artifacts = [archive]
+    if (win && host.startsWith('x86_64-')) {
+      const installer = archive.replace(/\.zip$/, '-setup.exe')
+      windowsInstaller(app, join(staging, installer))
+      artifacts.push(installer)
+    }
+    for (const file of artifacts) {
+      const hash = createHash('sha256')
+      for await (const chunk of createReadStream(join(staging, file))) hash.update(chunk)
+      writeFileSync(join(staging, file + '.sha256'), hash.digest('hex') + '  ' + file + '\n')
+    }
     const final = join(dist, name)
     if (existsSync(final)) renameSync(final, join(staging, 'previous'))
     try {
@@ -238,9 +263,11 @@ async function pack() {
       if (existsSync(join(staging, 'previous'))) renameSync(join(staging, 'previous'), final)
       throw error
     }
-    renameSync(zip, join(dist, archive))
-    writeFileSync(join(dist, archive + '.sha256'), digest + '  ' + archive + '\n')
-    process.stdout.write(join(dist, archive) + '\n')
+    for (const file of artifacts) {
+      renameSync(join(staging, file), join(dist, file))
+      renameSync(join(staging, file + '.sha256'), join(dist, file + '.sha256'))
+      process.stdout.write(join(dist, file) + '\n')
+    }
   } finally {
     rmSync(staging, { force: true, recursive: true })
   }

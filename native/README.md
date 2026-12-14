@@ -2,6 +2,12 @@
 
 `mod` 分支的桌面入口采用 NSH 0.9.0 的 Rust 组件。窗口、托盘、订阅管理和 Mihomo 控制均由原生程序负责。启动内核后，应用通过私有 Unix socket 或 Windows 命名管道与独立的 Mihomo 进程通信。原生包不需要 Node.js 或网页管理服务。JavaScript 覆写在编译配置时按需使用 QuickJS。
 
+## Windows x64 安装
+
+下载以 `-windows-x86_64-setup.exe` 结尾的安装程序。升级前先从托盘退出旧版，双击安装即可。程序安装到当前用户的 `%LOCALAPPDATA%\Programs\Clash Party NSH`，在开始菜单和桌面创建快捷方式，无需管理员权限。
+
+在 Windows「设置 → 应用 → 已安装的应用」中卸载 Clash Party NSH。卸载保留 `%APPDATA%\clash-party-native` 中的设置和订阅。安装程序将卸载器放在程序目录外，以便内置更新器只替换 `Clash Party Native` 目录。ZIP 用于应用内更新和免安装运行，正常安装不需要下载 ZIP。
+
 ## 从旧版迁移
 
 1. 保留旧版，先导出一份配置备份。原生版第一次启动时内核处于停止状态。
@@ -100,7 +106,7 @@ cargo test --locked --all-targets --manifest-path native/Cargo.toml
 cargo clippy --locked --all-targets --manifest-path native/Cargo.toml -- -D warnings
 ```
 
-图形界面和离线测试可在没有内核资源时运行。检查配置、启动内核和打包需要 `extra/sidecar` 和 `extra/files`。新检出使用 Nub 0.11.4 和 Node.js 22 即可准备资源，无需安装 Electron 或项目的 JavaScript 依赖。Windows 解压和打包使用系统的 `tar.exe`。
+图形界面和离线测试可在没有内核资源时运行。检查配置、启动内核和打包需要 `extra/sidecar` 和 `extra/files`。新检出使用 Nub 0.11.4 和 Node.js 22 即可准备资源，无需安装 Electron 或项目的 JavaScript 依赖。Windows 使用系统的 `tar.exe`。打包 Windows x64 还需要 NSIS 3（CI 使用 `choco install nsis --version=3.13.0 -y`）。
 
 ```sh
 nub run prepare:native
@@ -112,7 +118,7 @@ nub run build:native
 
 `prepare:native` 只准备 Smart、地理数据库和 macOS 代理助手。已有对应版本资源可跳过该步。
 
-脚本默认使用 rustup 的 stable 工具链，也支持系统 Cargo。`nub run build` 与 `nub run build:native` 输出到 `dist/native/`。macOS 输出本机架构的 ad hoc 签名应用和 ZIP，未做 Developer ID 签名或公证。Windows 和 Linux 分别输出 ZIP 和 tar.gz。
+脚本默认使用 rustup 的 stable 工具链，也支持系统 Cargo。`nub run build` 与 `nub run build:native` 输出到 `dist/native/`。macOS 输出本机架构的 ad hoc 签名应用和 ZIP，未做 Developer ID 签名或公证。Windows x64 同时输出安装程序、更新 ZIP 和各自的 SHA-256 文件。Linux 输出 tar.gz。
 
 项目在 `package.json` 固定 Nub 版本。提交前使用 `nub ci --ignore-scripts` 按 `nub.lock` 安装检查工具和旧版依赖，再执行 `nub run review` 和 `nub run test`。需要运行 Electron 版时，使用 `nub ci` 完整安装，再执行 `nub run dev:electron`。
 
@@ -129,20 +135,17 @@ cargo test --release --locked --manifest-path native/Cargo.toml --test telemetry
 
 ## 标签发布
 
-推送 `vX.Y.Z` 标签时，[NSH Rust 工作流](../.github/workflows/native.yml) 从标签读取发布版本。例如，推送 `v3.0.1` 后，「关于」页、MCP、macOS 应用与助手安装包以及各平台压缩包都使用 `3.0.1`。三个版本段均为不带前导零的十进制整数。
+[NSH Rust 工作流](../.github/workflows/native.yml) 只在 Windows x64 上运行。macOS 和 Linux 可在对应平台本地构建。版本标签必须为 `vX.Y.Z`，三个版本段均为不带前导零的十进制整数。CI 从标签读取版本，在临时检出目录同步 `nsh.json`、`Cargo.toml` 和 Cargo 锁文件中的应用版本。
 
-CI 只在临时工作目录中更新 [nsh.json](nsh.json)、[Cargo.toml](Cargo.toml) 和 Cargo 锁文件里的应用版本，无需提前改版本或提交这些改动。本地开发、普通分支构建和手动构建沿用仓库内的版本。
+| 触发方式                              | 执行内容                                                                                                      |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| 涉及原生版的拉取请求                  | 格式检查、Clippy 和离线测试                                                                                   |
+| 涉及原生版的 `mod` 分支推送或手动运行 | 并行运行检查和安装包构建，产物为可直接下载的安装程序                                                          |
+| 推送新的版本标签                      | 执行同样的检查和构建，通过后核对两个文件的 SHA-256、完整性和标签指向，再发布安装程序、更新 ZIP 和两个校验文件 |
 
-例如，确认当前检出的 `mod` 提交可以发布且远端尚无 `v3.0.1` 时，可以直接从当前提交创建远程标签。这不会改写本地同名标签。
+打包时会用 Smart 验证两种自动覆写设置下的合成配置和 GeoIP 加载，无需真实订阅。安装测试在干净的 Windows 运行器上静默安装、覆盖安装、比对文件并卸载，验证保留用户文件。两项任务分开缓存 Cargo 依赖，只从 `mod` 分支写入缓存。
 
-```sh
-git push origin mod
-git push origin HEAD:refs/tags/v3.0.1
-```
-
-GitHub Actions 在 macOS Apple Silicon、Windows x64 和 Linux x64 上分别运行检查和离线测试，用 Smart 验证两种自动覆写设置下的合成配置与 GeoIP 数据加载，再打包。三个任务都成功后，发布任务核对压缩包、SHA-256 和标签指向，创建包含三个压缩包及三个同名 `.sha256` 文件的 GitHub Release。无需配置订阅。若远程标签已用于其他提交，请使用新版本号。
-
-涉及原生版的拉取请求和 `mod` 分支推送只执行检查和离线测试。手动运行 NSH Rust 只上传 Actions 构建产物。GitHub 的[手动运行入口](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch)要求默认分支也包含该工作流。旧版 [Electron Dev](../.github/workflows/build.yml) 只在分支上手动运行，沿用 `dev` 预发布流程。
+普通分支构建和手动构建沿用仓库版本，不会创建 Release。旧版 [Electron Dev](../.github/workflows/build.yml) 仍为独立的手动构建流程。
 
 ## 维护约定
 

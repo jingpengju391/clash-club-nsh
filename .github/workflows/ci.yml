@@ -2,15 +2,18 @@ name: CI
 
 on:
   pull_request:
+    paths-ignore: &unrelated
+      - 'README.md'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/workflows/issues.yml'
+      - 'native/**/*.rs'
+      - 'native/Cargo.*'
   push:
     branches:
       - mod
       - smart_core
       - main
-    paths-ignore:
-      - 'README.md'
-      - '.github/ISSUE_TEMPLATE/**'
-      - '.github/workflows/issues.yml'
+    paths-ignore: *unrelated
 
 permissions:
   contents: read
@@ -21,17 +24,32 @@ concurrency:
 
 jobs:
   check:
-    name: Lint, typecheck & format
-    runs-on: ubuntu-latest
+    name: Windows checks and unit tests
+    runs-on: windows-latest
+    timeout-minutes: 20
     steps:
+      - name: Preserve repository line endings for Prettier
+        run: git config --global core.autocrlf false
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      # setup-nub v0.6.2 still targets Node 20 in its built-in cache step.
+      - name: Cache Nub store and Node.js
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/AppData/Local/nub/store
+            ~/.cache/nub/node
+            ~/.cache/nub/pm
+          key: nub-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('nub.lock', '.github/workflows/ci.yml') }}
+          restore-keys: nub-${{ runner.os }}-${{ runner.arch }}-
       - name: Set up Nub and Node.js
         uses: nubjs/setup-nub@8c7bade1432a9acf9a7ad169aa7288713d046161 # v0.6.2
         with:
           nub-version: '0.11.4'
           node-version: 22
-          cache-dependency-path: nub.lock
+          cache: false
       # --ignore-scripts skips the prepare step that downloads the mihomo cores;
       # none of the static checks or unit tests need the sidecar binaries.
       - name: Install dependencies
@@ -42,26 +60,5 @@ jobs:
         run: nub run lint:check
       - name: Typecheck
         run: nub run typecheck
-
-  test:
-    name: Unit tests (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-          - ubuntu-latest
-          - windows-latest
-    runs-on: ${{ matrix.os }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-      - name: Set up Nub and Node.js
-        uses: nubjs/setup-nub@8c7bade1432a9acf9a7ad169aa7288713d046161 # v0.6.2
-        with:
-          nub-version: '0.11.4'
-          node-version: 22
-          cache-dependency-path: nub.lock
-      - name: Install dependencies
-        run: nub ci --ignore-scripts
-      - name: Test
+      - name: Unit tests
         run: nub run test

@@ -11,8 +11,6 @@ on:
       - nub.lock
       - resources/icon.png
       - resources/icon.ico
-      - build/icon.icns
-      - build/pkg-scripts/party.mihomo.helper.plist
       - LICENSE
       - .github/workflows/native.yml
   push:
@@ -30,96 +28,126 @@ concurrency:
 
 jobs:
   check:
+    name: Windows x64 checks
     if: github.event_name != 'push' || !github.event.deleted
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-latest, macos-15]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v6
+      - &checkout
+        uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Set up Nub and Node.js
+      - &nub
+        name: Set up Nub and Node.js
         uses: nubjs/setup-nub@8c7bade1432a9acf9a7ad169aa7288713d046161 # v0.6.2
         with:
           nub-version: '0.11.4'
           node-version: 22
           cache: false
-      - name: Set up Rust
+      - &rust
+        name: Set up Rust
         run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
-      - name: Set NSH version from release tag
+      # Separate job keys keep debug and release dependencies out of each other's cache.
+      - &rust_cache
+        name: Restore Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/mod' }}
+      - &set_version
+        name: Set NSH version from release tag
         if: &release_tag github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
         run: node scripts/native.mjs release-version
-      - name: Install GTK 4
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev unzip
       - name: Format and lint
         run: nub run check:native
       - name: Offline tests
         run: nub run test:native
-      - name: Prepare Smart and native resources
-        if: &package_native github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+      - &prepare
+        name: Prepare Smart and native resources
+        if: &build_native github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && !github.event.deleted)
         run: nub run prepare:native
       - name: Check generated providers with Smart
-        if: *package_native
+        if: *build_native
         run: cargo +stable test --locked --manifest-path native/Cargo.toml --test aggregate -- --ignored --exact packaged_smart_accepts_generated_providers
-      - name: Package native build
-        if: *package_native
+
+  package:
+    name: Windows x64 installer
+    if: *build_native
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - *checkout
+      - *nub
+      - *rust
+      - *rust_cache
+      - *set_version
+      - *prepare
+      - name: Install NSIS
+        run: choco install nsis --version=3.13.0 --yes --no-progress
+      - name: Build installer and update archive
         run: nub run build:native
-      - name: Upload native package and checksum
-        if: *package_native
-        uses: actions/upload-artifact@v6
+      - name: Test install, reinstall and uninstall
+        run: ./native/windows/test-installer.ps1
+      - name: Upload standalone installer
+        if: github.event_name != 'push' || github.ref_type != 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: clash-party-native-${{ matrix.os }}
+          path: dist/native/*-windows-x86_64-setup.exe
+          archive: false
+          if-no-files-found: error
+      - name: Upload release files
+        if: *release_tag
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: clash-party-native-windows-x64
           path: |
-            dist/native/*.zip
-            dist/native/*.tar.gz
+            dist/native/*-windows-x86_64-setup.exe
+            dist/native/*-windows-x86_64.zip
             dist/native/*.sha256
           if-no-files-found: error
           compression-level: 0
 
   publish:
-    needs: check
+    needs: [check, package]
     if: *release_tag
-    runs-on: ubuntu-24.04
+    runs-on: windows-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: clash-party-native-*
+          name: clash-party-native-windows-x64
           path: dist/native
-          merge-multiple: true
       - name: Verify packages and publish NSH release
-        shell: bash
+        shell: pwsh
         working-directory: dist/native
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version=${GITHUB_REF_NAME#v}
-          assets=()
-          for target in linux-x86_64.tar.gz windows-x86_64.zip macos-aarch64.zip; do
-            archive="clash-party-native-$version-$target"
-            if [[ ! -s "$archive" ]] || ! sha256sum "$archive" | cmp - "$archive.sha256"; then
-              echo "::error::Missing package or invalid SHA-256 for $archive"
-              exit 1
-            fi
-            case "$archive" in
-              *.tar.gz) tar -tzf "$archive" > /dev/null ;;
-              *.zip) unzip -tq "$archive" ;;
-            esac
-            assets+=("$archive" "$archive.sha256")
-          done
+          $tag = $env:GITHUB_REF_NAME
+          $base = "clash-party-native-$($tag.Substring(1))-windows-x86_64"
+          $installer = "$base-setup.exe"
+          $assets = @()
+          foreach ($file in $installer, "$base.zip") {
+            $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ((Get-Content -LiteralPath "$file.sha256" -Raw).TrimEnd() -cne "$hash  $file") {
+              throw "Invalid SHA-256 for $file"
+            }
+            7z t "$file"
+            if ($LASTEXITCODE -ne 0) { throw "Invalid package: $file" }
+            $assets += $file, "$file.sha256"
+          }
+          $commit = gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_REF" --jq .sha
+          if ($LASTEXITCODE -ne 0 -or $commit -cne $env:GITHUB_SHA) {
+            throw 'The tag no longer points to the build commit'
+          }
+          $repo = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY"
+          $notes = @"
+          [下载 Windows x64 安装程序]($repo/releases/download/$tag/$installer)
 
-          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF" --jq .sha)
-          if [[ "$commit" != "$GITHUB_SHA" ]]; then
-            echo "::error::The tag no longer points to the build commit"
-            exit 1
-          fi
-          gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
-            --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "Clash Party NSH $GITHUB_REF_NAME" \
-            --notes "NSH Rust 桌面版，内置 Mihomo Smart。支持 macOS Apple Silicon、Windows x64 和 Linux x64。请使用同名 .sha256 文件校验下载。[安装与迁移]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/native/README.md)"
+          双击安装程序即可安装 Clash Party NSH，内置 Mihomo Smart。升级前请从托盘退出旧版。
+          ZIP 供应用内更新和免安装使用。两个文件均附同名 SHA-256 校验文件。[安装与迁移]($repo/blob/$env:GITHUB_SHA/native/README.md)
+          "@
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --verify-tag --title "Clash Party NSH $tag" --notes $notes
