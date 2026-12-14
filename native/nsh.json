@@ -10,6 +10,7 @@
   "appearance": "system",
   "capabilities": {
     "application": true,
+    "openUrl": { "schemes": ["https"] },
     "windows": { "kinds": ["normal"], "max": 1 },
     "clipboard": true,
     "picker": true

@@ -5,6 +5,7 @@ use super::{
     process::{CoreFiles, Process},
     proxy::Lease,
     streams::{Sample, Streams},
+    update::{State as UpdateState, Updater},
     usage::{Counters, Dimension, Range, Recorder},
 };
 use crate::{
@@ -116,6 +117,7 @@ pub(super) struct Service {
     report: (Range, Dimension),
     delay: Option<JoinHandle<()>>,
     installing: Option<PendingCore>,
+    app_update: Updater,
     updating: HashSet<String>,
     retry_at: HashMap<String, i64>,
     download_tx: mpsc::Sender<Fetched>,
@@ -152,6 +154,7 @@ impl Service {
         let (sample_tx, sample_rx) = mpsc::channel(6);
         let (download_tx, download_rx) = mpsc::channel(2);
         Ok(Self {
+            app_update: Updater::new(&ws.root),
             ws,
             assets,
             catalog,
@@ -188,6 +191,10 @@ impl Service {
             let result = self.start().await;
             self.respond(result).await;
         }
+        if self.catalog.app["autoCheckUpdate"] == true {
+            let result = self.handle(Action::CheckAppUpdate).await;
+            self.respond(result).await;
+        }
         let mut schedule = tokio::time::interval(Duration::from_secs(60));
         schedule.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -201,7 +208,12 @@ impl Service {
                     }
                     let busy=!action.quiet();
                     if busy{self.emit(Event::Busy(true)).await}
+                    let restart = matches!(action, Action::InstallAppUpdate(_));
                     let result=self.handle(action).await;
+                    if restart && result.is_ok() {
+                        self.emit(Event::RestartApp).await;
+                        break;
+                    }
                     self.respond(result).await;
                     if busy{self.emit(Event::Busy(false)).await}
                 }
@@ -215,6 +227,7 @@ impl Service {
                     let result=self.fetched(job).await;
                     self.respond(result).await;
                 }
+                state=self.app_update.next()=>self.emit(Event::AppUpdate(state)).await,
                 finished=async { (&mut self.installing.as_mut().unwrap().task).await }, if self.installing.is_some()=>{
                     let channel = self.installing.take().unwrap().channel;
                     let result = finished.context("内核安装任务中断").and_then(|v|v).and_then(|candidate| {
@@ -766,6 +779,39 @@ impl Service {
         use Action::*;
         match action {
             McpDecision(..) => anyhow::bail!("仅允许本机确认操作"),
+            CheckAppUpdate => {
+                let state = self.app_update.check(&self.ws.root)?;
+                self.emit(Event::AppUpdate(state)).await;
+            }
+            DownloadAppUpdate => {
+                let state = self
+                    .app_update
+                    .download(&self.ws.root, self.events.clone())?;
+                self.emit(Event::AppUpdate(state)).await;
+            }
+            CancelAppUpdate => {
+                self.app_update.cancel();
+                self.emit(Event::AppUpdate(UpdateState::Idle)).await;
+            }
+            InstallAppUpdate(tag) => {
+                ensure!(
+                    self.installing.is_none() && self.updating.is_empty(),
+                    "请等待内核或订阅更新完成后再安装"
+                );
+                self.app_update.validate(&tag, &self.ws.root)?;
+                self.emit(Event::AppUpdate(UpdateState::Installing)).await;
+                let result = self
+                    .stop()
+                    .await
+                    .and_then(|()| self.app_update.install(&tag, &self.ws.root));
+                if let Err(e) = result {
+                    self.app_update.cancel();
+                    self.status().await;
+                    self.emit(Event::AppUpdate(UpdateState::Failed(format!("{e:#}"))))
+                        .await;
+                    return Err(e);
+                }
+            }
             InstallCore(channel, source) => {
                 self.can_replace(channel)?;
                 ensure!(self.installing.is_none(), "已有内核正在安装");

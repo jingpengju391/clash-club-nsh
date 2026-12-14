@@ -87,15 +87,19 @@ pub(super) fn panel(s: State, panel: Panel) -> View {
             title,
             message,
             action,
-        } => content(
-            s,
-            title,
-            destructive("确认操作", move || {
+        } => {
+            let install = matches!(action, Action::InstallAppUpdate(_));
+            let confirm = move || {
                 s.close();
                 s.send(action.clone())
-            }),
-            card().child(label(message)),
-        ),
+            };
+            let button = if install {
+                primary_button("确认安装并重启", confirm)
+            } else {
+                destructive("确认操作", confirm)
+            };
+            content(s, title, button, card().child(label(message)))
+        }
         Panel::Detail(title, text) => detail(s, title, text),
         Panel::WebDav => webdav(s),
         Panel::WireGuard => wg(s),

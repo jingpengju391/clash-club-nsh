@@ -1,12 +1,11 @@
 //! User-triggered installations only. Download and unpack off the service
 //! loop. Only the service may publish a verified candidate into cores/.
+use super::github::{self, Asset};
 use crate::{
-    config::{core::Core, subscription::read_body},
+    config::core::Core,
     storage::{child, private_dir},
 };
 use anyhow::{Context, Result, bail, ensure};
-use futures_util::StreamExt;
-use ring::digest;
 use serde::Deserialize;
 use std::{
     fs::File,
@@ -41,13 +40,6 @@ impl Candidate {
 struct Release {
     tag_name: String,
     assets: Vec<Asset>,
-}
-
-#[derive(Deserialize)]
-struct Asset {
-    name: String,
-    digest: Option<String>,
-    size: u64,
 }
 
 fn version_matches(channel: Core, version: &str) -> bool {
@@ -111,86 +103,25 @@ impl Release {
     }
 }
 
-async fn receive(response: reqwest::Response, asset: &Asset, mut file: File) -> Result<File> {
-    let expected = asset
-        .digest
-        .as_deref()
-        .and_then(|d| d.strip_prefix("sha256:"))
-        .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
-        .context("官方未提供可用的 SHA-256，请验证来源后手动导入")?;
-    ensure!(
-        response.status().is_success(),
-        "内核下载失败，HTTP {}",
-        response.status()
-    );
-    let mut stream = response.bytes_stream();
-    let mut hash = digest::Context::new(&digest::SHA256);
-    let mut size = 0;
-    {
-        let mut out = BufWriter::with_capacity(128 * 1024, &mut file);
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| e.without_url())?;
-            size += chunk.len() as u64;
-            ensure!(size <= asset.size && size <= MAX_ARCHIVE, "内核下载包过大");
-            hash.update(&chunk);
-            out.write_all(&chunk)?;
-        }
-        out.flush()?;
-    }
-    ensure!(size == asset.size, "内核下载不完整，请重试");
-    let actual = hash
-        .finish()
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
-    ensure!(
-        actual.eq_ignore_ascii_case(expected),
-        "内核 SHA-256 不匹配，已取消安装"
-    );
-    file.rewind()?;
-    Ok(file)
-}
-
 async fn download(channel: Core, dir: &Path) -> Result<(File, String)> {
-    let client = reqwest::Client::builder()
-        .user_agent(concat!("Clash-Party-Native/", env!("CARGO_PKG_VERSION")))
-        .https_only(true)
-        .no_gzip()
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(180))
-        .build()?;
+    const REPO: &str = "MetaCubeX/mihomo";
+    let client = github::client()?;
     let endpoint = match channel {
         Core::Stable => "latest",
         Core::Alpha => "tags/Prerelease-Alpha",
         _ => bail!("此内核不支持下载"),
     };
-    let response = client
-        .get(format!(
-            "https://api.github.com/repos/MetaCubeX/mihomo/releases/{endpoint}"
-        ))
-        .timeout(Duration::from_secs(30))
-        .send()
-        .await
-        .context("读取官方发布信息失败，请检查网络或手动导入")?;
-    let data = read_body(response, 2 * 1024 * 1024)
-        .await
-        .context("读取官方发布信息失败")?;
-    let release: Release = serde_json::from_slice(&data).context("无法读取内核发布信息")?;
+    let release: Release = github::release(&client, REPO, endpoint).await?;
     let (asset, version) = release.select(channel, std::env::consts::OS, std::env::consts::ARCH)?;
-    // Build the URL from the validated version and platform. Never accept a
-    // download host from a settings file, subscription or release description.
-    let url = format!(
-        "https://github.com/MetaCubeX/mihomo/releases/download/{}/{}",
-        release.tag_name, asset.name
-    );
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| e.without_url())
-        .context("内核下载失败，请检查网络或手动导入")?;
-    let file = receive(response, asset, tempfile::tempfile_in(dir)?).await?;
+    let file = github::download(
+        &client,
+        REPO,
+        &release.tag_name,
+        asset,
+        tempfile::tempfile_in(dir)?,
+        |_| {},
+    )
+    .await?;
     Ok((file, version.to_owned()))
 }
 
@@ -223,7 +154,7 @@ fn unpack(file: File, dir: &Path) -> Result<TempPath> {
         let mut found = false;
         for i in 0..zip.len() {
             let mut entry = zip.by_index(i)?;
-            if !entry.is_file() || !entry.name().to_ascii_lowercase().ends_with(".exe") {
+            if !entry.is_file() || !entry.name()?.to_ascii_lowercase().ends_with(".exe") {
                 continue;
             }
             ensure!(
@@ -370,30 +301,6 @@ mod tests {
         }
         assert!(!version_matches(Core::Stable, "alpha-1234567"));
         assert!(!version_matches(Core::Alpha, "alpha-smart-1234567"));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn check_length_and_digest_before_extraction() -> Result<()> {
-        let request = |bytes: &'static str| reqwest::Response::from(hyper::Response::new(bytes));
-        let mut archive = asset("official".into());
-        let mut verified = receive(request("abc"), &archive, tempfile::tempfile()?).await?;
-        let mut data = String::new();
-        verified.read_to_string(&mut data)?;
-        assert_eq!(data, "abc");
-        for invalid in ["ab", "abcd", "xyz"] {
-            assert!(
-                receive(request(invalid), &archive, tempfile::tempfile()?)
-                    .await
-                    .is_err()
-            );
-        }
-        archive.digest = None;
-        assert!(
-            receive(request("abc"), &archive, tempfile::tempfile()?)
-                .await
-                .is_err()
-        );
         Ok(())
     }
 

@@ -86,6 +86,10 @@ pub enum Action {
     Check,
     InstallCore(Core, Option<PathBuf>),
     CancelCoreInstall,
+    CheckAppUpdate,
+    DownloadAppUpdate,
+    CancelAppUpdate,
+    InstallAppUpdate(String),
     SystemProxy(bool),
     Change(Change),
     View(Option<Page>),
@@ -134,6 +138,8 @@ pub struct Log {
 }
 
 pub enum Event {
+    AppUpdate(super::update::State),
+    RestartApp,
     Approval(Option<(u64, String)>),
     Ready(Status),
     Editor(Editor),

@@ -3,6 +3,7 @@ use crate::engine::{
     api::{Connections, Proxies, Rule, Speed, Summary},
     events::{Editor, Event, Log, Provider, Status},
     service::Client,
+    update::State as UpdateState,
     usage::{Dimension, Range, Report},
 };
 use std::{
@@ -39,6 +40,7 @@ pub(crate) struct State {
     pub counts: Signal<(Option<usize>, Option<usize>)>,
     pub(super) panel: Signal<Option<Panel>>,
     pub status: Signal<Option<Status>>,
+    pub app_update: Signal<UpdateState>,
     pub approval: Signal<Option<(u64, String)>>,
     pub offline: Signal<bool>,
     pub busy: Signal<bool>,
@@ -86,6 +88,7 @@ impl State {
             counts: signal((None, None)),
             panel: live(None),
             status: live(None),
+            app_update: signal(UpdateState::Idle),
             approval: signal(None),
             offline: signal(false),
             busy: signal(false),
@@ -119,18 +122,29 @@ impl State {
     }
     // Normal app quits must finish cleanup before NSH's short termination grace period.
     pub fn quit(self) {
+        self.exit(false);
+    }
+    fn exit(self, restart: bool) {
         if self.quitting.get_untracked() {
             return;
         }
         self.quitting.set(true);
         self.busy.set(true);
-        self.notify("正在停止内核并保存数据…");
+        self.notify(if restart {
+            "更新已安装，正在重启…"
+        } else {
+            "正在停止内核并保存数据…"
+        });
         let client = self.client.get();
         spawn(async move {
             if let Some(client) = client {
                 client.shutdown().await;
             }
-            quit()
+            if restart {
+                nsh_core::element::desktop::restart()
+            } else {
+                quit()
+            }
         });
     }
     pub fn show(self) {
@@ -243,6 +257,16 @@ impl State {
     }
     pub fn receive(self, event: Event) {
         match event {
+            Event::AppUpdate(state) => {
+                if let UpdateState::Available { tag, .. } | UpdateState::Manual { tag, .. } = &state
+                    && self.page.get_untracked() != Page::Settings
+                    && self.notice.with_untracked(Option::is_none)
+                {
+                    self.notify(format!("发现新版本 {tag}，请到「应用设置 → 软件更新」查看"));
+                }
+                self.app_update.set(state);
+            }
+            Event::RestartApp => self.exit(true),
             Event::Approval(request) => {
                 if request.is_some() {
                     self.show();
@@ -378,9 +402,11 @@ impl State {
                 self.panel.set(Some(Panel::Edit(editor)));
             }
             Event::Exited => {
-                self.offline.set(true);
                 self.client.replace(None);
-                self.busy.set(false);
+                if !self.quitting.get_untracked() {
+                    self.offline.set(true);
+                    self.busy.set(false);
+                }
             }
         }
     }

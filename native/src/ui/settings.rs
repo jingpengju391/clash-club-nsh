@@ -424,6 +424,60 @@ fn login(s: State) -> View {
     )
 }
 
+pub(super) fn updates(s: State) -> View {
+    use crate::engine::update::{State as Update, VERSION, releases_url};
+    section("软件更新")
+        .child(flag(s, "启动时检查更新", "每次启动仅检查一次 GitHub 正式版，不自动下载", "autoCheckUpdate", true))
+        .child(dynamic(move || {
+            let state = s.app_update.get();
+            let message = match &state {
+                Update::Idle => format!("当前版本 v{VERSION}"),
+                Update::Checking => "正在检查 GitHub 发布页…".to_owned(),
+                Update::Current => format!("当前版本 v{VERSION}，暂无更新"),
+                Update::Available { tag, size } => format!("v{VERSION} → {tag}  ·  {}", bytes(*size)),
+                Update::Manual { tag, reason } => format!("发现 {tag}。{reason}"),
+                Update::Downloading(percent) => format!("正在下载更新  {percent}%"),
+                Update::Staging => "校验已通过，正在准备安装…".to_owned(),
+                Update::Ready(tag) => format!("{tag} 已就绪"),
+                Update::Installing => "正在停止内核并安装更新…".to_owned(),
+                Update::Failed(reason) => format!("更新失败。{reason}"),
+            };
+            let color = if matches!(state, Update::Failed(_)) { danger() } else { ink() };
+            let mut actions = row().flex_wrap();
+            match state {
+                Update::Checking | Update::Downloading(_) | Update::Staging => {
+                    actions = actions.child(button("取消更新", move || s.send(Action::CancelAppUpdate)));
+                }
+                Update::Ready(tag) => {
+                    actions = actions
+                        .child(primary_button("安装并重启", move || s.confirm(
+                            format!("安装 {tag} 并重启"),
+                            "安装时会关闭系统代理并停止内核，连接将中断。订阅与设置会保留，重启后按启动设置运行内核。",
+                            Action::InstallAppUpdate(tag.clone()),
+                        )).disabled(move || s.busy.get()))
+                        .child(button("丢弃更新", move || s.send(Action::CancelAppUpdate)));
+                }
+                Update::Installing => {}
+                _ => {
+                    if matches!(state, Update::Available { .. }) {
+                        actions = actions.child(primary_button("下载更新", move || s.send(Action::DownloadAppUpdate)));
+                    }
+                    actions = actions.child(button("检查更新", move || s.send(Action::CheckAppUpdate)));
+                }
+            }
+            view().gap_2()
+                .child(label(message).text_color(color))
+                .child(actions.child(button("GitHub 发布页", move || {
+                    spawn(async move {
+                        let url = releases_url();
+                        if !open_url(url.clone()).await {
+                            s.error(format!("无法打开浏览器，请访问 {url}"));
+                        }
+                    });
+                })))
+        }))
+}
+
 fn settings(s: State) -> View {
     let location = s.status.with(|v| v.as_ref().unwrap().root.clone());
     scrolled(stack()
@@ -435,6 +489,7 @@ fn settings(s: State) -> View {
             .child(flag(s,"流量记录","在本地保存域名、进程与流量统计，最长 31 天","enableTrafficLogger",true))
             .child(flag(s,"切换节点时关闭连接","让已有连接重新选择出口","autoCloseConnection",true))
             .child(flag(s,"仅关闭对应代理组的连接","在切换节点时生效","autoCloseConnectionOnlyGroup",true)))
+        .child(updates(s))
         .child(mcp::settings(s))
         .child(section("数据与备份")
             .child(secondary(location.display().to_string()))

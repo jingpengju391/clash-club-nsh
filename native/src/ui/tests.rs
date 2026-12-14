@@ -150,6 +150,61 @@ fn fixture(width: f32, height: f32) -> Headless {
 }
 
 #[test]
+fn app_updates_are_available_in_settings() -> Result<(), String> {
+    let mut app = fixture(1120., 900.);
+    app.wait_for("停止内核")?;
+    app.press("label:应用设置")?;
+    app.wait_for("软件更新")?;
+    app.wait_for("启动时检查更新")?;
+    app.wait_for("GitHub 发布页")?;
+    app.press("检查更新")?;
+    app.wait_for("后台服务没有启动")?;
+    Ok(())
+}
+
+#[component]
+fn UpdateFixture() -> impl IntoElement {
+    use crate::engine::update::State as Update;
+    let s = State::new();
+    s.page.set(Page::Settings);
+    s.receive(Event::AppUpdate(Update::Downloading(35)));
+    view()
+        .child(button("模拟下载完成", move || {
+            s.receive(Event::AppUpdate(Update::Ready("v3.1.0".into())));
+        }))
+        .child(button("模拟安装完成", move || {
+            s.receive(Event::RestartApp)
+        }))
+        .child(dynamic(move || {
+            if let Some(panel) = s.panel.get() {
+                forms::panel(s, panel)
+            } else {
+                settings::updates(s)
+            }
+        }))
+}
+
+#[test]
+fn ready_update_waits_for_confirmation_and_can_be_dismissed() -> Result<(), String> {
+    let mut app = Headless::start(EngineConfig::new(Root::of::<UpdateFixture>())).unwrap();
+    app.wait_for("取消更新")?;
+    app.wait_for("正在下载更新  35%")?;
+    app.press("模拟下载完成")?;
+    app.press("安装并重启")?;
+    app.wait_for("安装 v3.1.0 并重启")?;
+    app.wait_for("确认安装并重启")?;
+    app.press("返回")?;
+    app.wait_for("丢弃更新")?;
+    let restart = nsh_core::Command::Desktop(Box::new(nsh_core::desktop::DesktopCommand::Restart));
+    assert!(!app.screen().sent(&restart));
+    app.press("模拟安装完成")?;
+    app.wait_until("请求重启应用", Duration::from_secs(1), |screen| {
+        screen.sent(&restart)
+    })?;
+    Ok(())
+}
+
+#[test]
 fn proxy_grid_uses_available_width() -> Result<(), String> {
     for (w, h, cols) in [
         (892., 600., 2),

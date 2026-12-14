@@ -134,10 +134,11 @@ pub fn import_zip(data: &[u8], old: &Catalog) -> Result<Draft> {
     let mut names = HashSet::new();
     for i in 0..zip.len() {
         let f = zip.by_index(i)?;
-        if !f.is_file() || !allowed(f.name()) {
+        let name = f.name()?;
+        if !f.is_file() || !allowed(&name) {
             continue;
         }
-        let name = f.name().to_owned();
+        let name = name.into_owned();
         ensure!(names.insert(name.to_ascii_lowercase()), "备份包含重名文件");
         ensure!(
             f.enclosed_name().is_some() && !f.is_symlink(),
@@ -195,6 +196,7 @@ fn restore(old: &Catalog, mut c: Catalog, mut changes: Changes) -> Result<Draft>
         c.app[key] = json!(false)
     }
     for key in [
+        "autoCheckUpdate",
         "mcpToken",
         "webdavUrl",
         "webdavDir",
@@ -298,6 +300,7 @@ mod tests {
             "rules:\n  - MATCH,DIRECT\n".into(),
         )?;
         d.catalog.control["tun"]["enable"] = json!(true);
+        d.catalog.app["autoCheckUpdate"] = json!(true);
         d.catalog.app["mcpEnabled"] = json!(true);
         d.catalog.app["mcpToken"] = json!("omitted");
         d.save_indices(&old)?;
@@ -307,6 +310,7 @@ mod tests {
         assert_eq!(restored.catalog.current(), id);
         assert_eq!(restored.catalog.item(Kind::Profile, &id)?["custom"], true);
         assert_eq!(restored.catalog.app["mcpEnabled"], false);
+        assert_eq!(restored.catalog.app["autoCheckUpdate"], false);
         assert!(restored.catalog.app["mcpToken"].is_null());
         assert_eq!(restored.catalog.control["tun"]["enable"], false);
         assert_eq!(restored.compile(&ws)?["rules"][0], "MATCH,DIRECT");

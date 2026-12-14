@@ -39,7 +39,15 @@
 
 TUN 需要内核已有相应的系统权限。系统代理助手只负责代理设置。应用不自动提权。若其他应用正在接管系统代理，请先关闭它。
 
-目前使用中文界面。旧版的插件与凭据库、悬浮窗、多语言和应用自动升级尚未迁入。可继续使用 Electron 版处理这些功能。原生版不会自动导入旧版账号或修改其他客户端文件。
+目前使用中文界面。旧版的插件与凭据库、悬浮窗和多语言尚未迁入。可继续使用 Electron 版处理这些功能。原生版不会自动导入旧版账号或修改其他客户端文件。
+
+### 软件更新
+
+在「应用设置 → 软件更新」点击「检查更新」。应用从 [GitHub Releases](https://github.com/kalicyh/clash-party-nsh/releases/latest) 读取最新正式版，只接受高于当前版本的 `vX.Y.Z` 标签。「启动时检查更新」默认关闭，开启后每次启动检查一次。检查不需要 GitHub 令牌，不会自动下载或安装。
+
+1. 发现新版本后，点击「下载更新」。应用根据系统和处理器选择压缩包，核对文件大小和同名 `.sha256` 文件，校验通过后解压。下载期间可取消。
+2. 点击「安装并重启」并确认。应用会关闭自己设置的系统代理、停止内核并保存数据。重启后按启动设置运行内核。内置 Smart 随软件更新，数据目录中的订阅、设置和另行安装的内核会保留。
+3. 便携版、开发目录、只读目录或含额外文件的安装目录请通过「GitHub 发布页」手动更新。退出应用后将新包解压到独立目录，保留原数据。使用便携版时，将 `PORTABLE` 和 `data-native` 一并迁到新程序旁。
 
 ### 内核与代理组
 
@@ -132,7 +140,7 @@ git push origin mod
 git push origin HEAD:refs/tags/v3.0.0
 ```
 
-GitHub Actions 在 macOS Apple Silicon、Windows x64 和 Linux x64 上分别运行检查和离线测试，用 Smart 验证两种自动覆写设置下的合成配置，再打包。三个任务都成功后，发布任务核对压缩包、SHA-256 和标签指向，创建包含三个压缩包及三个同名 `.sha256` 文件的 GitHub Release。无需配置订阅。若远程标签已用于其他提交，请使用新版本号。
+GitHub Actions 在 macOS Apple Silicon、Windows x64 和 Linux x64 上分别运行检查和离线测试，用 Smart 验证两种自动覆写设置下的合成配置与 GeoIP 数据加载，再打包。三个任务都成功后，发布任务核对压缩包、SHA-256 和标签指向，创建包含三个压缩包及三个同名 `.sha256` 文件的 GitHub Release。无需配置订阅。若远程标签已用于其他提交，请使用新版本号。
 
 涉及原生版的拉取请求和 `mod` 分支推送只执行检查和离线测试。手动运行 NSH Rust 只上传 Actions 构建产物。GitHub 的[手动运行入口](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch)要求默认分支也包含该工作流。旧版 [Electron Dev](../.github/workflows/build.yml) 只在分支上手动运行，沿用 `dev` 预发布流程。
 
