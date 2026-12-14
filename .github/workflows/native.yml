@@ -1,0 +1,73 @@
+name: NSH Rust
+
+on:
+  pull_request:
+    paths:
+      - native/**
+      - scripts/native.mjs
+      - scripts/prepare.mjs
+      - package.json
+      - nub.lock
+      - resources/icon.png
+      - .github/workflows/native.yml
+  push:
+    branches: [mod]
+    paths:
+      - native/**
+      - scripts/native.mjs
+      - scripts/prepare.mjs
+      - package.json
+      - nub.lock
+      - resources/icon.png
+      - .github/workflows/native.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - name: Set up Nub and Node.js
+        uses: nubjs/setup-nub@8c7bade1432a9acf9a7ad169aa7288713d046161 # v0.6.2
+        with:
+          nub-version: '0.11.4'
+          node-version: 22
+          cache: false
+      - name: Install GTK 4
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev unzip
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - name: Format and lint
+        run: nub run check:native
+      - name: Offline tests
+        run: nub run test:native
+      - name: Package native build
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          nub run prepare:native
+          cargo +stable test --locked --manifest-path native/Cargo.toml --test aggregate -- --ignored --exact packaged_cores_accept_generated_providers
+          nub run build
+      - name: Upload native package and checksum
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v6
+        with:
+          name: clash-party-native-${{ matrix.os }}
+          path: |
+            dist/native/*.zip
+            dist/native/*.tar.gz
+            dist/native/*.sha256
+          if-no-files-found: error
+          compression-level: 0

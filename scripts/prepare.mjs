@@ -1,20 +1,26 @@
 import fs from 'fs'
-import AdmZip from 'adm-zip'
 import path from 'path'
+import { pipeline } from 'node:stream/promises'
 import zlib from 'zlib'
-import { extract } from 'tar'
-import { execSync } from 'child_process'
+import { execFileSync, execSync } from 'child_process'
 
 const cwd = process.cwd()
 const TEMP_DIR = path.join(cwd, 'node_modules/.temp')
 const platform = process.platform
+const nativeOnly = process.argv.includes('--native')
+
+// The native build can run from a fresh checkout without JavaScript dependencies.
+async function openZip(file) {
+  const { default: AdmZip } = await import('adm-zip')
+  return new AdmZip(file)
+}
 
 // 目标架构解析优先级：命令行参数 > npm_config_arch 环境变量 > 当前进程架构
 // CI 交叉编译（如 ubuntu x64 宿主构建 arm64 包）时，若参数未传递到位，
 // 会误用宿主机的 x64 架构下载 sidecar，导致 arm64 包内混入 x64 二进制
 const SUPPORTED_ARCHS = ['x64', 'ia32', 'arm64']
 function resolveTargetArch() {
-  const args = process.argv.slice(2)
+  const args = process.argv.slice(2).filter((arg) => arg !== '--native')
   if (args.length !== 0) {
     return args[0].replace('--', '')
   }
@@ -25,6 +31,14 @@ function resolveTargetArch() {
   return process.arch
 }
 const arch = resolveTargetArch()
+
+async function fetchVersion(url) {
+  const response = await fetch(url)
+  if (!response.ok) throw new Error(`Version lookup failed (${response.status}) for "${url}"`)
+  const version = (await response.text()).trim()
+  if (!/^[a-z0-9][a-z0-9._+-]*$/i.test(version)) throw new Error(`Invalid version from "${url}"`)
+  return version
+}
 
 /* ======= mihomo alpha======= */
 const MIHOMO_ALPHA_VERSION_URL =
@@ -42,19 +56,8 @@ const MIHOMO_ALPHA_MAP = {
   'linux-arm64': 'mihomo-linux-arm64'
 }
 
-// Fetch the latest alpha release version from the version.txt file
 async function getLatestAlphaVersion() {
-  try {
-    const response = await fetch(MIHOMO_ALPHA_VERSION_URL, {
-      method: 'GET'
-    })
-    let v = await response.text()
-    MIHOMO_ALPHA_VERSION = v.trim() // Trim to remove extra whitespaces
-    console.log(`Latest alpha version: ${MIHOMO_ALPHA_VERSION}`)
-  } catch (error) {
-    console.error('Error fetching latest alpha version:', error.message)
-    process.exit(1)
-  }
+  MIHOMO_ALPHA_VERSION = await fetchVersion(MIHOMO_ALPHA_VERSION_URL)
 }
 
 /* ======= mihomo smart ======= */
@@ -74,17 +77,7 @@ const MIHOMO_SMART_MAP = {
 }
 
 async function getLatestSmartVersion() {
-  try {
-    const response = await fetch(MIHOMO_SMART_VERSION_URL, {
-      method: 'GET'
-    })
-    let v = await response.text()
-    MIHOMO_SMART_VERSION = v.trim() // Trim to remove extra whitespaces
-    console.log(`Latest smart version: ${MIHOMO_SMART_VERSION}`)
-  } catch (error) {
-    console.error('Error fetching latest smart version:', error.message)
-    process.exit(1)
-  }
+  MIHOMO_SMART_VERSION = await fetchVersion(MIHOMO_SMART_VERSION_URL)
 }
 
 /* ======= mihomo release ======= */
@@ -103,19 +96,8 @@ const MIHOMO_MAP = {
   'linux-arm64': 'mihomo-linux-arm64'
 }
 
-// Fetch the latest release version from the version.txt file
 async function getLatestReleaseVersion() {
-  try {
-    const response = await fetch(MIHOMO_VERSION_URL, {
-      method: 'GET'
-    })
-    let v = await response.text()
-    MIHOMO_VERSION = v.trim() // Trim to remove extra whitespaces
-    console.log(`Latest release version: ${MIHOMO_VERSION}`)
-  } catch (error) {
-    console.error('Error fetching latest release version:', error.message)
-    process.exit(1)
-  }
+  MIHOMO_VERSION = await fetchVersion(MIHOMO_VERSION_URL)
 }
 
 /*
@@ -196,10 +178,9 @@ async function resolveSidecar(binInfo) {
   const sidecarPath = path.join(sidecarDir, targetFile)
 
   fs.mkdirSync(sidecarDir, { recursive: true })
-  if (fs.existsSync(sidecarPath)) {
-    fs.rmSync(sidecarPath)
-  }
-  const tempDir = path.join(TEMP_DIR, name)
+  const tempDir = nativeOnly
+    ? fs.mkdtempSync(path.join(sidecarDir, '.prepare-'))
+    : path.join(TEMP_DIR, name)
   const tempZip = path.join(tempDir, zipFile)
   const tempExe = path.join(tempDir, exeFile)
 
@@ -210,15 +191,17 @@ async function resolveSidecar(binInfo) {
     }
 
     if (zipFile.endsWith('.zip')) {
-      const zip = new AdmZip(tempZip)
-      zip.getEntries().forEach((entry) => {
-        console.log(`[DEBUG]: "${name}" entry name`, entry.entryName)
-      })
-      zip.extractAllTo(tempDir, true)
+      if (nativeOnly) {
+        // Windows ships bsdtar, also used to create the native ZIP.
+        execFileSync('tar', ['-xf', tempZip, '-C', tempDir, exeFile])
+      } else {
+        const zip = await openZip(tempZip)
+        zip.extractAllTo(tempDir, true)
+      }
       fs.renameSync(tempExe, sidecarPath)
       console.log(`[INFO]: "${name}" unzip finished`)
     } else if (zipFile.endsWith('.tgz')) {
-      // tgz
+      const { extract } = await import('tar')
       fs.mkdirSync(tempDir, { recursive: true })
       await extract({
         cwd: tempDir,
@@ -237,30 +220,14 @@ async function resolveSidecar(binInfo) {
         throw new Error(`Expected file not found in ${tempDir}`)
       }
     } else {
-      // gz
-      const readStream = fs.createReadStream(tempZip)
-      const writeStream = fs.createWriteStream(sidecarPath)
-      await new Promise((resolve, reject) => {
-        const onError = (error) => {
-          console.error(`[ERROR]: "${name}" gz failed:`, error.message)
-          reject(error)
-        }
-        readStream
-          .pipe(zlib.createGunzip().on('error', onError))
-          .pipe(writeStream)
-          .on('finish', () => {
-            console.log(`[INFO]: "${name}" gunzip finished`)
-            fs.chmodSync(sidecarPath, 0o755)
-            console.log(`[INFO]: "${name}" chmod binary finished`)
-            resolve()
-          })
-          .on('error', onError)
-      })
+      await pipeline(
+        fs.createReadStream(tempZip),
+        zlib.createGunzip(),
+        fs.createWriteStream(tempExe)
+      )
+      fs.chmodSync(tempExe, 0o755)
+      fs.renameSync(tempExe, sidecarPath)
     }
-  } catch (err) {
-    // 需要删除文件
-    fs.rmSync(sidecarPath, { force: true })
-    throw err
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true })
   }
@@ -275,20 +242,13 @@ async function resolveResource(binInfo) {
   const resDir = path.join(cwd, 'extra', 'files')
   const targetPath = path.join(resDir, file)
 
-  if (fs.existsSync(targetPath)) {
-    fs.rmSync(targetPath)
-  }
-
   fs.mkdirSync(resDir, { recursive: true })
   await downloadFile(downloadURL, targetPath)
 
   console.log(`[INFO]: ${file} finished`)
 }
 
-/**
- * download file and save to `path`
- */
-async function downloadFile(url, path) {
+async function downloadFile(url, target) {
   const response = await fetch(url, {
     method: 'GET',
     headers: { 'Content-Type': 'application/octet-stream' }
@@ -296,8 +256,16 @@ async function downloadFile(url, path) {
   if (!response.ok) {
     throw new Error(`download failed: ${response.status} ${response.statusText} for "${url}"`)
   }
-  const buffer = await response.arrayBuffer()
-  fs.writeFileSync(path, new Uint8Array(buffer))
+  // Keep working assets available until their replacements are fully downloaded.
+  const staging = fs.mkdtempSync(path.join(path.dirname(target), '.download-'))
+  try {
+    const file = path.join(staging, 'payload')
+    await pipeline(response.body, fs.createWriteStream(file))
+    if (!fs.statSync(file).size) throw new Error(`Empty download for "${url}"`)
+    fs.renameSync(file, target)
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true })
+  }
 
   console.log(`[INFO]: download finished "${url}"`)
 }
@@ -444,7 +412,7 @@ const resolveMonitor = async () => {
       `https://github.com/mihomo-party-org/mihomo-party-run/releases/download/monitor/${arch}.zip`,
       tempZip
     )
-    const zip = new AdmZip(tempZip)
+    const zip = await openZip(tempZip)
     const resDir = path.join(cwd, 'extra', 'files')
     const targetPath = path.join(resDir, 'TrafficMonitor')
     fs.rmSync(targetPath, { recursive: true, force: true })
@@ -481,7 +449,7 @@ const resolveSubstoreFrontend = async () => {
       'https://github.com/sub-store-org/Sub-Store-Front-End/releases/latest/download/dist.zip',
       tempZip
     )
-    const zip = new AdmZip(tempZip)
+    const zip = await openZip(tempZip)
     const resDir = path.join(cwd, 'extra', 'files')
     const extractedDistPath = path.join(resDir, 'dist')
     const targetPath = path.join(resDir, 'sub-store-frontend')
@@ -509,7 +477,7 @@ const resolveFont = async () => {
   console.log(`[INFO]: NotoColorEmoji.ttf finished`)
 }
 
-const tasks = [
+const coreTasks = [
   {
     name: 'mihomo-alpha',
     func: () => getLatestAlphaVersion().then(() => resolveSidecar(MihomoAlpha())),
@@ -529,7 +497,9 @@ const tasks = [
   { name: 'metadb', func: resolveMetadb, retry: 5 },
   { name: 'geosite', func: resolveGeosite, retry: 5 },
   { name: 'geoip', func: resolveGeoIP, retry: 5 },
-  { name: 'asn', func: resolveASN, retry: 5 },
+  { name: 'asn', func: resolveASN, retry: 5 }
+]
+const electronTasks = [
   { name: 'bundlemrs', func: resolveBundleMRS, retry: 5 },
   {
     name: 'font',
@@ -568,7 +538,11 @@ const tasks = [
     func: resolve7zip,
     retry: 5,
     winOnly: true
-  },
+  }
+]
+const tasks = [
+  ...coreTasks,
+  ...(nativeOnly ? [] : electronTasks),
   {
     name: 'helper',
     func: resolveHelper,
@@ -596,6 +570,7 @@ async function runTask() {
           console.log(`[WARN]: Optional task::${task.name} failed, skipping...`)
           break
         } else {
+          tasks.length = 0
           throw err
         }
       }
@@ -604,5 +579,7 @@ async function runTask() {
   return runTask()
 }
 
-runTask()
-runTask()
+// Drain the other worker before cleanup, even when a download exhausts retries.
+const results = await Promise.allSettled([runTask(), runTask()])
+const failure = results.find((result) => result.status === 'rejected')
+if (failure) throw failure.reason

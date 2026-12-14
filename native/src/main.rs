@@ -1,0 +1,32 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
+#[cfg(target_os = "linux")]
+use nsh_platform_linux as platform;
+#[cfg(target_os = "macos")]
+use nsh_platform_macos as platform;
+#[cfg(target_os = "windows")]
+use nsh_platform_windows as platform;
+
+fn main() -> impl std::process::Termination {
+    let meta: serde_json::Value =
+        serde_json::from_str(include_str!("../nsh.json")).expect("invalid embedded manifest");
+    let root = platform::Root::of::<clash_party_native::App>()
+        .app_id(meta["id"].as_str().unwrap())
+        .capabilities_json(&meta["capabilities"].to_string())
+        .application_json(&meta["application"].to_string());
+    platform::run_app(
+        platform::AppSource::Rust(root),
+        platform::AppOptions {
+            title: "Clash Party".into(),
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            app_id: meta["id"].as_str().unwrap().into(),
+            #[cfg(target_os = "windows")]
+            icon: std::env::current_exe()
+                .ok()
+                .map(|p| p.with_file_name("icon.ico"))
+                .filter(|p| p.is_file()),
+            size: (1120, 740),
+            ..Default::default()
+        },
+    )
+}

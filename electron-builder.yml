@@ -16,6 +16,7 @@ extraResources:
     to: ''
     filter:
       - '**/*'
+      - '!sub-store{,/**}'
       - '!**/.DS_Store'
       - '!**/Thumbs.db'
       - '!**/*.map'

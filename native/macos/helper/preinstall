@@ -1,0 +1,10 @@
+#!/bin/sh
+# An existing service may belong to another Clash Party installation.
+set -eu
+[ "$3" = "/" ] || exit 1
+for name in /Library/PrivilegedHelperTools/party.mihomo.helper /Library/LaunchDaemons/party.mihomo.helper.plist; do
+  if [ -e "$name" ] || [ -L "$name" ]; then
+    echo "Clash Party Helper is already installed. This package does not replace it." >&2
+    exit 1
+  fi
+done

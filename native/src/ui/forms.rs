@@ -1,0 +1,609 @@
+use super::*;
+use crate::{
+    config::wireguard::{self, Fields, Peer},
+    storage,
+};
+use anyhow::{Context, Result};
+use library::pick;
+
+pub(super) fn content(
+    s: State,
+    title: impl Into<String>,
+    action: impl IntoElement,
+    body: impl IntoElement,
+) -> View {
+    view()
+        .flex_1()
+        .gap_4()
+        .on_key_down(move |e: &KeyEvent| {
+            if e.key.as_str() == "Escape" {
+                s.close()
+            }
+        })
+        .child(
+            row()
+                .child(button("返回", move || s.close()))
+                .child(heading(title.into()).text_size(px(19.)).flex_1().truncate())
+                .child(action),
+        )
+        .child(body)
+}
+
+pub(super) fn panel(s: State, panel: Panel) -> View {
+    match panel {
+        Panel::Add(kind) => add(s, kind),
+        Panel::Aggregate(id) => aggregate::panel(s, id),
+        Panel::Local(list) => local::panel(s, list),
+        Panel::Edit(editor) => {
+            let title = match &editor.document {
+                Document::App => "应用配置",
+                Document::Profile(_) => "订阅配置",
+                Document::Override(_) => "覆写配置",
+                Document::Rules(_) => "规则覆写",
+                Document::Control => "内核配置",
+                Document::Runtime => "运行配置",
+            };
+            if editor.document == Document::Runtime {
+                return detail(s, title.into(), editor.text);
+            }
+            let hint = match &editor.document {
+                Document::Rules(_) => {
+                    "使用 prepend、append 和 delete 调整规则。带位置的规则示例为 '1,MATCH,DIRECT'。"
+                }
+                Document::Profile(_) => {
+                    "编辑本地 YAML。远程订阅更新会覆盖此文件，长期修改建议使用覆写。"
+                }
+                Document::Override(_) => {
+                    "YAML 支持 +rules、proxies+ 和 dns!。JavaScript 需要提供 main(config)。"
+                }
+                _ => "保存时将检查 YAML 格式。正在运行的内核会先校验，再应用新配置。",
+            };
+            content(
+                s,
+                title,
+                primary_button("保存", move || {
+                    let mut change = editor.clone();
+                    change.text = s.draft.get_untracked();
+                    s.change(Change::Write(change))
+                })
+                .disabled(move || s.busy.get()),
+                view()
+                    .flex_1()
+                    .gap_3()
+                    .child(secondary(hint))
+                    .child(area(title, "YAML", s.draft)),
+            )
+        }
+        Panel::Source(kind, id) => source(s, kind, id),
+        Panel::Rename(kind, id) => content(
+            s,
+            "重命名",
+            primary_button("保存", move || {
+                s.change(Change::Rename(kind, id.clone(), s.name.get_untracked()))
+            }),
+            card().child(field("名称", "请输入名称", s.name, false)),
+        ),
+        Panel::Confirm {
+            title,
+            message,
+            action,
+        } => content(
+            s,
+            title,
+            destructive("确认操作", move || {
+                s.close();
+                s.send(action.clone())
+            }),
+            card().child(label(message)),
+        ),
+        Panel::Detail(title, text) => detail(s, title, text),
+        Panel::WebDav => webdav(s),
+        Panel::WireGuard => wg(s),
+    }
+}
+
+fn detail(s: State, title: String, body: String) -> View {
+    let value = signal(body);
+    content(
+        s,
+        title,
+        button("复制", move || {
+            let text = value.get_untracked();
+            spawn(async move {
+                let _ = set_clipboard_text(text).await;
+                s.notify("已复制")
+            });
+        }),
+        view().flex_1().gap_2().child(secondary("只读")).child(
+            view().flex_1().bg(surface()).p_3().rounded(px(12.)).child(
+                nsh_base::input()
+                    .multiline(true)
+                    .label("详细内容")
+                    .readonly(true)
+                    .value(move || value.get())
+                    .flex_1()
+                    .w_full()
+                    .text_size(px(13.))
+                    .text_color(ink())
+                    .font_family("monospace"),
+            ),
+        ),
+    )
+}
+
+fn source(s: State, kind: Kind, id: String) -> View {
+    let status = s.status.get_untracked().unwrap();
+    let Ok(item) = status.config.item(kind, &id) else {
+        return content(s, "订阅设置", view(), secondary("配置已删除"));
+    };
+    let field_value = |k| signal(string(item, k).to_owned());
+    let address = field_value("url");
+    let auth = field_value("authToken");
+    let agent = field_value("userAgent");
+    let identity = field_value("ageSecretKey");
+    let via = signal(item["useProxy"] == true);
+    let update = signal(item["autoUpdate"] == true);
+    let fixed = signal(item["allowFixedInterval"] == true);
+    let minutes = signal(item["interval"].as_u64().unwrap_or_default().to_string());
+    let timeout = signal(
+        item["updateTimeout"]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .unwrap_or(30)
+            .to_string(),
+    );
+    let save = move || {
+        let Ok(mins) = minutes.get_untracked().parse::<u32>() else {
+            s.error("请填写更新间隔".into());
+            return;
+        };
+        if mins > 35791 || mins == 0 && update.get_untracked() {
+            s.error("自动更新间隔应为 1 至 35791 分钟".into());
+            return;
+        }
+        let Some(secs) = timeout
+            .get_untracked()
+            .parse::<u16>()
+            .ok()
+            .filter(|s| (1..=300).contains(s))
+        else {
+            s.error("超时应为 1 至 300 秒".into());
+            return;
+        };
+        let patch = json!({"url":address.get_untracked().trim(),"authToken":auth.get_untracked(),"ageSecretKey":identity.get_untracked(),
+            "userAgent":agent.get_untracked(),"interval":mins,"updateTimeout":secs,"autoUpdate":update.get_untracked(),
+            "useProxy":via.get_untracked(),"allowFixedInterval":fixed.get_untracked()});
+        s.change(Change::Source(kind, id.clone(), status.revision, patch))
+    };
+    content(
+        s,
+        "订阅设置",
+        primary_button("保存", save),
+        scrolled(
+            stack()
+                .child(
+                    section("来源与认证")
+                        .child(field("配置地址", "https://…", address, true))
+                        .child(
+                            row()
+                                .child(
+                                    field("Authorization", "可选，完整请求头的值", auth, true)
+                                        .flex_1(),
+                                )
+                                .child(
+                                    field("User-Agent", "留空使用应用默认值", agent, false)
+                                        .flex_1(),
+                                ),
+                        )
+                        .child(when(
+                            move || kind == Kind::Profile,
+                            move || field("age 私钥", "可选，多个密钥用逗号分隔", identity, true),
+                        ))
+                        .child(secondary("保存后保留现有内容，下次更新时使用新设置。")),
+                )
+                .child(
+                    section("更新")
+                        .child(
+                            row()
+                                .child(field("更新间隔（分钟）", "60", minutes, false).flex_1())
+                                .child(field("下载超时（秒）", "30", timeout, false).flex_1()),
+                        )
+                        .child(setting(
+                            "自动更新",
+                            "应用运行期间按间隔更新",
+                            toggle(
+                                "自动更新",
+                                move || update.get(),
+                                move || update.update(|v| *v = !*v),
+                            ),
+                        ))
+                        .child(setting(
+                            "固定更新间隔",
+                            "忽略服务器提供的更新时间",
+                            toggle(
+                                "固定更新间隔",
+                                move || fixed.get(),
+                                move || fixed.update(|v| *v = !*v),
+                            ),
+                        ))
+                        .child(setting(
+                            "通过本地代理下载",
+                            "需要先启动内核",
+                            toggle(
+                                "通过本地代理下载",
+                                move || via.get(),
+                                move || via.update(|v| *v = !*v),
+                            ),
+                        )),
+                ),
+        ),
+    )
+}
+
+fn read_file(s: State, image: bool) {
+    pick(
+        s,
+        if image {
+            "选择 WireGuard 二维码"
+        } else {
+            "选择配置文件"
+        },
+        false,
+        move |path| {
+            spawn(async move {
+                let result =
+                    blocking(move || storage::read_limited(&path, storage::DOCUMENT_LIMIT)).await;
+                match result {
+                    Ok(Ok(data)) if image => s.send(Action::DecodeQr(data)),
+                    Ok(Ok(data)) => match String::from_utf8(data) {
+                        Ok(t) => s.draft.set(t),
+                        Err(_) => s.error("请使用 UTF-8 文本文件".into()),
+                    },
+                    Ok(Err(e)) => s.error(e.to_string()),
+                    Err(_) => s.error("读取文件失败".into()),
+                }
+            });
+        },
+    )
+}
+
+fn add(s: State, kind: Kind) -> View {
+    let profile = kind == Kind::Profile;
+    let remote = signal(profile);
+    let script = signal(false);
+    let via_proxy = signal(false);
+    let interval = signal("0".to_string());
+    let local = s.draft;
+    let address = signal(String::new());
+    let auth = blank();
+    let agent = blank();
+    let identity = blank();
+    let save = move || {
+        let mut item = json!({"name":s.name.get_untracked()});
+        if !profile {
+            item["ext"] = json!(if script.get_untracked() { "js" } else { "yaml" });
+            item["global"] = json!(s.global.get_untracked());
+        }
+        if remote.get_untracked() {
+            let url = address.get_untracked();
+            if crate::config::subscription::parse_url(&url).is_err() {
+                s.error("请输入 HTTP 或 HTTPS 地址".into());
+                return;
+            }
+            let Ok(mins) = interval.get_untracked().trim().parse::<u32>() else {
+                s.error("更新间隔请填写分钟数".into());
+                return;
+            };
+            if mins > 35791 {
+                s.error("更新间隔不能超过 35791 分钟".into());
+                return;
+            }
+            item["url"] = json!(url.trim());
+            if !agent.get_untracked().trim().is_empty() {
+                item["userAgent"] = json!(agent.get_untracked().trim());
+            }
+            if !auth.get_untracked().is_empty() {
+                item["authToken"] = json!(auth.get_untracked())
+            }
+            if profile && !identity.get_untracked().is_empty() {
+                item["ageSecretKey"] = json!(identity.get_untracked())
+            }
+            item["useProxy"] = json!(via_proxy.get_untracked());
+            item["interval"] = json!(mins);
+            item["autoUpdate"] = json!(mins > 0);
+            item["allowFixedInterval"] = json!(true);
+            s.send(Action::Fetch(kind, item));
+            s.notify("正在下载配置…");
+        } else {
+            s.change(Change::Add(kind, item, local.get_untracked()))
+        }
+    };
+    content(
+        s,
+        if profile {
+            "添加订阅"
+        } else {
+            "添加覆写"
+        },
+        primary_button("保存并检查", save).disabled(move || s.busy.get()),
+        view()
+            .flex_1()
+            .gap_3()
+            .child(
+                row()
+                    .child(chip(
+                        "远程地址",
+                        move || remote.get(),
+                        move || remote.set(true),
+                    ))
+                    .child(chip(
+                        "本地文件或粘贴",
+                        move || !remote.get(),
+                        move || remote.set(false),
+                    ))
+                    .child(when(
+                        move || !profile,
+                        move || {
+                            row()
+                                .child(chip(
+                                    "YAML",
+                                    move || !script.get(),
+                                    move || script.set(false),
+                                ))
+                                .child(chip(
+                                    "JavaScript",
+                                    move || script.get(),
+                                    move || script.set(true),
+                                ))
+                                .child(secondary("全局覆写"))
+                                .child(toggle(
+                                    "全局覆写",
+                                    move || s.global.get(),
+                                    move || s.global.update(|v| *v = !*v),
+                                ))
+                        },
+                    )),
+            )
+            .child(field("名称", "远程订阅留空时使用域名", s.name, false))
+            .child(
+                when(
+                    move || remote.get(),
+                    move || {
+                        scrolled(
+                            card()
+                                .child(field("配置地址", "https://…", address, true))
+                                .child(
+                                    row()
+                                        .child(
+                                            field(
+                                                "Authorization",
+                                                "可选，完整请求头的值",
+                                                auth,
+                                                true,
+                                            )
+                                            .flex_1(),
+                                        )
+                                        .child(when(
+                                            move || profile,
+                                            move || {
+                                                field(
+                                                    "age 私钥",
+                                                    "可选，多个密钥用逗号分隔",
+                                                    identity,
+                                                    true,
+                                                )
+                                                .flex_1()
+                                            },
+                                        )),
+                                )
+                                .child(
+                                    row()
+                                        .child(
+                                            field("User-Agent", "留空使用应用默认值", agent, false)
+                                                .flex_1(),
+                                        )
+                                        .child(
+                                            field(
+                                                "自动更新间隔（分钟）",
+                                                "0 表示仅手动更新",
+                                                interval,
+                                                false,
+                                            )
+                                            .flex_1(),
+                                        ),
+                                )
+                                .child(setting(
+                                    "通过本地代理下载",
+                                    "需要已启动的混合端口",
+                                    toggle(
+                                        "代理下载",
+                                        move || via_proxy.get(),
+                                        move || via_proxy.update(|v| *v = !*v),
+                                    ),
+                                )),
+                        )
+                    },
+                )
+                .otherwise(move || {
+                    view()
+                        .flex_1()
+                        .gap_2()
+                        .child(
+                            row()
+                                .child(secondary("配置内容"))
+                                .child(spacer())
+                                .child(button("读取文件", move || read_file(s, false))),
+                        )
+                        .child(area("配置内容", "粘贴配置内容", local))
+                }),
+            ),
+    )
+}
+
+#[derive(Clone, Copy)]
+struct PeerForm {
+    endpoint: Signal<String>,
+    key: Signal<String>,
+    shared: Signal<String>,
+    allowed: Signal<String>,
+    keep: Signal<String>,
+}
+fn blank() -> Signal<String> {
+    signal(String::new())
+}
+
+fn optional_number(s: Signal<String>) -> Result<Option<u16>> {
+    let text = s.get_untracked();
+    let t = text.trim();
+    if t.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(t.parse().context("请输入 0 至 65535 的整数")?))
+}
+impl PeerForm {
+    fn new() -> Self {
+        Self {
+            endpoint: blank(),
+            key: blank(),
+            shared: blank(),
+            allowed: blank(),
+            keep: blank(),
+        }
+    }
+    fn fields(&self) -> Result<Peer> {
+        Ok(Peer {
+            endpoint: self.endpoint.get_untracked(),
+            public_key: self.key.get_untracked(),
+            pre_shared_key: self.shared.get_untracked(),
+            allowed_ips: wireguard::list(&self.allowed.get_untracked()),
+            persistent_keepalive: optional_number(self.keep)?,
+            reserved: None,
+        })
+    }
+}
+
+fn paste(s: State) {
+    spawn(async move {
+        if let Some(img) = clipboard_image().await {
+            match fetch(img.url).await {
+                Ok(response) => s.send(Action::DecodeQr(response.body)),
+                Err(_) => s.error("无法读取剪贴板图片，请选择二维码文件".into()),
+            }
+        } else {
+            let text = clipboard_text().await;
+            if text.trim().is_empty() {
+                s.error("剪贴板中没有图片或配置文本".into())
+            } else {
+                s.manual.set(false);
+                s.draft.set(text);
+            }
+        }
+    });
+}
+
+fn wg(s: State) -> View {
+    let key = blank();
+    let addresses = blank();
+    let dns = blank();
+    let mtu = blank();
+    let peers = state::live(vec![PeerForm::new()]);
+    let owner = Owner::current();
+    let save = move || -> Result<()> {
+        let (default, fields) = if s.manual.get_untracked() {
+            (
+                "WireGuard".to_owned(),
+                Fields {
+                    private_key: key.get_untracked(),
+                    addresses: wireguard::list(&addresses.get_untracked()),
+                    dns: wireguard::list(&dns.get_untracked()),
+                    mtu: optional_number(mtu)?,
+                    udp: None,
+                    peers: peers.with_untracked(|v| {
+                        v.iter()
+                            .map(PeerForm::fields)
+                            .collect::<Result<Vec<Peer>>>()
+                    })?,
+                },
+            )
+        } else {
+            wireguard::parse(&s.draft.get_untracked())?
+        };
+        let name = s.name.get_untracked();
+        let name = if name.trim().is_empty() {
+            default
+        } else {
+            name.trim().to_owned()
+        };
+        let global = s.global.get_untracked();
+        let profile = if !global && s.attached.get_untracked() {
+            Some(s.config().context("请先添加订阅")?.current().to_owned())
+        } else {
+            None
+        };
+        s.change(Change::WireGuard {
+            fields,
+            name,
+            global,
+            profile,
+        });
+        Ok(())
+    };
+    let has_current = s
+        .config()
+        .is_some_and(|c| !matches!(c.current(), "" | "default"));
+    let body=view().flex_1().gap_3()
+        .child(row().flex_wrap()
+            .child(chip("粘贴配置",move||!s.manual.get(),move||s.manual.set(false)))
+            .child(chip("手动填写",move||s.manual.get(),move||s.manual.set(true)))
+            .child(spacer())
+            .child(button("粘贴图片或文本",move||paste(s)))
+            .child(button("上传二维码",move||read_file(s,true))))
+        .child(row().items_end()
+            .child(field("节点名称","留空使用 Loon 名称或 WireGuard",s.name,false).flex_1())
+            .child(chip("仅保存",move||!s.attached.get()&&!s.global.get(),move||{s.attached.set(false);s.global.set(false)}))
+            .child(chip("当前订阅",move||s.attached.get(),move||{s.attached.set(true);s.global.set(false)}).disabled(!has_current))
+            .child(chip("全局",move||s.global.get(),move||{s.global.set(true);s.attached.set(false)})))
+        .child(when(move||!s.manual.get(),move||view().flex_1().gap_2()
+            .child(secondary("支持 WireGuard [Interface] / [Peer] 和 Loon 格式。配置仅在本机解析。"))
+            .child(area("WireGuard 配置","[Interface]\nPrivateKey = …\nAddress = …\n\n[Peer]\nPublicKey = …\nEndpoint = …\nAllowedIPs = …",s.draft))
+        ).otherwise(move||scrolled(stack()
+            .child(section("Interface")
+                .child(row().child(field("私钥","PrivateKey",key,true).flex_1()).child(field("接口地址","10.0.0.2/32, fd00::2/64",addresses,false).flex_1()))
+                .child(row().child(field("DNS","可选，多个地址用逗号分隔",dns,false).flex_1()).child(field("MTU","可选",mtu,false).flex_1())) )
+            .child(dynamic(move||{
+                let entries=peers.get();
+                let many=entries.len()>1;
+                view().gap_3().children(entries.into_iter().enumerate().map(move|(i,f)|card()
+                    .child(row().child(heading(format!("Peer {}",i+1))).child(spacer())
+                        .child(when(move||many,move||destructive("移除 Peer",move||peers.update(|v|{if i<v.len(){v.remove(i);}})))))
+                    .child(row().child(field("端点","host:port 或 [IPv6]:port",f.endpoint,false).flex_1()).child(field("公钥","PublicKey",f.key,true).flex_1()))
+                    .child(row().child(field("允许的 IP","AllowedIPs",f.allowed,false).flex_1()).child(field("预共享密钥","可选",f.shared,true).flex_1()).child(field("保活间隔（秒）","可选",f.keep,false).w(px(155.)))) ))
+            }))
+            .child(button("添加 Peer",move||owner.run(move||peers.update(|v|v.push(PeerForm::new())))).disabled(move||peers.with(|p|p.len()>=32))))));
+    content(
+        s,
+        "添加 WireGuard",
+        primary_button("导入覆写", move || {
+            if let Err(e) = save() {
+                s.error(e.to_string())
+            }
+        })
+        .disabled(move || s.busy.get()),
+        body,
+    )
+}
+
+fn webdav(s: State) -> View {
+    let c = s.config().unwrap();
+    let field_value = |key| signal(string(&c.app, key).to_owned());
+    let url = field_value("webdavUrl");
+    let dir = field_value("webdavDir");
+    let user = field_value("webdavUsername");
+    let password = field_value("webdavPassword");
+    content(s,"WebDAV 设置",primary_button("保存",move||s.change(Change::Settings(json!({
+        "webdavUrl":url.get_untracked(),"webdavDir":dir.get_untracked(),"webdavUsername":user.get_untracked(),"webdavPassword":password.get_untracked()
+    })))),scrolled(stack().child(card()
+        .child(field("服务器","https://…",url,false)).child(field("备份目录","clash-party",dir,false))
+        .child(field("用户名","用户名",user,false)).child(field("密码","应用专用密码",password,true))
+        .child(secondary("连接信息保存在本机私有配置目录。上传的 ZIP 包含订阅地址和节点配置，请使用受信任的 WebDAV 服务。")))))
+}

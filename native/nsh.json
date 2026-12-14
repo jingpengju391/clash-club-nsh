@@ -1,0 +1,19 @@
+{
+  "nsh": ">=0.9.0",
+  "name": "Clash Party",
+  "id": "org.mihomo-party.clash-party.native",
+  "version": "2.0.5",
+  "build": 1,
+  "rust": ".",
+  "root": "App",
+  "icon": "../resources/icon.png",
+  "appearance": "system",
+  "capabilities": {
+    "application": true,
+    "windows": { "kinds": ["normal"], "max": 1 },
+    "clipboard": true,
+    "picker": true
+  },
+  "application": { "quitMode": "explicit" },
+  "macos": { "activationPolicy": "regular" }
+}
