@@ -80,9 +80,6 @@ fn executable(path: &Path) -> bool {
     let Ok(meta) = path.metadata() else {
         return false;
     };
-    if !meta.is_file() || meta.len() == 0 {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -90,7 +87,7 @@ fn executable(path: &Path) -> bool {
             return false;
         }
     }
-    true
+    meta.is_file() && meta.len() != 0
 }
 
 impl Catalog {
