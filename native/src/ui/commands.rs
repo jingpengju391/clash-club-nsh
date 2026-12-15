@@ -2,7 +2,7 @@ use super::*;
 use nsh_base::{CommandEntry, CommandItem, command, dialog};
 use nsh_core::keymap::When;
 
-const PAGES: [(Page, &str); 15] = [
+const PAGES: [(Page, &str); 16] = [
     (Page::Overview, "overview 首页 网络状态"),
     (Page::Profiles, "profiles 线路 订阅管理"),
     (Page::Proxies, "proxies 切换节点 测速"),
@@ -17,7 +17,8 @@ const PAGES: [(Page, &str); 15] = [
     (Page::Tun, "tun 虚拟网卡"),
     (Page::Dns, "dns 域名解析"),
     (Page::Sniffer, "sniffer 域名嗅探"),
-    (Page::Settings, "settings 更新软件 主题 WebDAV MCP"),
+    (Page::Themes, "theme skin 外观 皮肤 插件 安装主题"),
+    (Page::Settings, "settings 更新软件 WebDAV MCP"),
 ];
 
 fn available(s: State) -> bool {
@@ -191,7 +192,19 @@ fn choices(s: State) -> Vec<Choice> {
         );
     }
     if configured {
-        if !s.running() {
+        if s.running() {
+            push(
+                context,
+                "停止内核",
+                "stop 断开",
+                "",
+                Box::new(move || {
+                    if s.running() {
+                        s.start_stop()
+                    }
+                }),
+            );
+        } else {
             push(
                 context,
                 "启动内核",

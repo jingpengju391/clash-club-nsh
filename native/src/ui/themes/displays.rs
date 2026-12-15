@@ -1,0 +1,324 @@
+use super::*;
+use crate::{
+    config::core::Core,
+    themes::{Artwork, Counter},
+};
+use feedback::Intent;
+use nsh_core::element::ImageSrc;
+
+pub(super) fn art(artwork: Artwork, preview: bool) -> ImageSrc {
+    let data: &[u8] = match (artwork, preview) {
+        (Artwork::Sunset, false) => include_bytes!("../../../assets/sunset.jpg"),
+        (Artwork::Sunset, true) => include_bytes!("../../../assets/sunset-preview.jpg"),
+    };
+    nsh_core::platform::clipboard::data_uri("image/jpeg", data).into()
+}
+
+fn banner_height(s: State) -> Points {
+    let available = s.themes.dashboard_height.get();
+    let reserve = if frame::compact() || available < 605. {
+        223.
+    } else {
+        276.
+    };
+    let limit = if available > 0. {
+        available - reserve
+    } else {
+        window().height.0
+    };
+    px((window().width.0 / 3.)
+        .min(window().height.0 * 0.51)
+        .min(limit)
+        .max(244.))
+}
+
+pub(super) fn scaled(fraction: f32, min: f32, max: f32) -> Points {
+    px((window().width.0.min(window().height.0 * 1.9) * fraction).clamp(min, max))
+}
+
+pub(super) fn banner(s: State, artwork: Artwork, content: View) -> View {
+    let wash = style::canvas();
+    // Limit the crop on wide, short windows. The cat and the horizon must
+    // remain visible even if only the right side is occupied by the artwork.
+    let landscape = view()
+        .absolute()
+        .right(px(0.))
+        .size_full()
+        .max_w(move || px(banner_height(s).0 * 3.18))
+        .child(
+            image(art(artwork, false))
+                .absolute()
+                .size_full()
+                .object_right(),
+        )
+        .child(
+            view()
+                .absolute()
+                .size_full()
+                .bg_linear_to_r()
+                .gradient_from(wash)
+                .gradient_via(AdaptiveColor::new(
+                    wash.light.alpha(0.53),
+                    wash.dark.alpha(0.92),
+                ))
+                .gradient_via_position(Percentage(0.29))
+                .gradient_to(AdaptiveColor::new(
+                    wash.light.alpha(0.),
+                    wash.dark.alpha(0.12),
+                ))
+                .gradient_to_position(Percentage(0.5)),
+        );
+    view()
+        .relative()
+        .w_full()
+        .flex_shrink_0()
+        .overflow_hidden()
+        .justify_center()
+        .h(move || banner_height(s))
+        .bg(wash)
+        .child(landscape)
+        .child(
+            view()
+                .pl(|| scaled(0.032, 22., 58.))
+                .child(content.min_h(move || px((banner_height(s).0 * 0.78).min(430.)))),
+        )
+}
+
+pub(super) fn engine(s: State) -> View {
+    dynamic_view(move || {
+        let running = s.running();
+        let configured = s.config().is_some_and(|c| c.has_profile());
+        let (action, status) = if running {
+            ("停止内核", "运行中")
+        } else if configured {
+            ("启动内核", "启动内核")
+        } else {
+            ("配置第一份订阅", "未配置")
+        };
+        let core = s
+            .config()
+            .and_then(|c| Core::from_id(c.core()).ok())
+            .map_or_else(|| "Mihomo".to_string(), |v| format!("Mihomo {}", v.label()));
+        control(action, move || {
+            if running || configured {
+                s.start_stop()
+            } else {
+                s.add(Kind::Profile)
+            }
+        })
+        .disabled(move || s.feedback.has(|i| matches!(i, Intent::Core(_))))
+        .tooltip(hint(action))
+        .flex_row()
+        .items_center()
+        .gap(px(if frame::compact() { 10. } else { 15. }))
+        .hover(|v| v.opacity(0.8))
+        .child(
+            dot(if running { good() } else { selected_edge() })
+                .size(px(16.))
+                .rounded(px(8.)),
+        )
+        .child(
+            heading(status)
+                .text_size(|| scaled(0.030, 26., 48.))
+                .font_weight(FontWeight::BOLD),
+        )
+        .child(divider().h(px(21.)))
+        .child(
+            label(core)
+                .text_size(|| scaled(0.015, 13., 23.))
+                .font_weight(FontWeight::MEDIUM)
+                .truncate(),
+        )
+    })
+}
+
+fn switch(
+    title: &'static str,
+    path: &'static str,
+    enabled: impl Fn() -> bool + Copy + 'static,
+    click: impl Fn() + 'static,
+) -> View {
+    control(format!("切换{title}"), click)
+        .role(AccessibilityRole::Switch)
+        .accessibility_state(move || switch_state(enabled()))
+        .flex_row()
+        .items_center()
+        .h(|| px((window().height.0 * 0.054).clamp(33., 55.)))
+        .gap(px(12.))
+        .hover(|v| v.bg(surface().map(|c| c.alpha(0.56))))
+        .child(icon(path, 21., ink()))
+        .child(
+            label(title)
+                .text_size(|| scaled(0.0145, 15., 22.))
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .child(spacer())
+        .child(
+            view()
+                .w(px(46.))
+                .h(px(24.))
+                .rounded(px(12.))
+                .justify_center()
+                .bg(move || {
+                    if enabled() {
+                        selected_edge()
+                    } else {
+                        switch_off()
+                    }
+                })
+                .child(
+                    view()
+                        .size(px(20.))
+                        .rounded(px(10.))
+                        .bg(thumb())
+                        .ml(move || px(if enabled() { 24. } else { 2. })),
+                ),
+        )
+}
+
+pub(super) fn network(s: State) -> View {
+    view()
+        .pr(px(12.))
+        .gap(px(3.))
+        .child(
+            switch(
+                "系统代理",
+                "M3 4h18v13H3zM7 21h10",
+                move || s.system_proxy(),
+                move || s.toggle_proxy(),
+            )
+            .disabled(move || !s.running() && !s.system_proxy())
+            .tooltip(hint(move || {
+                if !s.running() && !s.system_proxy() {
+                    "启动内核后可开启系统代理"
+                } else {
+                    "切换系统代理"
+                }
+            })),
+        )
+        .child(switch(
+            "虚拟网卡",
+            "M2 5h20v13h-5l-1 3H8l-1-3H2zM6 10h1m4 0h1m4 0h1",
+            move || s.tun(),
+            move || settings::toggle_tun(s),
+        ))
+}
+
+pub(super) fn counter(s: State, key: Counter) -> View {
+    let (name, path, page) = match key {
+        Counter::Download => ("下载", "M12 3v18M4 13l8 8 8-8", Page::Traffic),
+        Counter::Upload => ("上传", "M12 21V3M4 11l8-8 8 8", Page::Traffic),
+        Counter::Connections => ("连接", Page::Connections.path(), Page::Connections),
+    };
+    let value = computed(move || {
+        if !s.running() {
+            return ("—".to_owned(), String::new());
+        }
+        let bytes = match key {
+            Counter::Download => s.speed.get().down,
+            Counter::Upload => s.speed.get().up,
+            Counter::Connections => {
+                return (s.summary.with(|v| v.count.to_string()), String::new());
+            }
+        };
+        let rate = rate(bytes);
+        let (n, unit) = rate.split_once(' ').unwrap_or((&rate, ""));
+        (n.to_owned(), unit.to_owned())
+    });
+    control(format!("查看{name}详情"), move || s.goto(page))
+        .flex_1()
+        .min_w(px(0.))
+        .gap(px(4.))
+        .hover(|v| v.bg(surface()))
+        .child(
+            row()
+                .gap(px(9.))
+                .child(icon(path, 20., ink()))
+                .child(heading(name).text_size(|| scaled(0.015, 16., 24.))),
+        )
+        .child(
+            row()
+                .items_baseline()
+                .min_h(|| scaled(0.046, 36., 74.))
+                .gap(px(6.))
+                .child(
+                    heading(move || value.with(|(n, _)| n.clone()))
+                        .font_weight(FontWeight::BOLD)
+                        .text_size(move || {
+                            // Keep the unit visible at the top of a range, e.g. 1023.9 MiB/s.
+                            let chars = value
+                                .with(|(n, unit)| n.len() + if unit.is_empty() { 0 } else { 2 });
+                            px(scaled(0.039, 30., 62.).0 * 6. / chars.max(6) as f32)
+                        })
+                        .truncate(),
+                )
+                .child(
+                    secondary(move || value.with(|(_, unit)| unit.clone()))
+                        .font_weight(FontWeight::MEDIUM)
+                        .flex_shrink_0()
+                        .text_size(|| scaled(0.015, 12., 22.)),
+                ),
+        )
+}
+
+pub(super) fn quota(s: State) -> View {
+    dynamic_view(move || {
+        let cfg = s.config();
+        let active = cfg
+            .as_ref()
+            .and_then(|c| c.item(Kind::Profile, c.current()).ok());
+        let title = active
+            .map(|v| string(v, "name"))
+            .unwrap_or("订阅管理")
+            .to_owned();
+        let (used, total, usage) = active.map(|item| sidebar::usage(item, true)).unwrap_or((
+            0,
+            0,
+            "尚未选择订阅".to_owned(),
+        ));
+        let mut profile = control("订阅管理", move || s.goto(Page::Profiles))
+            .tooltip(hint(title.clone()))
+            .hover(|v| v.bg(surface()))
+            .px(px(9.))
+            .gap(px(12.))
+            .child(
+                row()
+                    .gap(px(10.))
+                    .child(icon(Page::Providers.path(), 21., ink()))
+                    .child(
+                        heading(title)
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(|| scaled(0.021, 18., 32.))
+                            .font_weight(FontWeight::BOLD)
+                            .truncate(),
+                    )
+                    .child(
+                        label(usage)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(|| scaled(0.014, 13., 21.)),
+                    ),
+            );
+        if total > 0 {
+            profile = profile.child(
+                view()
+                    .h(|| scaled(0.0115, 10., 18.))
+                    .rounded(px(6.))
+                    .bg(inset())
+                    .overflow_hidden()
+                    .child(
+                        view()
+                            .w(relative(used.min(total) as f32 / total as f32))
+                            .h_full()
+                            .rounded(px(6.))
+                            .bg(if used >= total {
+                                danger()
+                            } else {
+                                selected_edge()
+                            }),
+                    ),
+            );
+        }
+        profile
+    })
+}

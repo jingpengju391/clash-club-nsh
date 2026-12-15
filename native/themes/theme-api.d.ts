@@ -1,0 +1,179 @@
+type ThemePage =
+  | 'overview'
+  | 'profiles'
+  | 'proxies'
+  | 'connections'
+  | 'traffic'
+  | 'rules'
+  | 'providers'
+  | 'logs'
+  | 'overrides'
+  | 'core'
+  | 'proxy'
+  | 'tun'
+  | 'dns'
+  | 'sniffer'
+  | 'settings'
+  | 'themes'
+type ThemeTone =
+  | 'ink'
+  | 'muted'
+  | 'accent'
+  | 'download'
+  | 'upload'
+  | 'canvas'
+  | 'surface'
+  | 'inset'
+  | 'tint'
+  | 'primary'
+  | 'onPrimary'
+  | 'rail'
+  | 'onRail'
+  | 'railMuted'
+  | 'railAccent'
+  | 'border'
+  | 'good'
+type ThemeMetric =
+  | 'download'
+  | 'upload'
+  | 'connections'
+  | 'memory'
+  | 'status'
+  | 'mode'
+  | 'profile'
+  | 'core'
+  | 'downloadTotal'
+  | 'uploadTotal'
+type ThemeSlot =
+  | 'brand'
+  | 'modes'
+  | 'power'
+  | 'subscription'
+  | 'switches'
+  | 'status'
+  | 'title'
+  | 'commands'
+  | 'pin'
+  | 'sidebar'
+  | 'profile'
+  | 'traffic'
+  | 'controls'
+  | 'check'
+  | 'restart'
+  | 'reload'
+  | 'engine'
+  | 'segments'
+  | 'network'
+  | 'currentRoute'
+  | 'routes'
+  | 'quota'
+type ThemeToken =
+  | 'background'
+  | 'foreground'
+  | 'card'
+  | 'primary'
+  | 'primary-foreground'
+  | 'accent'
+  | 'accent-foreground'
+  | 'ring'
+  | 'muted'
+  | 'muted-foreground'
+  | 'secondary'
+  | 'border'
+  | 'input'
+  | 'positive'
+  | 'destructive'
+  | 'sidebar'
+  | 'sidebar-foreground'
+  | 'sidebar-accent'
+  | 'sidebar-border'
+  | 'sidebar-primary'
+  | 'chart-1'
+  | 'chart-2'
+type ThemeColors = Partial<Record<ThemeToken, string>>
+type ThemePlot =
+  | 'lines'
+  | 'pulse'
+  | 'bars'
+  | 'wave'
+  | 'area'
+  | 'sunset'
+  | 'matrix'
+  | 'scope'
+  | 'orbit'
+  | 'ribbon'
+  | 'mist'
+  | ((pen: ThemePen) => void)
+type ThemeChannel = 'download' | 'upload' | 'grid'
+type ThemePoint = [x: number, y: number, scale?: number]
+interface ThemePen {
+  samples(baseline?: number, scale?: number): ThemePoint[]
+  line(channel: ThemeChannel, points: ThemePoint[], width?: number, opacity?: number): void
+  fill(channel: ThemeChannel, points: ThemePoint[], opacity?: number): void
+}
+interface ThemeWidget {
+  readonly __widget: unique symbol
+}
+interface ThemeBox {
+  bg?: ThemeTone
+  border?: ThemeTone
+  radius?: number
+  padding?: number
+  gap?: number
+  width?: number
+  widthPercent?: number
+  height?: number
+  grow?: boolean
+  align?: 'start' | 'center' | 'end' | 'stretch'
+  justify?: 'start' | 'center' | 'end' | 'between'
+}
+interface ThemeGroup {
+  (...children: ThemeWidget[]): ThemeWidget
+  (style: ThemeBox, ...children: ThemeWidget[]): ThemeWidget
+}
+interface ThemeUI {
+  row: ThemeGroup
+  stack: ThemeGroup
+  card: ThemeGroup
+  banner(artwork: 'sunset', content: ThemeWidget): ThemeWidget
+  counter(key: 'download' | 'upload' | 'connections'): ThemeWidget
+  text(text: string, tone?: ThemeTone, size?: number, bold?: boolean): ThemeWidget
+  value(key: ThemeMetric, tone?: ThemeTone, size?: number, bold?: boolean): ThemeWidget
+  metric(key: ThemeMetric): ThemeWidget
+  chart(style?: ThemePlot, height?: number, stretch?: boolean): ThemeWidget
+  nav(page: ThemePage, style?: 'icon' | 'tab' | 'tile' | 'button' | 'pill'): ThemeWidget
+  slot(name: ThemeSlot): ThemeWidget
+  when(
+    condition: 'running' | 'configured' | 'dark' | 'systemProxy' | 'tun',
+    yes: ThemeWidget,
+    no: ThemeWidget
+  ): ThemeWidget
+  spacer(): ThemeWidget
+  page(): ThemeWidget
+}
+type NodeField = 'name' | 'state' | 'protocol'
+interface ThemeContext {
+  compact: boolean
+  ui: ThemeUI
+}
+declare function defineTheme(plugin: {
+  apiVersion: 1
+  id: string
+  name: string
+  author: string
+  version: string
+  chart?: ThemePlot
+  fullBleed?: boolean
+  cssVars: { theme?: ThemeColors & { radius?: string }; light?: ThemeColors; dark?: ThemeColors }
+  nodes?(context: ThemeContext): {
+    columns: 1 | 2 | 3 | 4 | 5
+    fields: [NodeField, NodeField, NodeField]
+    solid?: boolean
+  }
+  shell?(context: ThemeContext): {
+    top?: ThemeWidget[]
+    body: ThemeWidget
+    pages?: Partial<Record<Exclude<ThemePage, 'themes'>, ThemeWidget>>
+  }
+  dashboard?(context: ThemeContext): ThemeWidget[]
+}): void

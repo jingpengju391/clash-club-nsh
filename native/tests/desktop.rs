@@ -5,6 +5,94 @@ use nsh_engine::{EngineConfig, Root};
 use nsh_testing::Headless;
 use std::{env, fs, process::Command, time::Duration};
 
+fn theme_shop(app: &mut Headless) -> Result<(), String> {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = dir.path().join("tidal.theme.js");
+    app.on_pick_save_path(Some(plugin.clone()))?;
+    app.on_pick_paths(vec![plugin.clone()])?;
+    app.press("label:主题商店")?;
+    app.wait_for("label:预览主题 日落橘猫")?;
+    app.press("label:预览主题 日落橘猫")?;
+    app.wait_for("暂无实时流量")?;
+    app.wait_for("label:启动内核")?;
+    app.wait_for("label:切换虚拟网卡")?;
+    app.press("安装并使用")?;
+    app.wait_for_gone("返回商店", Duration::from_secs(2))?;
+    app.wait_for("label:查看全部节点")?;
+    app.press("label:主题商店")?;
+    app.wait_for("label:保存示例 日落橘猫")?;
+    app.press("label:移除主题 日落橘猫")?;
+    app.press("移除主题")?;
+    app.wait_for_gone("已安装插件", Duration::from_secs(2))?;
+    app.wait_for("label:保存示例 潮汐")?;
+    app.press("label:保存示例 潮汐")?;
+    app.wait_for("示例已保存。修改 ID 和名称后，可重新导入预览。")?;
+    let source = fs::read_to_string(&plugin).unwrap();
+    assert_eq!(source, include_str!("../themes/tidal.theme.js"));
+    app.press("导入 JS 插件")?;
+    app.wait_for("安装并使用")?;
+    app.wait_for("返回商店")?;
+    app.wait_for("↓  实时下载")?;
+    app.wait_for("当前订阅")?;
+    app.wait_for("内核管理")?;
+    app.press("取消预览")?;
+    app.wait_for_gone("↓  实时下载", Duration::from_secs(2))?;
+    app.press("label:主题商店")?;
+    assert!(!app.shows("已安装插件"));
+    app.press("导入 JS 插件")?;
+    app.wait_for("安装并使用")?;
+    app.press("安装并使用")?;
+    app.wait_for_gone("返回商店", Duration::from_secs(2))?;
+    app.press("label:主题商店")?;
+    app.wait_for("已安装插件")?;
+    app.wait_for("label:移除主题 潮汐")?;
+    fs::write(
+        &plugin,
+        source
+            .replace("1.0.0", "1.1.0")
+            .replace("ui.slot('brand')", "ui.text('新导航')")
+            .replace("内核管理", "控制内核"),
+    )
+    .unwrap();
+    app.press("导入 JS 插件")?;
+    app.wait_for("更新并使用")?;
+    app.wait_for("新导航")?;
+    app.wait_for("控制内核")?;
+    app.press("更新并使用")?;
+    app.wait_for_gone("返回商店", Duration::from_secs(2))?;
+    app.press("label:主题商店")?;
+    app.wait_for("Clash Party 示例 · v1.1.0")?;
+    fs::write(&plugin, source.replace("apiVersion: 1", "apiVersion: 3")).unwrap();
+    app.press("导入 JS 插件")?;
+    app.wait_for("仅支持主题 API 版本 1")?;
+    assert!(app.shows("Clash Party 示例 · v1.1.0"));
+    fs::remove_file(plugin).unwrap();
+    Ok(())
+}
+
+fn restored_theme(app: &mut Headless) -> Result<(), String> {
+    app.wait_for("↓  实时下载")?;
+    app.wait_for("当前订阅")?;
+    app.wait_for("控制内核")?;
+    app.press("label:主题商店")?;
+    app.wait_for("Clash Party 示例 · v1.1.0")?;
+    app.press("label:预览主题 黑曜脉冲")?;
+    app.wait_for("取消预览")?;
+    app.press_key("Escape")?;
+    app.wait_for_gone("取消预览", Duration::from_secs(2))?;
+    app.press("网络概览")?;
+    app.wait_for("↓  实时下载")?;
+    app.press("label:主题商店")?;
+    app.press("label:移除主题 潮汐")?;
+    app.press("移除主题")?;
+    app.wait_for_gone("已安装插件", Duration::from_secs(2))?;
+    app.press("label:预览主题 黑曜脉冲")?;
+    app.wait_for("使用主题")?;
+    app.press("使用主题")?;
+    app.wait_for_gone("使用主题", Duration::from_secs(2))?;
+    Ok(())
+}
+
 fn retry_remote_import(app: &mut Headless) -> Result<(), String> {
     use std::{
         io::{BufRead, BufReader, Write},
@@ -56,6 +144,7 @@ fn retry_remote_import(app: &mut Headless) -> Result<(), String> {
 #[test]
 fn native_desktop() -> Result<(), String> {
     const CHILD: &str = "PARTY_TEST_DESKTOP";
+    const RESTART: &str = "PARTY_TEST_RESTORE_THEME";
     if env::var_os(CHILD).is_none() {
         let folder = tempfile::tempdir().unwrap();
         fs::write(
@@ -63,23 +152,33 @@ fn native_desktop() -> Result<(), String> {
             "mixed-port: 0\nport: 0\nsocks-port: 0\n",
         )
         .unwrap();
-        let output = Command::new(env::current_exe().unwrap())
+        let mut child = Command::new(env::current_exe().unwrap());
+        child
             .args(["--exact", "native_desktop", "--nocapture"])
             .env("CLASH_PARTY_HOME", folder.path())
             .env("CLASH_PARTY_RESOURCES", folder.path().join("empty-assets"))
             .env(CHILD, folder.path())
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+            .env_remove(RESTART);
+        for restart in [false, true] {
+            if restart {
+                child.env(RESTART, "1");
+            }
+            let output = child.output().unwrap();
+            assert!(
+                output.status.success(),
+                "restart={restart}\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
         assert!(folder.path().join("profile.yaml").is_file());
         assert!(!folder.path().join(".pending").exists());
         let ws = clash_party_native::storage::Workspace::open(folder.path().to_owned()).unwrap();
         let cfg = clash_party_native::config::Catalog::load(&ws).unwrap();
+        let themes: serde_json::Value =
+            serde_json::from_slice(&fs::read(folder.path().join("themes.json")).unwrap()).unwrap();
+        assert_eq!(themes["active"], "builtin:obsidian");
+        assert_eq!(themes["plugins"], serde_json::json!([]));
         assert_eq!(cfg.app["proxyDisplayOrder"], "delay");
         assert_eq!(cfg.app["proxyDisplayMode"], "simple");
         assert_eq!(cfg.app["hideUnavailableProxies"], true);
@@ -110,15 +209,45 @@ fn native_desktop() -> Result<(), String> {
     }
     assert_eq!(env::var_os(CHILD), env::var_os("CLASH_PARTY_HOME"));
     let mut config = EngineConfig::new(Root::of::<App>());
-    config.environment.os = nsh_core::platform::Os::MacOs;
+    let restart = env::var_os(RESTART).is_some();
+    config.environment.os = if restart {
+        nsh_core::platform::Os::Windows
+    } else {
+        nsh_core::platform::Os::MacOs
+    };
     config.environment.idiom = nsh_core::platform::Idiom::Desktop;
     config.environment.window = size(px(1120.), px(740.));
     config.viewport = config.environment.window;
     let mut app = Headless::start(config).unwrap();
+    if restart {
+        app.set_viewport(size(px(892.), px(600.)))?;
+        restored_theme(&mut app)?;
+        return quit(&mut app);
+    }
     app.wait_for("添加第一份订阅")?;
     app.wait_for("从旧版导入")?;
     app.wait_for("导入备份")?;
     assert!(app.screen().layout("启动内核")?.is_none());
+    // This author-defined bottom navigation is not a registered store example.
+    let files = tempfile::tempdir().unwrap();
+    let script = files.path().join("independent.theme.js");
+    fs::write(&script, include_str!("../themes/minimal.theme.js")).unwrap();
+    app.on_pick_paths(vec![script])?;
+    app.press("label:主题商店")?;
+    app.wait_for("导入 JS 插件")?;
+    app.press("导入 JS 插件")?;
+    app.wait_for("正在预览 · 港湾")?;
+    app.wait_for("添加第一份订阅")?;
+    let bottom = app.screen().layout("label:代理组")?.unwrap();
+    assert!(
+        bottom.bounds.origin.y.0 > 570. && !bottom.clipped,
+        "{bottom:?}"
+    );
+    app.press("label:应用设置")?;
+    app.wait_for("软件更新")?;
+    app.press("label:网络概览")?;
+    app.press("取消预览")?;
+    app.wait_for_gone("正在预览 · 港湾", Duration::from_secs(2))?;
     app.press("添加订阅")?;
     app.wait_for("label:配置地址")?;
     assert!(app.screen().layout("label:Authorization")?.is_none());
@@ -273,13 +402,18 @@ fn native_desktop() -> Result<(), String> {
     app.press("label:隐藏不可用节点")?;
     app.press_key("Escape")?;
     app.wait_for_gone("信息模式", Duration::from_secs(1))?;
+    theme_shop(&mut app)?;
     app.set_viewport(size(px(892.), px(600.)))?;
     app.press("网络概览")?;
-    app.wait_for("管理订阅")?;
+    app.wait_for("当前订阅")?;
     app.press_window_close("main")?;
     assert!(!app.quit());
     app.reopen()?;
-    app.wait_for("管理订阅")?;
+    app.wait_for("当前订阅")?;
+    quit(&mut app)
+}
+
+fn quit(app: &mut Headless) -> Result<(), String> {
     app.quit_request()?;
     for _ in 0..50 {
         if app.quit() {

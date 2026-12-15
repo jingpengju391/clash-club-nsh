@@ -39,7 +39,7 @@ fn running_state() -> State {
         revision: 1,
     }));
     effect(move || match s.page.get() {
-        Page::Proxies => {
+        Page::Proxies | Page::Overview if s.page.get() == Page::Proxies || s.needs_routes() => {
             let mut groups = Proxies::default();
             groups.proxies.insert(
                 "Test group".into(),
@@ -89,7 +89,11 @@ fn running_state() -> State {
                     },
                 );
             }
-            s.receive(Event::Proxies(Arc::new(groups)));
+            if s.page.get() == Page::Overview {
+                s.receive(Event::Routes(groups.routes("rule")));
+            } else {
+                s.receive(Event::Proxies(Arc::new(groups)));
+            }
         }
         Page::Connections => {
             let data = Connections {
@@ -691,5 +695,199 @@ fn accepted_selection_never_reverts_to_a_stale_list_and_rule_rejections_do_rever
     app.press_key("ctrl+shift+r")?;
     app.wait_for("规则更新未生效")?;
     app.wait_for("已关闭")?;
+    Ok(())
+}
+
+#[test]
+fn theme_frames_replace_navigation_and_keep_virtual_proxy_actions() -> Result<(), String> {
+    for os in [
+        nsh_core::platform::Os::Windows,
+        nsh_core::platform::Os::MacOs,
+    ] {
+        let mut app = fixture_on(Root::of::<RunningFixture>(), os, 1120., 740.);
+        app.wait_for("代理组与节点")?;
+        app.press("label:主题商店")?;
+        app.wait_for("整窗插件示例")?;
+        app.press("label:预览主题 潮汐")?;
+        app.wait_for("↓  实时下载")?;
+        let top = app.screen().layout("label:代理组")?.unwrap();
+        assert!(!top.clipped && top.bounds.origin.y.0 < 58., "{top:?}");
+        app.press("label:代理组")?;
+        app.wait_for("网络工具")?;
+        app.wait_for("label:选择 Test group · Example B")?;
+        for (w, h, cols) in [(1120., 740., 2), (892., 600., 1), (1300., 800., 2)] {
+            app.set_viewport(size(px(w), px(h)))?;
+            app.wait_for("label:选择 Test group · Example A")?;
+            let a = app
+                .screen()
+                .layout("label:选择 Test group · Example A")?
+                .unwrap();
+            let b = app
+                .screen()
+                .layout("label:选择 Test group · Example B")?
+                .unwrap();
+            let speed = app
+                .screen()
+                .layout("label:测速 Test group · Example A")?
+                .unwrap();
+            assert!(!a.clipped && !speed.hidden && !speed.clipped);
+            assert_eq!(
+                a.bounds.origin.y == b.bounds.origin.y,
+                cols == 2,
+                "{w} {a:?} {b:?}"
+            );
+            assert!(speed.bounds.origin.x > a.bounds.origin.x);
+            let cancel = app.screen().layout("取消预览")?.unwrap();
+            assert!(!cancel.hidden && !cancel.clipped);
+        }
+        app.press("label:搜索全部节点")?;
+        app.type_text("label:筛选", "Example B")?;
+        app.wait_for_gone("label:选择 Test group · Example A", Duration::from_secs(1))?;
+        app.press("结束搜索")?;
+        app.press("返回商店")?;
+        app.press("label:预览主题 脉冲控制台")?;
+        app.wait_for("↓  下载速率")?;
+        app.wait_for("label:切换系统代理")?;
+        app.press("label:命令面板")?;
+        app.wait_for("label:搜索命令")?;
+        app.press_key("Escape")?;
+        app.wait_for_gone("label:搜索命令", Duration::from_secs(1))?;
+        app.wait_for("返回商店")?;
+        app.press("label:应用设置")?;
+        app.wait_for("软件更新")?;
+        app.press("打开主题商店")?;
+        app.wait_for("导入 JS 插件")?;
+        app.press("取消预览")?;
+        app.wait_for("label:系统代理开关")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn sunset_preview_keeps_navigation_and_three_working_routes_in_view() -> Result<(), String> {
+    for os in [
+        nsh_core::platform::Os::Windows,
+        nsh_core::platform::Os::MacOs,
+    ] {
+        let mut app = fixture_on(Root::of::<RunningFixture>(), os, 1120., 740.);
+        app.wait_for("代理组与节点")?;
+        app.press("label:主题商店")?;
+        app.press("label:预览主题 日落橘猫")?;
+        app.wait_for("正在预览 · 日落橘猫")?;
+        app.wait_for("label:选择 Test group · Example C")?;
+        assert!(app.shows("运行中") && app.shows("Mihomo Smart"));
+        assert!(app.shows("43 ms") && app.shows("超时"));
+        assert!(!app.shows("label:选择 Test group · Example D"));
+        for (w, h) in [(892., 600.), (1050., 600.), (1120., 740.), (1586., 992.)] {
+            app.set_viewport(size(px(w), px(h)))?;
+            app.wait_for("label:选择 Test group · Example C")?;
+            let visible = |query: &str| -> Result<_, String> {
+                let item = app
+                    .screen()
+                    .layout(query)?
+                    .unwrap_or_else(|| panic!("{query}"));
+                assert!(
+                    !item.clipped && !item.hidden,
+                    "{os:?} {w}×{h} {query} {item:?}"
+                );
+                Ok(item.bounds)
+            };
+            let nav = visible("label:应用设置")?;
+            let mode = visible("label:全局")?;
+            let toggle = visible("label:切换虚拟网卡")?;
+            let active = visible("label:查看全部节点")?;
+            let meter = visible("label:查看下载详情")?;
+            let node = visible("label:选择 Test group · Example C")?;
+            let delay = visible("label:测速 Test group · Example C")?;
+            let apply = visible("安装并使用")?;
+            assert!(
+                nav.origin.y.0 < 58.
+                    && mode.origin.y < toggle.origin.y
+                    && toggle.origin.y < active.origin.y
+            );
+            assert!(active.origin.y < meter.origin.y && meter.origin.x < node.origin.x);
+            assert!(
+                node.origin.x < delay.origin.x
+                    && delay.origin.y + delay.size.height <= apply.origin.y
+            );
+        }
+        app.press("label:查看连接详情")?;
+        app.wait_for("label:筛选")?;
+        app.press("label:网络概览")?;
+        app.wait_for("label:选择 Test group · Example A")?;
+        app.press("label:查看全部节点")?;
+        app.wait_for("代理组与节点")?;
+        app.wait_for("label:选择 Test group · Example F")?;
+        app.press("label:命令面板")?;
+        app.press_key("Escape")?;
+        app.wait_for("取消预览")?;
+        app.press_key("Escape")?;
+        app.wait_for("label:系统代理开关")?;
+    }
+    Ok(())
+}
+
+#[component]
+fn RouteFixture() -> impl IntoElement {
+    let s = running_state();
+    let (client, mut actions) = crate::engine::service::Client::capture();
+    s.client.replace(Some(client));
+    let plugin = crate::themes::EXAMPLES
+        .iter()
+        .find(|(_, p)| p.id == "example.sunset")
+        .unwrap()
+        .1
+        .clone();
+    s.receive(Event::ThemePreview(Arc::new(plugin)));
+    let handle = spawn(async move {
+        while let Some((action, ticket)) = actions.recv().await {
+            let result = match action {
+                Action::SelectProxy(group, node) if group == "Test group" => {
+                    if node == "Example C" {
+                        Err("模拟内核拒绝".into())
+                    } else {
+                        let mut routes = s.routes.get_untracked().unwrap();
+                        routes.current = node;
+                        s.receive(Event::Routes(Some(routes)));
+                        Ok(())
+                    }
+                }
+                Action::Delay(names) if names == ["Example B"] => {
+                    s.receive(Event::Delay(names[0].clone(), 21));
+                    s.receive(Event::DelaysDone);
+                    Ok(())
+                }
+                _ => Err("意外的快捷操作".into()),
+            };
+            s.receive(Event::Completed(ticket.unwrap(), result))
+        }
+    });
+    cleanup(move || handle.cancel());
+    crate::window(s)
+}
+
+#[test]
+fn sunset_route_buttons_select_test_and_recover_from_failed_changes() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<RouteFixture>(),
+        nsh_core::platform::Os::Windows,
+        1120.,
+        740.,
+    );
+    let a = "label:选择 Test group · Example A";
+    let b = "label:选择 Test group · Example B";
+    let c = "label:选择 Test group · Example C";
+    app.wait_for(a)?;
+    assert!(app.screen().accessibility_state(a)?.selected);
+    app.press(b)?;
+    assert!(app.screen().accessibility_state(b)?.selected);
+    assert!(!app.screen().accessibility_state(a)?.selected);
+    app.press("label:测速 Test group · Example B")?;
+    app.wait_for("21 ms")?;
+    app.press(c)?;
+    app.wait_for("无法切换到「Test group / Example C」。模拟内核拒绝")?;
+    assert!(app.screen().accessibility_state(b)?.selected);
+    assert!(!app.screen().accessibility_state(c)?.selected);
+    assert!(app.shows("21 ms"));
     Ok(())
 }

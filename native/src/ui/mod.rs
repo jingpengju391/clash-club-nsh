@@ -15,6 +15,7 @@ mod state;
 mod style;
 #[cfg(test)]
 mod tests;
+mod themes;
 
 use crate::{
     config::{Catalog, Document, Kind, array, string},
@@ -47,6 +48,7 @@ impl Page {
             Self::Tun => "虚拟网卡",
             Self::Dns => "DNS",
             Self::Sniffer => "域名嗅探",
+            Self::Themes => "主题商店",
             Self::Settings => "应用设置",
         }
     }
@@ -75,6 +77,9 @@ impl Page {
             Self::Tun => "M3 4h18v12H3zM12 16v4M8 20h8M7 10h3l2-3 2 6 2-3h2",
             Self::Dns => "M4 4h16v6H4zM4 14h16v6H4zM7 7h1M7 17h1",
             Self::Sniffer => "M3 10a7 7 0 1 0 14 0 7 7 0 1 0-14 0M15 15l6 6M7 10h2l1-2 2 4 1-2",
+            Self::Themes => {
+                "M12 3a9 9 0 1 0 0 18c5 0-1-6 4-6h1a4 4 0 0 0 4-4c0-4-4-8-9-8ZM7 12h.2M9 8h.2M14 7h.2M17 10h.2"
+            }
             Self::Settings => {
                 "M9 3l1-1h4l1 3 3 1 2-1 2 4-2 2v2l2 2-2 4-3-1-2 1-1 3h-4l-1-3-3-1-2 1-2-4 2-2v-2L2 9l2-4 3 1 2-1zM9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0"
             }
@@ -83,6 +88,7 @@ impl Page {
 
     fn content(self, s: State) -> View {
         match self {
+            Self::Themes => themes::page(s),
             Self::Overview => overview::page(s),
             Self::Profiles => library::library(s, Kind::Profile),
             Self::Overrides => library::library(s, Kind::Override),
@@ -171,37 +177,87 @@ pub(crate) fn tray(s: State) {
 const MODES: [(&str, &str); 3] = [("rule", "规则"), ("global", "全局"), ("direct", "直连")];
 
 fn modes(s: State) -> View {
-    row()
-        .p(px(3.))
-        .gap(px(2.))
-        .bg(inset())
-        .w(|| px((window().width.0 * 0.21).clamp(181., 238.)))
-        .rounded(px(9.))
-        .children(MODES.map(|(key, title)| {
-            let active = move || s.mode_is(key);
-            control(title, move || s.set_mode(key))
-                .tooltip(hint(match key {
-                    "rule" => "按订阅的规则选择代理或直连",
-                    "global" => "所有请求都使用全局代理组",
-                    _ => "所有请求都直接连接",
-                }))
-                .disabled(move || s.feedback.has(|i| matches!(i, feedback::Intent::Mode(_))))
-                .accessibility_state(move || selected_state(active()))
-                .flex_1()
-                .h(px(29.))
-                .items_center()
-                .justify_center()
-                .bg(move || if active() { surface() } else { inset() })
-                .rounded(px(7.))
-                .border_1()
-                .border_color(move || if active() { outline() } else { inset() })
-                .hover(|h| h.opacity(0.8))
-                .child(
-                    label(title)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || if active() { accent() } else { muted() }),
-                )
-        }))
+    mode_strip(s, false)
+}
+
+fn mode_strip(s: State, solid: bool) -> View {
+    let base = if solid { surface() } else { inset() };
+    let strip = if solid {
+        row()
+            .w_full()
+            .gap(px(0.))
+            .border_1()
+            .border_color(border())
+            .rounded(px(12.))
+    } else {
+        row()
+            .p(px(3.))
+            .gap(px(2.))
+            .w(|| px((window().width.0 * 0.21).clamp(181., 238.)))
+            .rounded(px(9.))
+    };
+    strip.bg(base).children(MODES.map(|(key, title)| {
+        let active = move || s.mode_is(key);
+        control(title, move || s.set_mode(key))
+            .tooltip(hint(match key {
+                "rule" => "按订阅的规则选择代理或直连",
+                "global" => "所有请求都使用全局代理组",
+                _ => "所有请求都直接连接",
+            }))
+            .disabled(move || s.feedback.has(|i| matches!(i, feedback::Intent::Mode(_))))
+            .accessibility_state(move || selected_state(active()))
+            .flex_1()
+            .h(move || {
+                if solid {
+                    px((window().width.0 * 0.032).clamp(34., 51.))
+                } else {
+                    px(29.)
+                }
+            })
+            .items_center()
+            .justify_center()
+            .bg(move || {
+                if active() {
+                    if solid { primary() } else { surface() }
+                } else {
+                    base
+                }
+            })
+            .rounded(px(if solid { 11. } else { 7. }))
+            .border_1()
+            .border_color(move || {
+                if active() {
+                    if solid { primary() } else { outline() }
+                } else {
+                    base
+                }
+            })
+            .hover(|h| h.opacity(0.8))
+            .child(
+                label(title)
+                    .font_weight(if solid {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_size(move || {
+                        if solid {
+                            px((window().width.0 * 0.0145).clamp(15., 22.))
+                        } else {
+                            px(13.)
+                        }
+                    })
+                    .text_color(move || {
+                        if solid {
+                            if active() { on_primary() } else { ink() }
+                        } else if active() {
+                            accent()
+                        } else {
+                            muted()
+                        }
+                    }),
+            )
+    }))
 }
 
 fn page_header(s: State, page: Page) -> View {
@@ -302,22 +358,24 @@ fn titlebar(s: State) -> View {
                 })
             }),
         )
-        .child(
-            icon_button(
-                "窗口置顶",
-                "M9 3h6M10 3l-1 8-3 3v1h12v-1l-3-3-1-8M12 15v6",
-                move || if s.pinned.get() { accent() } else { ink() },
-                move || s.pinned.update(|v| *v = !*v),
-            )
-            .accessibility_state(move || nsh_core::AccessibilityState {
-                pressed: Some(if s.pinned.get() {
-                    nsh_core::Checked::True
-                } else {
-                    nsh_core::Checked::False
-                }),
-                ..Default::default()
-            }),
-        )
+        .child(pin(s))
+}
+
+fn pin(s: State) -> View {
+    icon_button(
+        "窗口置顶",
+        "M9 3h6M10 3l-1 8-3 3v1h12v-1l-3-3-1-8M12 15v6",
+        move || if s.pinned.get() { accent() } else { ink() },
+        move || s.pinned.update(|v| *v = !*v),
+    )
+    .accessibility_state(move || nsh_core::AccessibilityState {
+        pressed: Some(if s.pinned.get() {
+            nsh_core::Checked::True
+        } else {
+            nsh_core::Checked::False
+        }),
+        ..Default::default()
+    })
 }
 
 fn status_line(error: bool, message: String, action: View) -> View {
@@ -426,7 +484,33 @@ fn feedback_bar(s: State) -> View {
     }))
 }
 
-fn workspace(s: State) -> View {
+fn notices(s: State) -> impl IntoElement {
+    when(
+        move || s.panel.with(Option::is_none),
+        move || {
+            view()
+                .px(gutter)
+                .pb(px(4.))
+                .child(themes::preview_bar(s))
+                .child(feedback_bar(s))
+        },
+    )
+}
+
+fn page_area(s: State, page: Page) -> View {
+    let custom_home = page == Page::Overview && s.themes.has_dashboard();
+    let mut area = view().flex_1().min_w(px(0.)).min_h(px(0.));
+    if !custom_home {
+        area = area.child(page_header(s, page));
+    }
+    let mut body = view().flex_1().min_h(px(0.));
+    if !custom_home || !s.themes.full_bleed() {
+        body = body.px(gutter).pb(px(12.));
+    }
+    area.child(body.child(untracked(|| page.content(s))))
+}
+
+fn classic(s: State) -> View {
     view()
         .flex_row()
         .size_full()
@@ -437,22 +521,17 @@ fn workspace(s: State) -> View {
                 .min_w(px(0.))
                 .h_full()
                 .child(titlebar(s))
-                .child(dynamic(move || page_header(s, s.page.get())))
-                .child(dynamic(move || {
-                    let page = s.page.get();
-                    view()
-                        .flex_1()
-                        .min_h(px(0.))
-                        .px(gutter)
-                        .pb(px(12.))
-                        .child(untracked(|| page.content(s)))
-                }))
-                .child(when(
-                    move || s.panel.with(Option::is_none),
-                    move || view().px(gutter).pb(px(4.)).child(feedback_bar(s)),
-                ))
+                .child(dynamic(move || page_area(s, s.page.get())))
+                .child(notices(s))
                 .child(sidebar::status_bar(s)),
         )
+}
+
+fn workspace(s: State) -> View {
+    let frame = themes::workspace(s).unwrap_or_else(|| classic(s));
+    view()
+        .size_full()
+        .child(frame)
         .child(dynamic(move || {
             let Some(panel) = s.panel.get() else {
                 return view();
@@ -464,6 +543,16 @@ fn workspace(s: State) -> View {
 
 pub(crate) fn shell(s: State) -> View {
     commands::bind(s);
+    themes::bind(s);
+    // A plugin can replace its frame without changing a single color token.
+    view().size_full().child(dynamic(move || {
+        s.themes.current(|_| ());
+        let _ = nsh_core::element::tokens();
+        untracked(|| styled_shell(s))
+    }))
+}
+
+fn styled_shell(s: State) -> View {
     view().size_full().bg(style::canvas()).text_color(ink())
         .child(when(move||s.offline.get(), move||{
             view().size_full().items_center().justify_center().gap_3()

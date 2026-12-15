@@ -6,7 +6,20 @@ use crate::config::{Catalog, Document, Kind, core::Core, local, wireguard::Field
 use serde_json::Value;
 use std::{path::PathBuf, sync::Arc};
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug)]
+#[derive(
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Debug,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
 pub enum Page {
     #[default]
     Overview,
@@ -23,6 +36,7 @@ pub enum Page {
     Tun,
     Dns,
     Sniffer,
+    Themes,
     Settings,
 }
 
@@ -78,6 +92,9 @@ pub enum Change {
 
 #[derive(Clone)]
 pub enum Action {
+    ExportThemeExample(crate::themes::Example, PathBuf),
+    InspectTheme(PathBuf),
+    SaveThemes(Arc<crate::themes::Store>),
     McpDecision(u64, bool),
     Start,
     Stop,
@@ -95,6 +112,7 @@ pub enum Action {
     UndoRemoval(u64),
     ForgetRemoval(u64),
     View(Option<Page>),
+    ViewRoutes,
     Refresh,
     Read(Document),
     BrowseLocal(String, local::Section),
@@ -121,7 +139,11 @@ impl Action {
     pub fn quiet(&self) -> bool {
         matches!(
             self,
-            Self::View(_) | Self::Usage(_, _) | Self::Read(_) | Self::ForgetRemoval(_)
+            Self::View(_)
+                | Self::ViewRoutes
+                | Self::Usage(_, _)
+                | Self::Read(_)
+                | Self::ForgetRemoval(_)
         )
     }
 }
@@ -143,6 +165,8 @@ pub struct Log {
 }
 
 pub enum Event {
+    Themes(Arc<crate::themes::Store>),
+    ThemePreview(Arc<crate::themes::Plugin>),
     AppUpdate(super::update::State),
     RestartApp,
     Approval(Option<(u64, String)>),
@@ -150,6 +174,7 @@ pub enum Event {
     Editor(Editor),
     Local(Arc<local::List>),
     Proxies(Arc<Proxies>),
+    Routes(Option<super::api::RouteGroup>),
     Rules(Arc<Vec<Rule>>),
     Providers(Arc<Vec<Provider>>),
     Summary(super::api::Summary),

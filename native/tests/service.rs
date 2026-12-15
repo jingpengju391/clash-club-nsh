@@ -435,3 +435,20 @@ async fn remove_and_undo_restores_files_order_and_links_without_overwriting() ->
     assert!(!profile_file.exists() && !rules_file.exists());
     Ok(())
 }
+
+#[tokio::test]
+async fn unreadable_theme_data_keeps_the_workspace_usable() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let themes = dir.path().join("themes.json");
+    std::fs::write(&themes, "invalid")?;
+    let (client, mut rx) = Client::start(dir.path().into(), dir.path().join("no-assets"))?;
+    let initial = status(&mut rx).await?;
+    assert!(initial.pid.is_none());
+    let Event::Failure(message) = next(&mut rx).await? else {
+        anyhow::bail!("missing theme error")
+    };
+    assert!(message.contains("themes.json"));
+    client.shutdown().await;
+    assert_eq!(std::fs::read_to_string(themes)?, "invalid");
+    Ok(())
+}

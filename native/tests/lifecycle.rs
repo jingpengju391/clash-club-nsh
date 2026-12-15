@@ -56,6 +56,8 @@ fn fake_sidecar() -> Result<()> {
         std::process::exit(2)
     }
     let listener = UnixListener::bind(&args[4])?;
+    let mut selected = "A";
+    let mut reads = 0;
     for stream in listener.incoming() {
         let mut stream = stream?;
         let mut reader = BufReader::new(&mut stream);
@@ -76,8 +78,27 @@ fn fake_sidecar() -> Result<()> {
         let mut body = vec![0; len];
         reader.read_exact(&mut body)?;
         let text = fs::read_to_string("config.yaml")?;
+        let routes;
         let (code, value) = if first.starts_with("GET /version ") {
             ("200 OK", r#"{"version":"offline-fixture"}"#)
+        } else if first.starts_with("GET /proxies ") {
+            reads += 1;
+            fs::write("proxy-reads", reads.to_string())?;
+            routes = serde_json::json!({"proxies":{
+                "Fixture": {"type":"Selector", "now":selected, "all":["A","B","C","D"]},
+                "A": {"history":[{"delay":12}]}
+            }})
+            .to_string();
+            ("200 OK", routes.as_str())
+        } else if first.starts_with("PUT /proxies/Fixture ") {
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&body)?["name"],
+                "B"
+            );
+            selected = "B";
+            ("200 OK", "{}")
+        } else if first.starts_with("GET /proxies/B/delay?") {
+            ("200 OK", r#"{"delay":29}"#)
         } else if first.starts_with("GET /configs ") {
             (
                 "200 OK",
@@ -110,7 +131,7 @@ async fn lifecycle() -> Result<()> {
             parse, string,
         },
         engine::{
-            events::{Action, Change, Editor, Event, Status},
+            events::{Action, Change, Editor, Event, Page, Status},
             service::Client,
         },
         storage::Workspace,
@@ -141,6 +162,7 @@ async fn lifecycle() -> Result<()> {
         draft.catalog.control[key] = json!(0)
     }
     draft.catalog.app["enableTrafficLogger"] = json!(false);
+    draft.catalog.app["autoCloseConnection"] = json!(false);
     let original = "rules: ['MATCH,DIRECT']\n";
     let id = draft.add(Kind::Profile, json!({"name":"offline"}), original.into())?;
     draft.save_indices(&catalog)?;
@@ -154,6 +176,43 @@ async fn lifecycle() -> Result<()> {
     client.send(Action::Start)?;
     let state = result(&mut rx).await?;
     assert_eq!(state.version.as_deref(), Some("offline-fixture"));
+    // Only a visible dashboard requesting route widgets reads the selector.
+    client.send(Action::View(Some(Page::Overview)))?;
+    client.send(Action::Refresh)?;
+    client.send(Action::ViewRoutes)?;
+    for current in ["A", "B"] {
+        if current == "B" {
+            client.send(Action::SelectProxy("Fixture".into(), current.into()))?;
+        }
+        loop {
+            match timeout(Duration::from_secs(5), rx.recv()).await? {
+                Some(Event::Routes(Some(group))) => {
+                    assert_eq!(group.current, current);
+                    assert_eq!(group.choices.len(), 3);
+                    assert_eq!(group.choices[0].1, Some(12));
+                    break;
+                }
+                Some(Event::Proxies(_)) => anyhow::bail!("unexpected full proxy snapshot"),
+                Some(Event::Failure(err) | Event::RefreshFailed(_, err)) => anyhow::bail!(err),
+                None => anyhow::bail!("service exited"),
+                _ => {}
+            }
+        }
+    }
+    client.send(Action::Delay(vec!["B".into()]))?;
+    loop {
+        match timeout(Duration::from_secs(5), rx.recv()).await? {
+            Some(Event::Delay(node, ms)) => {
+                assert_eq!((node.as_str(), ms), ("B", 29));
+                break;
+            }
+            Some(Event::Failure(err)) => anyhow::bail!(err),
+            None => anyhow::bail!("service exited"),
+            _ => {}
+        }
+    }
+    client.send(Action::View(None))?;
+    client.send(Action::Refresh)?;
     let file = root.join("profiles").join(format!("{id}.yaml"));
     let runtime = root.join("work/config.yaml");
     let active = fs::read(&runtime)?;
@@ -182,6 +241,7 @@ async fn lifecycle() -> Result<()> {
     assert_eq!(fs::read(root.join("work/last-accepted.yaml"))?, active);
     client.send(edit("accepted"))?;
     let changed = result(&mut rx).await?;
+    assert_eq!(fs::read_to_string(root.join("work/proxy-reads"))?, "2");
     assert_eq!(changed.pid, state.pid);
     assert_eq!(changed.revision, state.revision + 1);
     assert!(fs::read_to_string(&file)?.contains("accepted"));

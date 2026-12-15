@@ -40,6 +40,7 @@ pub(crate) struct State {
     pub counts: Signal<(Option<usize>, Option<usize>)>,
     pub(super) panel: Signal<Option<Panel>>,
     pub(super) feedback: feedback::Feedback,
+    pub(super) themes: themes::Selection,
     pub palette: Signal<bool>,
     pub search: ElementRef,
     pub find_nodes: Signal<bool>,
@@ -56,6 +57,7 @@ pub(crate) struct State {
     pub summary: Signal<Summary>,
     pub history: Signal<VecDeque<Speed>>,
     pub groups: Signal<Arc<Proxies>>,
+    pub routes: Signal<Option<crate::engine::api::RouteGroup>>,
     pub delays: Signal<HashMap<String, u32>>,
     pub expanded: Signal<Option<BTreeSet<String>>>,
     pub show_hidden: Signal<bool>,
@@ -94,6 +96,7 @@ impl State {
             counts: signal((None, None)),
             panel: live(None),
             feedback: feedback::Feedback::new(),
+            themes: themes::Selection::new(),
             palette: signal(false),
             search: element_ref(),
             find_nodes: signal(false),
@@ -110,6 +113,7 @@ impl State {
             summary: signal(Summary::default()),
             history: live(VecDeque::new()),
             groups: live(Arc::default()),
+            routes: signal(None),
             delays: signal(HashMap::new()),
             expanded: signal(None),
             show_hidden: signal(false),
@@ -181,9 +185,14 @@ impl State {
         self.page.set(page);
     }
 
+    pub fn needs_routes(self) -> bool {
+        self.themes.needs_routes()
+    }
+
     pub fn discard_page_data(self) {
         self.paused.set(false);
         match self.page.get_untracked() {
+            Page::Overview => self.routes.set(None),
             Page::Connections => self.connections.set(Arc::default()),
             Page::Rules => self.rules.set(Arc::default()),
             Page::Logs => {
@@ -334,6 +343,7 @@ impl State {
     pub fn receive(self, event: Event) {
         // A previous view may still have one snapshot in the service queue.
         let page = match &event {
+            Event::Routes(_) => Some(Page::Overview),
             Event::Proxies(_) => Some(Page::Proxies),
             Event::Rules(_) => Some(Page::Rules),
             Event::Providers(_) => Some(Page::Providers),
@@ -353,6 +363,8 @@ impl State {
             }
         }
         match event {
+            Event::Themes(store) => self.themes.saved(store),
+            Event::ThemePreview(plugin) => themes::preview(self, plugin),
             Event::AppUpdate(state) => {
                 if let UpdateState::Available { tag, .. } | UpdateState::Manual { tag, .. } = &state
                     && self.page.get_untracked() != Page::Settings
@@ -385,6 +397,7 @@ impl State {
                         .status
                         .with_untracked(|v| v.as_ref().is_none_or(|old| old.pid.is_none()))
                     && self.page.get_untracked() == Page::Overview
+                    && !self.themes.has_dashboard()
                     && self.panel.with_untracked(Option::is_none)
                 {
                     self.goto(Page::Proxies);
@@ -395,6 +408,7 @@ impl State {
                     })
                 }) {
                     self.counts.set((None, None));
+                    self.routes.set(None);
                     self.expanded.set(None);
                     self.show_hidden.set(false);
                     self.delays.set(HashMap::new());
@@ -428,6 +442,11 @@ impl State {
                 })
             }
             Event::Summary(summary) => self.summary.set(summary),
+            Event::Routes(routes) => {
+                if self.running() && self.needs_routes() {
+                    self.routes.set(routes);
+                }
+            }
             Event::Proxies(groups) => {
                 let names = groups.visible_groups(self.show_hidden.get_untracked());
                 self.counts.update(|counts| counts.0 = Some(names.len()));

@@ -1,7 +1,10 @@
 //! A single virtualized list for group headers and visible rows of cards.
 //! Keep expansion keyed by group name so updates and sorting preserve it.
 use super::*;
-use crate::engine::api::Proxies;
+use crate::{
+    engine::api::Proxies,
+    themes::{NodeField, NodeRow},
+};
 use std::collections::HashMap;
 
 const CHECK: &str = "M4 12l5 5L20 6";
@@ -154,7 +157,7 @@ pub(super) fn options(s: State) -> View {
         )
 }
 
-fn column_count(w: f32, preference: &str) -> usize {
+fn column_count(w: f32, preference: &str, theme: Option<NodeRow>) -> usize {
     let automatic = if w >= 1536. {
         5
     } else if w >= 1280. {
@@ -168,7 +171,7 @@ fn column_count(w: f32, preference: &str) -> usize {
         .parse::<usize>()
         .ok()
         .filter(|n| (1..=5).contains(n))
-        .unwrap_or(automatic)
+        .unwrap_or_else(|| theme.map_or(automatic, |t| t.columns as usize))
 }
 
 fn delay(proxies: &Proxies, results: &HashMap<String, u32>, name: &str) -> Option<u32> {
@@ -246,7 +249,11 @@ impl Layout {
         });
         let columns = computed(move || {
             s.config().map_or(2, |c| {
-                column_count(window().width.0, string(&c.app, "proxyCols"))
+                column_count(
+                    window().width.0,
+                    string(&c.app, "proxyCols"),
+                    s.themes.node_row(),
+                )
             })
         });
         let simple = computed(move || {
@@ -560,7 +567,7 @@ fn header(layout: Layout, name: String, open: bool) -> View {
         )
 }
 
-fn node(s: State, group: &str, name: String, simple: bool) -> View {
+fn node(s: State, group: &str, name: String, simple: bool, template: Option<NodeRow>) -> View {
     let key = group.to_owned();
     let selected = name.clone();
     let pending_group = key.clone();
@@ -584,19 +591,28 @@ fn node(s: State, group: &str, name: String, simple: bool) -> View {
     let duration = computed(move || s.groups.with(|g| s.delays.with(|d| delay(g, d, &ms))));
     let channel = group.to_owned();
     let choose = name.clone();
-    let display = name.clone();
+    let inline = template.is_some() || simple;
+    let solid = move || template.is_some_and(|t| t.solid) && active.get();
     let mut target = control(format!("选择 {group} · {name}"), move || {
         s.send(Action::SelectProxy(channel.clone(), choose.clone()))
     })
     .accessibility_state(move || selected_state(active.get()))
     .disabled(move || pending.get().is_some())
     .size_full()
-    .rounded(px(10.))
+    .rounded(px(nsh_base::theme().radius.0.min(10.)))
     .px(px(11.))
     .py(px(5.))
     .justify_center()
     .gap(px(6.))
-    .bg(move || if active.get() { tint() } else { surface() })
+    .bg(move || {
+        if solid() {
+            primary()
+        } else if active.get() {
+            tint()
+        } else {
+            surface()
+        }
+    })
     .border_1()
     .border_color(move || {
         if active.get() {
@@ -606,23 +622,53 @@ fn node(s: State, group: &str, name: String, simple: bool) -> View {
         }
     })
     .hover(|h| h.border_color(selected_edge()))
-    .tooltip(hint(name.clone()))
-    .child(
-        row()
-            .gap(px(3.))
-            .pr(px(if simple { 65. } else { 0. }))
-            .child(
-                label(display)
+    .tooltip(hint(name.clone()));
+    let protocol = move || {
+        s.groups.with(|data| {
+            data.proxies
+                .get(&details)
+                .map(|proxy| {
+                    if proxy.udp {
+                        format!("{}   ·   UDP", proxy.kind)
+                    } else {
+                        proxy.kind.clone()
+                    }
+                })
+                .unwrap_or_default()
+        })
+    };
+    let fields = template.map_or(
+        [NodeField::Name, NodeField::State, NodeField::Protocol],
+        |row| row.fields,
+    );
+    let mut line = row()
+        .gap(px(if template.is_some() { 9. } else { 3. }))
+        .pr(px(if inline { 65. } else { 0. }));
+    for field in fields {
+        line = match field {
+            NodeField::Name => line.child(
+                label(name.clone())
                     .flex_1()
                     .text_size(px(13.5))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(move || if active.get() { accent() } else { ink() })
+                    .text_color(move || {
+                        if solid() {
+                            on_primary()
+                        } else if active.get() {
+                            accent()
+                        } else {
+                            ink()
+                        }
+                    })
                     .truncate(),
-            )
-            .child(
+            ),
+            NodeField::State => line.child(
                 when(
                     move || pending.get() == Some(true),
-                    || secondary("切换中").text_color(accent()),
+                    move || {
+                        secondary("切换中")
+                            .text_color(move || if solid() { on_primary() } else { accent() })
+                    },
                 )
                 .otherwise(move || {
                     when(
@@ -639,34 +685,36 @@ fn node(s: State, group: &str, name: String, simple: bool) -> View {
                     )
                 }),
             ),
-    );
-    if !simple {
-        target = target.child(
-            row().gap(px(4.)).pr(px(62.)).child(
-                secondary(move || {
-                    s.groups.with(|data| {
-                        data.proxies
-                            .get(&details)
-                            .map(|proxy| {
-                                if proxy.udp {
-                                    format!("{}   ·   UDP", proxy.kind)
-                                } else {
-                                    proxy.kind.clone()
-                                }
-                            })
-                            .unwrap_or_default()
-                    })
-                })
-                .text_size(px(11.5))
-                .truncate(),
+            NodeField::Protocol if !simple && template.is_some() => line.child(
+                secondary(protocol.clone())
+                    .max_w(relative(0.32))
+                    .text_size(px(11.5))
+                    .truncate()
+                    .text_color(move || if solid() { on_primary() } else { muted() }),
             ),
+            _ => line,
+        }
+    }
+    target = target.child(line);
+    if !inline {
+        target = target.child(
+            row()
+                .gap(px(4.))
+                .pr(px(62.))
+                .child(secondary(protocol).text_size(px(11.5)).truncate()),
         )
     }
     view()
         .flex_1()
         .relative()
         .min_w(px(0.))
-        .h(px(if simple { 40. } else { 62. }))
+        .h(px(if simple {
+            40.
+        } else if inline {
+            46.
+        } else {
+            62.
+        }))
         .child(target)
         .child(
             control(format!("测速 {group} · {name}"), move || {
@@ -675,7 +723,13 @@ fn node(s: State, group: &str, name: String, simple: bool) -> View {
             .tooltip(hint("测速 · 毫秒"))
             .disabled(move || s.testing.get())
             .absolute()
-            .bottom(px(if simple { 6. } else { 3. }))
+            .bottom(px(if simple {
+                6.
+            } else if inline {
+                9.
+            } else {
+                3.
+            }))
             .right(px(5.))
             .min_w(px(50.))
             .h(px(27.))
@@ -684,7 +738,7 @@ fn node(s: State, group: &str, name: String, simple: bool) -> View {
             .gap(px(3.))
             .items_center()
             .justify_end()
-            .hover(|h| h.bg(hover()))
+            .hover(|h| h.border_color(selected_edge()))
             .child(
                 secondary(move || match duration.get() {
                     Some(0) => "超时".into(),
@@ -692,15 +746,25 @@ fn node(s: State, group: &str, name: String, simple: bool) -> View {
                     None => "测试".into(),
                 })
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(move || match duration.get() {
-                    Some(0) => danger(),
-                    Some(_) => good(),
-                    None => accent(),
+                .text_color(move || {
+                    if solid() {
+                        on_primary()
+                    } else {
+                        match duration.get() {
+                            Some(0) => danger(),
+                            Some(_) => good(),
+                            None => accent(),
+                        }
+                    }
                 }),
             )
             .child(when(
                 move || duration.get().is_some_and(|d| d > 0),
-                || secondary("ms").text_size(px(10.5)).text_color(good()),
+                move || {
+                    secondary("ms")
+                        .text_size(px(10.5))
+                        .text_color(move || if solid() { on_primary() } else { good() })
+                },
             )),
         )
 }
@@ -711,11 +775,16 @@ fn row_view(layout: Layout, line: Line) -> View {
         Line::Header(name, open) => header(layout, name, open),
         Line::Cards(group, nodes) => {
             let simple = layout.simple.get();
+            let template = s.themes.node_row();
             let gap = layout.columns.get().saturating_sub(nodes.len());
             row()
                 .gap(px(9.))
                 .items_stretch()
-                .children(nodes.into_iter().map(|name| node(s, &group, name, simple)))
+                .children(
+                    nodes
+                        .into_iter()
+                        .map(|name| node(s, &group, name, simple, template)),
+                )
                 .children((0..gap).map(|_| spacer()))
         }
         Line::NoMatches(hidden) => row()

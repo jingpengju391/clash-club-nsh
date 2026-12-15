@@ -1,6 +1,7 @@
 pub mod config;
 pub mod engine;
 pub mod storage;
+pub mod themes;
 mod ui;
 
 use engine::{events::Action, service::Client};
@@ -43,6 +44,7 @@ pub fn App() -> impl IntoElement {
     on_quit_request(move || state.quit());
     on_reopen(move || state.show());
     ui::tray(state);
+    let routes = computed(move || state.needs_routes());
     effect(move || {
         let visible = state.open.get() && !state.minimized.get();
         if !visible {
@@ -50,7 +52,13 @@ pub fn App() -> impl IntoElement {
         }
         let page = visible.then(|| state.page.get());
         if state.client.with(|c| c.is_some()) {
-            state.send(Action::View(page))
+            state.send(
+                if page == Some(engine::events::Page::Overview) && routes.get() {
+                    Action::ViewRoutes
+                } else {
+                    Action::View(page)
+                },
+            )
         }
     });
     window(state)

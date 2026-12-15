@@ -144,6 +144,33 @@ fn entry(s: State, page: Page) -> View {
         .child(link);
     if matches!(page, Proxy | Tun | Dns | Sniffer | Traffic) {
         item = item.child(toggle(s, page, title));
+    } else if page == Settings {
+        item = item.child(
+            icon_button(
+                Themes.title(),
+                Themes.path(),
+                move || {
+                    if current(s, Themes) {
+                        rail_accent()
+                    } else {
+                        rail_muted()
+                    }
+                },
+                move || s.goto(Themes),
+            )
+            .w(px(43.))
+            .h_full()
+            .bg(move || {
+                if current(s, Themes) {
+                    rail_selected()
+                } else {
+                    rail()
+                }
+            })
+            .hover(|h| h.bg(rail_line()))
+            .focus_visible(|h| h.outline_color(rail_accent()))
+            .accessibility_state(move || selected_state(current(s, Themes))),
+        );
     }
     item
 }
@@ -193,21 +220,24 @@ fn group(title: &'static str) -> View {
         )
 }
 
-fn quota(item: &Value) -> View {
+pub(super) fn usage(item: &Value, compact: bool) -> (u64, u64, String) {
     let extra = &item["extra"];
     let total = extra["total"].as_u64().unwrap_or_default();
     let used = extra["upload"]
         .as_u64()
         .unwrap_or_default()
         .saturating_add(extra["download"].as_u64().unwrap_or_default());
-    let date = extra["expire"]
-        .as_i64()
-        .filter(|n| *n > 0)
-        .and_then(|t| DateTime::from_timestamp(t, 0))
-        .map(|t| t.with_timezone(&Local).format("%Y/%m/%d").to_string())
-        .unwrap_or_default();
     let usage = if total > 0 {
-        format!("{} / {}", bytes(used), bytes(total))
+        let (amount, limit) = (bytes(used), bytes(total));
+        if compact
+            && let Some((n, unit)) = limit.split_once(' ')
+            && let Some((count, used_unit)) = amount.split_once(' ')
+            && used_unit == unit
+        {
+            format!("{count} / {} {unit}", n.trim_end_matches(".0"))
+        } else {
+            format!("{amount} / {limit}")
+        }
     } else if item["type"] == "aggregate" {
         format!("聚合 · {} 个来源", array(item, "sources").len())
     } else if item["type"] == "remote" {
@@ -215,6 +245,17 @@ fn quota(item: &Value) -> View {
     } else {
         "本地配置".to_owned()
     };
+    (used, total, usage)
+}
+
+fn quota(item: &Value) -> View {
+    let (used, total, usage) = usage(item, false);
+    let date = item["extra"]["expire"]
+        .as_i64()
+        .filter(|n| *n > 0)
+        .and_then(|t| DateTime::from_timestamp(t, 0))
+        .map(|t| t.with_timezone(&Local).format("%Y/%m/%d").to_string())
+        .unwrap_or_default();
     let mut line = view().gap(px(5.)).child(
         row()
             .child(
@@ -250,7 +291,7 @@ fn quota(item: &Value) -> View {
     line
 }
 
-fn profile(s: State) -> View {
+pub(super) fn profile(s: State) -> View {
     view()
         .relative()
         .h(|| px(if compact() { 62. } else { 76. }))

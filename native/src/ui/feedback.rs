@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Intent {
+    Theme,
     Mode(String),
     Profile(String),
     Proxy(String, String),
@@ -25,6 +26,7 @@ impl Intent {
     pub(super) fn from_action(s: State, action: &Action) -> Option<Self> {
         use Action as A;
         Some(match action {
+            A::ExportThemeExample(..) | A::InspectTheme(_) | A::SaveThemes(_) => Self::Theme,
             A::Change(Change::Set(p)) if p["mode"].is_string() => {
                 Self::Mode(string(p, "mode").into())
             }
@@ -58,6 +60,7 @@ impl Intent {
                 page @ (Page::Proxies | Page::Providers | Page::Rules | Page::Traffic),
             )) => Self::Load(*page),
             A::Usage(..) => Self::Load(Page::Traffic),
+            A::ViewRoutes => Self::Load(Page::Overview),
             A::Refresh => Self::Load(s.page.get_untracked()),
             A::Delay(_) => Self::Test,
             _ => return None,
@@ -66,6 +69,7 @@ impl Intent {
 
     fn message(&self) -> &'static str {
         match self {
+            Self::Theme => "正在处理主题…",
             Self::Mode(_) => "正在切换模式…",
             Self::Profile(_) => "正在切换订阅…",
             Self::Proxy(..) => "正在切换节点…",

@@ -53,7 +53,71 @@ pub struct Proxies {
     pub proxies: BTreeMap<String, Proxy>,
 }
 
+/// A dashboard only keeps the visible choices, never the full proxy history.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RouteGroup {
+    pub name: String,
+    pub current: String,
+    pub choices: Vec<(String, Option<u32>)>,
+}
+
 impl Proxies {
+    pub fn routes(&self, mode: &str) -> Option<RouteGroup> {
+        let selectable = |name: &str| {
+            self.proxies.get(name).is_some_and(|p| {
+                !p.hidden && p.kind.eq_ignore_ascii_case("Selector") && !p.all.is_empty()
+            })
+        };
+        let name = match mode {
+            "direct" => return None,
+            "global" => selectable("GLOBAL").then_some("GLOBAL")?,
+            _ => self
+                .proxies
+                .get("GLOBAL")
+                .into_iter()
+                .flat_map(|root| &root.all)
+                .chain(self.proxies.keys())
+                .map(String::as_str)
+                .find(|&n| n != "GLOBAL" && selectable(n))?,
+        };
+        let group = &self.proxies[name];
+        let mut choices = Vec::with_capacity(3);
+        for node in &group.all {
+            if choices.contains(&node)
+                || self
+                    .proxies
+                    .get(node)
+                    .is_some_and(|p| p.hidden && *node != group.now)
+            {
+                continue;
+            }
+            choices.push(node);
+            if choices.len() == 3 {
+                break;
+            }
+        }
+        if !choices.contains(&&group.now) && group.all.contains(&group.now) {
+            choices.insert(0, &group.now);
+            choices.truncate(3);
+        }
+        let choices = choices
+            .into_iter()
+            .map(|node| {
+                let ms = self
+                    .proxies
+                    .get(node)
+                    .and_then(|p| p.history.last())
+                    .map(|v| v.delay);
+                (node.clone(), ms)
+            })
+            .collect();
+        Some(RouteGroup {
+            name: name.to_owned(),
+            current: group.now.clone(),
+            choices,
+        })
+    }
+
     pub fn groups(&self) -> Vec<String> {
         self.visible_groups(false)
     }
@@ -359,5 +423,39 @@ impl Feed {
             }
         }
         bail!("内核连接已中断")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quick_routes_respect_mode_group_order_and_the_current_selection() {
+        let data: Proxies = serde_json::from_value(json!({"proxies": {
+            "GLOBAL": {"type":"Selector", "all":["Private","Auto","Work","A"], "now":"Work"},
+            "A": {"type":"Selector", "all":["D"], "now":"D"},
+            "Private": {"type":"Selector", "all":["D"], "now":"D", "hidden":true},
+            "Auto": {"type":"URLTest", "all":["B","C"], "now":"B"},
+            "Work": {"type":"Selector", "all":["Private","B","B","C","D","E"], "now":"E"},
+            "B": {"history":[{"delay":100},{"delay":18}]},
+            "C": {"history":[{"delay":0}]}
+        }}))
+        .unwrap();
+        let quick = data.routes("rule").unwrap();
+        assert_eq!((&*quick.name, &*quick.current), ("Work", "E"));
+        assert_eq!(
+            quick.choices,
+            [
+                ("E".into(), None),
+                ("B".into(), Some(18)),
+                ("C".into(), Some(0))
+            ]
+        );
+        let global = data.routes("global").unwrap();
+        assert_eq!(global.name, "GLOBAL");
+        assert_eq!(global.choices[1].0, "Work");
+        assert!(data.routes("direct").is_none());
+        assert!(Proxies::default().routes("rule").is_none());
     }
 }

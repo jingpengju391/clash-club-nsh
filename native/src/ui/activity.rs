@@ -641,16 +641,16 @@ pub(super) fn usage(s: State) -> View {
                             heading(move || {
                                 s.report.with(|r| format!("下载  {}", bytes(r.download)))
                             })
-                            .text_color(good()),
+                            .text_color(download()),
                         )
                         .child(
                             heading(move || {
                                 s.report.with(|r| format!("上传  {}", bytes(r.upload)))
                             })
-                            .text_color(accent()),
+                            .text_color(upload()),
                         ),
                 )
-                .child(overview::chart(move || {
+                .child(themes::chart(s, move || {
                     s.report
                         .with(|r| r.points.iter().map(|(_, up, down)| (*up, *down)).collect())
                 })),

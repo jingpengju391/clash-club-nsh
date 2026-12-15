@@ -543,11 +543,21 @@ pub(super) fn updates(s: State) -> View {
         }))
 }
 
+pub(super) fn appearance(s: State) -> View {
+    chips(
+        s,
+        &[("system", "跟随系统"), ("light", "浅色"), ("dark", "深色")],
+        "appTheme",
+        true,
+    )
+}
+
 fn settings(s: State) -> View {
     let location = s.status.with(|v| v.as_ref().unwrap().root.clone());
     scrolled(stack()
         .child(section("通用")
-            .child(setting("外观","",chips(s,&[("system","跟随系统"),("light","浅色"),("dark","深色")],"appTheme",true)))
+            .child(setting("外观","",appearance(s)))
+            .child(setting("主题","切换界面布局，导入或编写 JS 主题插件",button("打开主题商店",move || s.goto(Page::Themes))))
             .child(login(s))
             .child(flag(s,"启动时运行内核","仅在原生版启动时生效","autoStartCore",true))
             .child(flag(s,"托盘显示速率","关闭窗口后仍订阅实时速率","traySpeed",true))

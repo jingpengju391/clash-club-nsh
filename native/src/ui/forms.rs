@@ -227,6 +227,7 @@ fn panel(s: State, panel: Panel, compact: Signal<bool>) -> View {
         } => {
             let verb = match &action {
                 Action::InstallAppUpdate(_) => "确认安装并重启",
+                Action::SaveThemes(_) => "移除主题",
                 Action::Close(_) => "关闭所有连接",
                 Action::Restore => "恢复并替换配置",
                 Action::Upload => "覆盖远程备份",
@@ -243,6 +244,7 @@ fn panel(s: State, panel: Panel, compact: Signal<bool>) -> View {
             let destructive_action = matches!(
                 action,
                 Action::Close(_)
+                    | Action::SaveThemes(_)
                     | Action::Import(_)
                     | Action::Upload
                     | Action::Restore

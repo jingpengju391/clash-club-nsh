@@ -1,0 +1,258 @@
+use super::*;
+use crate::themes::{Align as Cross, BoxStyle, Condition, Justify, Reading, Tone, Widget};
+
+fn tone(key: Tone) -> AdaptiveColor {
+    match key {
+        Tone::Ink => ink(),
+        Tone::Muted => muted(),
+        Tone::Accent => accent(),
+        Tone::Download => download(),
+        Tone::Upload => upload(),
+        Tone::Canvas => style::canvas(),
+        Tone::Surface => surface(),
+        Tone::Inset => inset(),
+        Tone::Tint => tint(),
+        Tone::Primary => primary(),
+        Tone::OnPrimary => on_primary(),
+        Tone::Rail => rail(),
+        Tone::OnRail => rail_ink(),
+        Tone::RailMuted => rail_muted(),
+        Tone::RailAccent => rail_accent(),
+        Tone::Border => border(),
+        Tone::Good => good(),
+    }
+}
+
+fn reading(s: State, key: Reading) -> String {
+    match key {
+        Reading::Mode => MODES
+            .iter()
+            .find(|(id, _)| s.mode_is(id))
+            .map_or("—", |(_, title)| title)
+            .to_string(),
+        Reading::Status => s
+            .feedback
+            .progress()
+            .unwrap_or_else(|| {
+                if s.running() {
+                    "运行中"
+                } else {
+                    "已停止"
+                }
+            })
+            .into(),
+        Reading::Core => s.status.with(|st| {
+            st.as_ref()
+                .map(|v| {
+                    v.version
+                        .clone()
+                        .unwrap_or_else(|| v.config.core().to_owned())
+                })
+                .unwrap_or_default()
+        }),
+        Reading::Profile => s
+            .config()
+            .and_then(|c| {
+                c.item(Kind::Profile, c.current())
+                    .ok()
+                    .map(|v| string(v, "name").to_owned())
+            })
+            .unwrap_or_else(|| "尚未选择订阅".to_owned()),
+        _ if !s.running() => "—".into(),
+        Reading::DownloadTotal => s.summary.with(|v| bytes(v.download_total)),
+        Reading::UploadTotal => s.summary.with(|v| bytes(v.upload_total)),
+        Reading::Download => rate(s.speed.get().down),
+        Reading::Upload => rate(s.speed.get().up),
+        Reading::Connections => s.summary.with(|v| v.count.to_string()),
+        Reading::Memory => s.summary.with(|v| {
+            if v.memory == 0 {
+                "—".into()
+            } else {
+                bytes(v.memory)
+            }
+        }),
+    }
+}
+
+fn metric(s: State, key: Reading) -> View {
+    let (name, color) = match key {
+        Reading::DownloadTotal => ("本次下载", download()),
+        Reading::UploadTotal => ("本次上传", upload()),
+        Reading::Download => ("↓ 下载", download()),
+        Reading::Upload => ("↑ 上传", upload()),
+        Reading::Connections => ("活动连接", ink()),
+        Reading::Memory => ("内核内存", ink()),
+        Reading::Status => ("内核", accent()),
+        Reading::Mode => ("模式", ink()),
+        Reading::Profile => ("当前订阅", ink()),
+        Reading::Core => ("内核版本", ink()),
+    };
+    overview::metric(name, move || reading(s, key), color)
+}
+
+fn container(mut v: View, props: &BoxStyle) -> View {
+    if let Some(bg) = props.bg {
+        v = v.bg(tone(bg));
+    }
+    if let Some(color) = props.border {
+        v = v.border_1().border_color(tone(color));
+    }
+    if let Some(p) = props.padding {
+        v = v.p(px(p as f32));
+    }
+    if let Some(r) = props.radius {
+        v = v.rounded(px(r as f32));
+    }
+    if let Some(gap) = props.gap {
+        v = v.gap(px(gap as f32));
+    }
+    if let Some(w) = props.width {
+        v = v.w(px(w as f32)).flex_shrink_0();
+    }
+    if let Some(percent) = props.width_percent {
+        v = v.w(relative(percent as f32 / 100.)).flex_shrink_0();
+    }
+    if let Some(h) = props.height {
+        v = v.h(px(h as f32)).flex_shrink_0();
+    }
+    if props.grow {
+        v = v.flex_1();
+    }
+    v = match props.align {
+        Some(Cross::Start) => v.items_start(),
+        Some(Cross::Center) => v.items_center(),
+        Some(Cross::End) => v.items_end(),
+        Some(Cross::Stretch) => v.items_stretch(),
+        None => v,
+    };
+    match props.justify {
+        Some(Justify::Start) => v.justify_start(),
+        Some(Justify::End) => v.justify_end(),
+        Some(Justify::Center) => v.justify_center(),
+        Some(Justify::Between) => v.justify_between(),
+        None => v,
+    }
+}
+
+fn typography(value: impl IntoReactive<SharedString>, color: Tone, size: u8, bold: bool) -> View {
+    view().min_w(px(0.)).child(
+        label(value)
+            .text_size(px(size as f32))
+            .font_weight(if bold {
+                FontWeight::BOLD
+            } else {
+                FontWeight::NORMAL
+            })
+            .text_color(tone(color))
+            .truncate(),
+    )
+}
+
+pub(super) fn widget(s: State, item: &Widget) -> View {
+    match item {
+        Widget::Banner { artwork, content } => displays::banner(s, *artwork, widget(s, content)),
+        Widget::Counter { key } => displays::counter(s, *key),
+        Widget::Card { children, style }
+        | Widget::Stack { children, style }
+        | Widget::Row { children, style } => {
+            let v = match item {
+                Widget::Card { .. } => card(),
+                Widget::Row { .. } => row(),
+                _ => view().gap(px(10.)),
+            };
+            container(v.min_w(px(0.)).min_h(px(0.)), style)
+                .children(children.iter().map(|c| widget(s, c)))
+        }
+        Widget::Metric { key } => metric(s, *key),
+        Widget::Chart {
+            style,
+            height,
+            stretch,
+        } => {
+            let chart = style
+                .clone()
+                .unwrap_or_else(|| s.themes.current(|p| p.chart.clone()));
+            plot::live(chart, move || overview::history(s))
+                .h(px(*height as f32))
+                .flex_grow(if *stretch { 1. } else { 0. })
+        }
+        Widget::Text {
+            text,
+            tone,
+            size,
+            bold,
+        } => typography(text.clone(), *tone, *size, *bold),
+        Widget::Value {
+            key,
+            tone,
+            size,
+            bold,
+        } => {
+            let key = *key;
+            typography(move || reading(s, key), *tone, *size, *bold)
+        }
+        Widget::Link { page, style } => frame::navigation(s, *page, *style),
+        Widget::Slot { name } => frame::slot(s, *name),
+        Widget::When { condition, yes, no } => {
+            let condition = *condition;
+            let growth = |w: &Widget| match w {
+                Widget::Chart { stretch: true, .. } => 1_f32,
+                Widget::Row { style, .. }
+                | Widget::Stack { style, .. }
+                | Widget::Card { style, .. }
+                    if style.grow =>
+                {
+                    1_f32
+                }
+                _ => 0_f32,
+            };
+            let grows = (growth(yes), growth(no));
+            let (yes, no) = (yes.clone(), no.clone());
+            let matches = computed(move || match condition {
+                Condition::Running => s.running(),
+                Condition::Configured => s.config().is_some_and(|c| c.has_profile()),
+                Condition::SystemProxy => s.system_proxy(),
+                Condition::Tun => s.tun(),
+                Condition::Dark => dark(),
+            });
+            dynamic_view(move || {
+                let branch = if matches.get() { &yes } else { &no };
+                untracked(|| widget(s, branch))
+            })
+            .flex_grow(move || if matches.get() { grows.0 } else { grows.1 })
+        }
+        Widget::Spacer => spacer(),
+        Widget::Page => page_area(s, s.page.get_untracked()),
+    }
+}
+
+pub(in crate::ui) fn overview(s: State) -> View {
+    let layouts = s.themes.current(|p| p.layouts.clone());
+    if let Some(layouts) = layouts {
+        let edge = s.themes.full_bleed();
+        let height = s.themes.dashboard_height;
+        let compact =
+            computed(move || frame::compact() || (edge && (1.0..605.).contains(&height.get())));
+        scrolled(view().child(dynamic(move || {
+            let layout = layouts.at(compact.get());
+            untracked(|| {
+                let area = if edge {
+                    view().w_full().min_h(move || px(height.get()))
+                } else {
+                    stack().pt(px(16.))
+                };
+                area.children(layout.iter().map(|item| widget(s, item)))
+            })
+        })))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            height.set(bounds.size.height.0);
+        })
+    } else {
+        scrolled(
+            stack()
+                .child(overview::profile(s))
+                .child(overview::traffic(s))
+                .child(overview::controls(s)),
+        )
+    }
+}

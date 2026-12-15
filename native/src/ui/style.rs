@@ -2,40 +2,66 @@ use nsh_base::input;
 use nsh_core::{AccessibilityState, Checked, element::ImageSrc, prelude::*};
 
 macro_rules! colors {
-    ($($name:ident:$light:literal,$dark:literal);* $(;)?) => {$(
-        pub fn $name()->AdaptiveColor{AdaptiveColor::new(rgba($light),rgba($dark))}
-    )*}
+    ($($name:ident:$key:literal,$light:literal,$dark:literal);* $(;)?) => {
+        #[derive(Clone, Copy)]
+        pub(super) struct Palette {
+            $(pub $name: AdaptiveColor,)*
+        }
+
+        impl Palette {
+            pub(super) fn classic() -> Self {
+                Self { $($name: AdaptiveColor::new(rgba($light),rgba($dark)),)* }
+            }
+            pub(super) fn tokens(self, radius: f32) -> nsh_core::element::Tokens {
+                let mut tokens = nsh_base::Theme::default().into_tokens();
+                $(tokens.set_color($key, self.$name);)*
+                tokens.set_number("radius", radius);
+                tokens.set_color("card-foreground", self.ink);
+                tokens.set_color("popover", self.surface);
+                tokens.set_color("popover-foreground", self.ink);
+                tokens.set_color("secondary-foreground", self.ink);
+                tokens.set_color("sidebar-accent-foreground", self.rail_accent);
+                tokens
+            }
+        }
+
+        $(pub fn $name() -> AdaptiveColor {
+            nsh_base::theme().color($key).unwrap_or_else(|| AdaptiveColor::new(rgba($light), rgba($dark)))
+        })*
+    }
 }
 
 colors! {
-    canvas:0xf7f6f4ff,0x19171fff;
-    surface:0xffffffff,0x24212bff;
-    inset:0xf1efeeff,0x302d37ff;
-    hover:0xeae7e7ff,0x3a3643ff;
-    border:0xe4e0e1ff,0x393440ff;
-    outline:0xd9d4d6ff,0x4b4654ff;
-    ink:0x261f2aff,0xf7f3f7ff;
-    muted:0x68606cff,0xbcb5c5ff;
-    primary:0xb6480cff,0xffad71ff;
-    accent:0x9f3d0aff,0xffbc86ff;
-    on_primary:0xffffffff,0x331f16ff;
-    tint:0xffeadcff,0x443029ff;
-    selected_edge:0xcc5b20ff,0xf69a5cff;
-    switch_off:0x7c7482ff,0x89808fff;
-    thumb:0xffffffff,0xffffffff;
-    good:0x006a5aff,0x6bd9bcff;
-    ok_bg:0xe1f4edff,0x163a35ff;
-    danger:0xb0254aff,0xff96acff;
-    danger_bg:0xffebefff,0x492031ff;
-    rail:0x282332ff,0x15131aff;
-    rail_ink:0xf9f5fcff,0xf9f5fcff;
-    rail_muted:0xc0b8ccff,0xbab3c6ff;
-    rail_inset:0x383142ff,0x262330ff;
-    rail_line:0x494053ff,0x342f3eff;
-    rail_accent:0xffb575ff,0xffb575ff;
-    rail_selected:0x543a36ff,0x412f2eff;
-    rail_off:0x807887ff,0x756d81ff;
-    scrim:0x1f152755,0x08050e9c;
+    canvas:"background",0xf7f6f4ff,0x19171fff;
+    surface:"card",0xffffffff,0x24212bff;
+    inset:"muted",0xf1efeeff,0x302d37ff;
+    hover:"secondary",0xeae7e7ff,0x3a3643ff;
+    border:"border",0xe4e0e1ff,0x393440ff;
+    outline:"input",0xd9d4d6ff,0x4b4654ff;
+    ink:"foreground",0x261f2aff,0xf7f3f7ff;
+    muted:"muted-foreground",0x68606cff,0xbcb5c5ff;
+    primary:"primary",0xb6480cff,0xffad71ff;
+    accent:"accent-foreground",0x9f3d0aff,0xffbc86ff;
+    on_primary:"primary-foreground",0xffffffff,0x331f16ff;
+    tint:"accent",0xffeadcff,0x443029ff;
+    selected_edge:"ring",0xcc5b20ff,0xf69a5cff;
+    switch_off:"switch-off",0x7c7482ff,0x89808fff;
+    thumb:"thumb",0xffffffff,0xffffffff;
+    good:"positive",0x006a5aff,0x6bd9bcff;
+    ok_bg:"positive-bg",0xe1f4edff,0x163a35ff;
+    danger:"destructive",0xb0254aff,0xff96acff;
+    danger_bg:"destructive-bg",0xffebefff,0x492031ff;
+    rail:"sidebar",0x282332ff,0x15131aff;
+    rail_ink:"sidebar-foreground",0xf9f5fcff,0xf9f5fcff;
+    rail_muted:"sidebar-muted",0xc0b8ccff,0xbab3c6ff;
+    rail_inset:"sidebar-inset",0x383142ff,0x262330ff;
+    rail_line:"sidebar-border",0x494053ff,0x342f3eff;
+    rail_accent:"sidebar-primary",0xffb575ff,0xffb575ff;
+    rail_selected:"sidebar-accent",0x543a36ff,0x412f2eff;
+    rail_off:"sidebar-off",0x807887ff,0x756d81ff;
+    scrim:"scrim",0x1f152755,0x08050e9c;
+    download:"chart-1",0x006a5aff,0x6bd9bcff;
+    upload:"chart-2",0x9f3d0aff,0xffbc86ff;
 }
 
 pub fn resolved(tone: AdaptiveColor) -> Hsla {
@@ -94,7 +120,7 @@ pub fn spacer() -> View {
 pub fn card() -> View {
     view()
         .bg(surface())
-        .rounded(px(12.))
+        .rounded(nsh_base::theme().radius)
         .border_1()
         .border_color(border())
         .p(px(16.))
@@ -154,7 +180,7 @@ pub fn control(title: impl Into<String>, click: impl Fn() + 'static) -> View {
         .cursor_pointer()
         .border_2()
         .border_color(rgba(0))
-        .rounded(px(8.))
+        .rounded(px((nsh_base::theme().radius.0 * 0.67).min(12.)))
         .focus_visible(|s| s.outline(px(2.)).outline_color(accent()))
         .active(|s| s.opacity(0.72))
         .disabled_style(|s| s.opacity(0.50))

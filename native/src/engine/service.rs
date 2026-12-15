@@ -42,6 +42,20 @@ pub struct Client {
 }
 
 impl Client {
+    #[cfg(test)]
+    pub(crate) fn capture() -> (Self, mpsc::Receiver<(Action, Option<u64>)>) {
+        let (actions, commands) = mpsc::channel(8);
+        let (stop, done) = watch::channel(false);
+        (
+            Self {
+                actions,
+                stop,
+                done,
+            },
+            commands,
+        )
+    }
+
     pub fn start(root: PathBuf, assets: PathBuf) -> Result<(Self, mpsc::Receiver<Event>)> {
         let (actions, commands) = mpsc::channel(32);
         let (events, rx) = mpsc::channel(48);
@@ -110,6 +124,7 @@ pub(super) struct Service {
     pub revision: u64,
     removal: Option<crate::config::Removal>,
     pub page: Option<Page>,
+    show_routes: bool,
     pub events: mpsc::Sender<Event>,
     dns_guarded: bool,
     pub(super) mcp: super::mcp::Bridge,
@@ -168,6 +183,7 @@ impl Service {
             removal: None,
             process: None,
             page: Some(Page::Overview),
+            show_routes: false,
             events,
             dns_guarded: false,
             mcp: super::mcp::Bridge::new()?,
@@ -192,8 +208,21 @@ impl Service {
     }
 
     async fn run(&mut self, mut actions: mpsc::Receiver<(Action, Option<u64>)>) {
+        let themes = crate::themes::Store::load(&self.ws.root);
+        let failed = themes.is_err();
+        if let Ok(store) = themes
+            && store != crate::themes::Store::default()
+        {
+            self.emit(Event::Themes(Arc::new(store))).await;
+        }
         self.mcp_init().await;
         self.status().await;
+        if failed {
+            self.emit(Event::Failure(
+                "无法读取 themes.json，已临时使用经典橙。请检查主题库后重试。".into(),
+            ))
+            .await;
+        }
         if self.catalog.app["autoStartCore"] == true && self.catalog.has_profile() {
             let result = self.start().await;
             self.respond(result).await;
@@ -390,7 +419,8 @@ impl Service {
         self.dns_guarded = guarded;
         self.sync();
         self.status().await;
-        self.refresh().await
+        self.refresh_after_change("内核已启动").await;
+        Ok(())
     }
 
     async fn release(&mut self) -> Result<()> {
@@ -428,6 +458,16 @@ impl Service {
         Ok(())
     }
 
+    async fn view(&mut self, page: Option<Page>, show_routes: bool) -> Result<()> {
+        self.page = page;
+        self.show_routes = show_routes;
+        if page == Some(Page::Core) {
+            self.status().await;
+        }
+        self.sync();
+        self.refresh().await
+    }
+
     pub async fn refresh(&mut self) -> Result<()> {
         if self.page == Some(Page::Traffic) {
             self.report().await?;
@@ -437,6 +477,15 @@ impl Service {
         };
         let api = &process.api;
         match self.page {
+            Some(Page::Overview) if self.show_routes => {
+                let mode = string(&self.catalog.control, "mode");
+                let routes = if mode == "direct" {
+                    None
+                } else {
+                    api.proxies().await?.routes(mode)
+                };
+                self.emit(Event::Routes(routes)).await;
+            }
             Some(Page::Proxies) => {
                 let proxies: Proxies = api.proxies().await?;
                 self.emit(Event::Proxies(Arc::new(proxies))).await;
@@ -850,6 +899,23 @@ impl Service {
     async fn handle_request(&mut self, action: Action, ticket: Option<u64>) -> Result<()> {
         use Action::*;
         match action {
+            ExportThemeExample(example, path) => {
+                crate::themes::export_example(example, &path)?;
+                self.emit(Event::Notice(
+                    "示例已保存。修改 ID 和名称后，可重新导入预览。".into(),
+                ))
+                .await;
+            }
+            InspectTheme(path) => {
+                let plugin = tokio::task::spawn_blocking(move || crate::themes::inspect(&path))
+                    .await
+                    .context("主题预览任务中断")??;
+                self.emit(Event::ThemePreview(Arc::new(plugin))).await;
+            }
+            SaveThemes(store) => {
+                store.save(&self.ws.root)?;
+                self.emit(Event::Themes(store)).await;
+            }
             ForgetRemoval(revision) => {
                 if self.revision == revision {
                     self.removal = None;
@@ -982,14 +1048,8 @@ impl Service {
                     self.emit(Event::Notice("已保存".into())).await;
                 }
             }
-            View(page) => {
-                self.page = page;
-                if page == Some(Page::Core) {
-                    self.status().await;
-                }
-                self.sync();
-                self.refresh().await?;
-            }
+            View(page) => self.view(page, false).await?,
+            ViewRoutes => self.view(Some(Page::Overview), true).await?,
             Refresh => self.refresh().await?,
             BrowseLocal(id, section) => {
                 let list = local::List::read(&self.catalog, &self.ws, id, section)?;
