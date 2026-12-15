@@ -143,7 +143,7 @@ impl Service {
         match name {
             "get_state" => Ok(json!({
                 "appVersion":env!("CARGO_PKG_VERSION"),"coreRunning":self.process.is_some(),
-                "core":c.core(),"mode":c.control["mode"],"tunEnabled":c.control["tun"]["enable"]==true,
+                "core":c.core(),"mode":c.control["mode"],"tunEnabled":self.listening() && c.control["tun"]["enable"]==true,
                 "systemProxyEnabled":self.proxy.is_some(),
                 "currentProfile":c.item(Kind::Profile,c.current()).ok().map(|p|self.mcp.summary(p)),
                 "permissions":{"allowWrites":c.app["mcpAllowWrites"]==true,
@@ -291,6 +291,9 @@ impl Service {
                 let item = item.ok_or(Error::NotFound)?;
                 if item["type"] != "remote" || item["pluginId"].is_string() {
                     return Err(Error::Invalid);
+                }
+                if item["useProxy"] == true && !self.listening() {
+                    return Err(Error::Core);
                 }
                 let dl = crate::config::subscription::Download::fetch(c, item.clone())
                     .await

@@ -374,7 +374,7 @@ fn native_desktop() -> Result<(), String> {
     app.press("label:切换节点时关闭连接")?;
     app.wait_for("仅关闭对应代理组的连接")?;
     for (page, expected) in [
-        ("代理组", "启动并查看"),
+        ("代理组", "订阅预览"),
         ("连接", "内核已停止"),
         ("外部资源", "内核已停止"),
         ("日志", "内核已停止"),

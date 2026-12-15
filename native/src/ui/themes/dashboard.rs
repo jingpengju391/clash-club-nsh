@@ -34,8 +34,10 @@ fn reading(s: State, key: Reading) -> String {
             .feedback
             .progress()
             .unwrap_or_else(|| {
-                if s.running() {
+                if s.listening() {
                     "运行中"
+                } else if s.running() {
+                    "就绪"
                 } else {
                     "已停止"
                 }

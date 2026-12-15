@@ -75,7 +75,7 @@ fn display_menu(s: State) -> View {
             move || {
                 let show = !s.show_hidden.get_untracked();
                 s.show_hidden.set(show);
-                if s.running() {
+                if s.has_profile() {
                     let total = s.groups.with_untracked(|p| p.visible_groups(show).len());
                     s.counts.update(|counts| counts.0 = Some(total));
                 }
@@ -106,7 +106,7 @@ pub(super) fn options(s: State) -> View {
     row()
         .gap(px(2.))
         .child(when(
-            move || s.running(),
+            move || s.has_profile(),
             move || {
                 row()
                     .gap(px(2.))
@@ -224,6 +224,7 @@ enum Line {
     Header(String, bool),
     Cards(String, Vec<String>),
     NoMatches(bool),
+    Pending,
 }
 
 #[derive(Clone, Copy)]
@@ -302,7 +303,12 @@ impl Layout {
                 if !open {
                     continue;
                 }
-                if nodes.is_empty() {
+                if nodes.is_empty()
+                    && model.proxies[&group].pending_members
+                    && query.trim().is_empty()
+                {
+                    rows.push(Line::Pending);
+                } else if nodes.is_empty() {
                     rows.push(Line::NoMatches(hide && query.trim().is_empty()));
                 }
                 for chunk in nodes.chunks(columns.get()) {
@@ -399,7 +405,7 @@ impl Layout {
     }
 }
 
-fn header(layout: Layout, name: String, open: bool) -> View {
+fn header(layout: Layout, name: String, open: bool, live: bool) -> View {
     let s = layout.state;
     let query = layout.search;
     let info = name.clone();
@@ -425,7 +431,9 @@ fn header(layout: Layout, name: String, open: bool) -> View {
                 .proxies
                 .get(&info)
                 .map(|v| {
-                    if v.now.is_empty() {
+                    if v.pending_members {
+                        format!("{}   ·   节点集待加载", v.kind)
+                    } else if v.now.is_empty() {
                         v.kind.clone()
                     } else {
                         format!("{}   ·   {}", v.kind, v.now)
@@ -482,7 +490,7 @@ fn header(layout: Layout, name: String, open: bool) -> View {
     let active = name.clone();
     let show = move || !s.find_nodes.get() && query.with(|v| v == &active);
     let close = move || layout.close_search();
-    row()
+    let header = row()
         .h(px(49.))
         .px(px(9.))
         .rounded(px(10.))
@@ -534,7 +542,11 @@ fn header(layout: Layout, name: String, open: bool) -> View {
                     },
                 ))
             }),
-        )
+        );
+    if !live {
+        return header;
+    }
+    header
         .child(when(
             move || {
                 s.groups.with(|data| {
@@ -567,7 +579,14 @@ fn header(layout: Layout, name: String, open: bool) -> View {
         )
 }
 
-fn node(s: State, group: &str, name: String, simple: bool, template: Option<NodeRow>) -> View {
+fn node(
+    s: State,
+    group: &str,
+    name: String,
+    simple: bool,
+    template: Option<NodeRow>,
+    live: bool,
+) -> View {
     let key = group.to_owned();
     let selected = name.clone();
     let pending_group = key.clone();
@@ -593,11 +612,16 @@ fn node(s: State, group: &str, name: String, simple: bool, template: Option<Node
     let choose = name.clone();
     let inline = template.is_some() || simple;
     let solid = move || template.is_some_and(|t| t.solid) && active.get();
-    let mut target = control(format!("选择 {group} · {name}"), move || {
-        s.send(Action::SelectProxy(channel.clone(), choose.clone()))
-    })
-    .accessibility_state(move || selected_state(active.get()))
-    .disabled(move || pending.get().is_some())
+    let mut target = if live {
+        control(format!("选择 {group} · {name}"), move || {
+            s.send(Action::SelectProxy(channel.clone(), choose.clone()))
+        })
+        .accessibility_state(move || selected_state(active.get()))
+        .disabled(move || pending.get().is_some())
+        .hover(|h| h.border_color(selected_edge()))
+    } else {
+        view()
+    }
     .size_full()
     .rounded(px(nsh_base::theme().radius.0.min(10.)))
     .px(px(11.))
@@ -621,7 +645,6 @@ fn node(s: State, group: &str, name: String, simple: bool, template: Option<Node
             border()
         }
     })
-    .hover(|h| h.border_color(selected_edge()))
     .tooltip(hint(name.clone()));
     let protocol = move || {
         s.groups.with(|data| {
@@ -643,7 +666,7 @@ fn node(s: State, group: &str, name: String, simple: bool, template: Option<Node
     );
     let mut line = row()
         .gap(px(if template.is_some() { 9. } else { 3. }))
-        .pr(px(if inline { 65. } else { 0. }));
+        .pr(px(if inline && live { 65. } else { 0. }));
     for field in fields {
         line = match field {
             NodeField::Name => line.child(
@@ -700,11 +723,11 @@ fn node(s: State, group: &str, name: String, simple: bool, template: Option<Node
         target = target.child(
             row()
                 .gap(px(4.))
-                .pr(px(62.))
+                .pr(px(if live { 62. } else { 0. }))
                 .child(secondary(protocol).text_size(px(11.5)).truncate()),
         )
     }
-    view()
+    let card = view()
         .flex_1()
         .relative()
         .min_w(px(0.))
@@ -715,64 +738,71 @@ fn node(s: State, group: &str, name: String, simple: bool, template: Option<Node
         } else {
             62.
         }))
-        .child(target)
+        .child(target);
+    if !live {
+        return card;
+    }
+    card.child(
+        control(format!("测速 {group} · {name}"), move || {
+            s.send(Action::Delay(vec![name.clone()]));
+        })
+        .tooltip(hint("测速 · 毫秒"))
+        .disabled(move || s.testing.get())
+        .absolute()
+        .bottom(px(if simple {
+            6.
+        } else if inline {
+            9.
+        } else {
+            3.
+        }))
+        .right(px(5.))
+        .min_w(px(50.))
+        .h(px(27.))
+        .px(px(4.))
+        .flex_row()
+        .gap(px(3.))
+        .items_center()
+        .justify_end()
+        .hover(|h| h.border_color(selected_edge()))
         .child(
-            control(format!("测速 {group} · {name}"), move || {
-                s.send(Action::Delay(vec![name.clone()]));
+            secondary(move || match duration.get() {
+                Some(0) => "超时".into(),
+                Some(n) => n.to_string(),
+                None => "测试".into(),
             })
-            .tooltip(hint("测速 · 毫秒"))
-            .disabled(move || s.testing.get())
-            .absolute()
-            .bottom(px(if simple {
-                6.
-            } else if inline {
-                9.
-            } else {
-                3.
-            }))
-            .right(px(5.))
-            .min_w(px(50.))
-            .h(px(27.))
-            .px(px(4.))
-            .flex_row()
-            .gap(px(3.))
-            .items_center()
-            .justify_end()
-            .hover(|h| h.border_color(selected_edge()))
-            .child(
-                secondary(move || match duration.get() {
-                    Some(0) => "超时".into(),
-                    Some(n) => n.to_string(),
-                    None => "测试".into(),
-                })
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(move || {
-                    if solid() {
-                        on_primary()
-                    } else {
-                        match duration.get() {
-                            Some(0) => danger(),
-                            Some(_) => good(),
-                            None => accent(),
-                        }
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(move || {
+                if solid() {
+                    on_primary()
+                } else {
+                    match duration.get() {
+                        Some(0) => danger(),
+                        Some(_) => good(),
+                        None => accent(),
                     }
-                }),
-            )
-            .child(when(
-                move || duration.get().is_some_and(|d| d > 0),
-                move || {
-                    secondary("ms")
-                        .text_size(px(10.5))
-                        .text_color(move || if solid() { on_primary() } else { good() })
-                },
-            )),
+                }
+            }),
         )
+        .child(when(
+            move || duration.get().is_some_and(|d| d > 0),
+            move || {
+                secondary("ms")
+                    .text_size(px(10.5))
+                    .text_color(move || if solid() { on_primary() } else { good() })
+            },
+        )),
+    )
 }
 
-fn row_view(layout: Layout, line: Line) -> View {
+fn row_view(layout: Layout, line: Line, live: bool) -> View {
     let s = layout.state;
     match line {
-        Line::Header(name, open) => header(layout, name, open),
+        Line::Header(name, open) => header(layout, name, open, live),
+        Line::Pending => row()
+            .h(px(39.))
+            .px(px(10.))
+            .child(secondary("启动后加载节点集。")),
         Line::Cards(group, nodes) => {
             let simple = layout.simple.get();
             let template = s.themes.node_row();
@@ -783,7 +813,7 @@ fn row_view(layout: Layout, line: Line) -> View {
                 .children(
                     nodes
                         .into_iter()
-                        .map(|name| node(s, &group, name, simple, template)),
+                        .map(|name| node(s, &group, name, simple, template, live)),
                 )
                 .children((0..gap).map(|_| spacer()))
         }
@@ -809,68 +839,136 @@ fn row_view(layout: Layout, line: Line) -> View {
 }
 
 pub(super) fn page(s: State) -> View {
-    activity::only_running(s, move || {
-        let layout = Layout::new(s);
-        let rows = layout.rows;
-        let count = computed(move || {
-            rows.with(|items| {
-                items
-                    .iter()
-                    .filter(|line| matches!(line, Line::Header(..)))
-                    .count()
-            })
-        });
-        view()
-            .flex_1()
-            .min_h(px(0.))
-            .gap(px(7.))
-            .child(when(
-                move || s.find_nodes.get(),
-                move || {
-                    row()
-                        .child(activity::search(s, "搜索所有可见代理组和节点", true))
-                        .child(secondary(move || format!("{} 个代理组", count.get())))
-                        .child(button("结束搜索", move || {
-                            s.filter.set(String::new());
-                            s.find_nodes.set(false)
-                        }))
-                },
-            ))
-            .child(
-                list(
-                    move || rows.with(Vec::len),
-                    move |at| {
-                        let line =
-                            computed(move || rows.with(|rows| rows.get(at.index()).cloned()));
-                        view().pb(px(9.)).child(dynamic(move || {
-                            line.get().map_or_else(view, |row| row_view(layout, row))
-                        }))
-                    },
-                )
-                .element_ref(&layout.list)
-                .estimated_item_size(px(62.))
-                .flex_1()
-                .empty(dynamic(move || {
-                    if s.filter.with(|q| q.trim().is_empty())
-                        && !s.show_hidden.get()
-                        && s.groups
-                            .with(|p| p.proxies.values().any(|v| v.hidden && !v.all.is_empty()))
-                    {
-                        return empty("代理组均已隐藏", "可临时显示隐藏的代理组。")
-                            .child(button("显示隐藏代理组", move || {
-                                s.show_hidden.set(true)
-                            }));
-                    }
-                    activity::no_items(
-                        s,
-                        Page::Proxies,
-                        "代理组或节点",
-                        "暂无代理组",
-                        "请检查订阅是否包含代理组。",
+    view().flex_1().min_h(px(0.)).child(
+        when(
+            move || s.has_profile(),
+            move || {
+                let live = computed(move || s.running() && !s.groups.with(|g| g.is_preview()));
+                let layout = Layout::new(s);
+                let rows = layout.rows;
+                let count = computed(move || {
+                    rows.with(|items| {
+                        items
+                            .iter()
+                            .filter(|line| matches!(line, Line::Header(..)))
+                            .count()
+                    })
+                });
+                view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .gap(px(7.))
+                    .child(when(move || !live.get(), move || preview_bar(s)))
+                    .child(when(
+                        move || s.find_nodes.get(),
+                        move || {
+                            row()
+                                .child(activity::search(s, "搜索所有可见代理组和节点", true))
+                                .child(secondary(move || format!("{} 个代理组", count.get())))
+                                .child(button("结束搜索", move || {
+                                    s.filter.set(String::new());
+                                    s.find_nodes.set(false)
+                                }))
+                        },
+                    ))
+                    .child(
+                        list(
+                            move || rows.with(Vec::len),
+                            move |at| {
+                                let line = computed(move || {
+                                    rows.with(|rows| rows.get(at.index()).cloned())
+                                });
+                                view().pb(px(9.)).child(dynamic(move || {
+                                    line.get()
+                                        .map_or_else(view, |row| row_view(layout, row, live.get()))
+                                }))
+                            },
+                        )
+                        .element_ref(&layout.list)
+                        .estimated_item_size(px(62.))
+                        .flex_1()
+                        .empty(dynamic(move || {
+                            if s.filter.with(|q| q.trim().is_empty())
+                                && !s.show_hidden.get()
+                                && s.groups.with(|p| !p.visible_groups(true).is_empty())
+                            {
+                                return empty("代理组均已隐藏", "可临时显示隐藏的代理组。").child(
+                                    button("显示隐藏代理组", move || {
+                                        s.show_hidden.set(true)
+                                    }),
+                                );
+                            }
+                            activity::no_items(
+                                s,
+                                Page::Proxies,
+                                "代理组或节点",
+                                "暂无代理组",
+                                "请检查订阅是否包含代理组。",
+                            )
+                        })),
                     )
-                })),
-            )
-    })
+            },
+        )
+        .otherwise(move || activity::no_profile(s)),
+    )
+}
+
+fn preview_bar(s: State) -> View {
+    let bar = row()
+        .min_h(px(38.))
+        .flex_shrink_0()
+        .gap(px(10.))
+        .px(px(4.))
+        .child(
+            label("订阅预览")
+                .text_color(accent())
+                .font_weight(FontWeight::MEDIUM),
+        )
+        .child(
+            secondary(move || {
+                s.feedback
+                    .find(|intent| match intent {
+                        feedback::Intent::Core(message) => Some(*message),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| {
+                        if s.running() && s.feedback.failed(Page::Proxies) {
+                            "实时状态读取失败，仍可浏览订阅"
+                        } else if s.running() {
+                            "正在读取实时状态…"
+                        } else {
+                            "启动后可切换节点和测速"
+                        }
+                    })
+            })
+            .flex_1()
+            .truncate(),
+        );
+    #[cfg(target_os = "macos")]
+    let bar = bar.child(when(
+        move || {
+            s.status.with(|v| {
+                v.as_ref().is_some_and(|st| {
+                    st.config.core() == crate::config::core::Core::Smart.id()
+                        && !st.smart_authorized
+                        && st.pid.is_none()
+                })
+            })
+        },
+        move || {
+            button("授权 Smart", move || cores::authorize_smart(s)).disabled(move || s.busy.get())
+        },
+    ));
+    bar.child(when(
+        move || !s.running(),
+        move || {
+            primary_button("启动", move || s.send(Action::Start))
+                .label("从代理组启动")
+                .disabled(move || {
+                    s.busy.get() || s.feedback.has(|i| matches!(i, feedback::Intent::Core(_)))
+                })
+        },
+    ))
 }
 
 #[cfg(test)]

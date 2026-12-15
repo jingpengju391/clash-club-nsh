@@ -1,0 +1,145 @@
+//! Only project display fields. A subscription must never supply a live
+//! selection, fixed node, health check or delay history.
+use super::{API_LIMIT, Proxies, Proxy, Value};
+use crate::config::{
+    aggregate::{filters, matches_any},
+    array, string,
+};
+use anyhow::{Result, ensure};
+use std::collections::{HashMap, HashSet};
+
+fn node(item: &Value) -> Proxy {
+    Proxy {
+        kind: string(item, "type").into(),
+        udp: item["udp"] == true,
+        hidden: item["hidden"] == true,
+        ..Default::default()
+    }
+}
+
+fn matcher(config: &Value) -> Result<impl Fn(&str) -> Result<bool>> {
+    let include = filters(string(config, "filter"), "保留")?;
+    let exclude = filters(string(config, "exclude-filter"), "排除")?;
+    Ok(move |name: &str| {
+        Ok((include.is_empty() || matches_any(&include, name)?) && !matches_any(&exclude, name)?)
+    })
+}
+
+impl Proxies {
+    pub fn preview(config: &Value) -> Result<Self> {
+        let mut result = Self::default();
+        let mut nodes = Vec::new();
+        let mut order = Vec::new();
+        let mut providers = HashMap::new();
+        // Bound expansion when many groups include the same large set.
+        let mut remaining = API_LIMIT;
+        let mut account = |bytes: usize| -> Result<()> {
+            ensure!(
+                bytes + size_of::<String>() <= remaining,
+                "代理组过大，无法预览全部节点"
+            );
+            remaining -= bytes + size_of::<String>();
+            Ok(())
+        };
+        for item in array(config, "proxies") {
+            let name = string(item, "name");
+            if !name.is_empty() {
+                nodes.push(name);
+                result.proxies.insert(name.into(), node(item));
+            }
+        }
+        let sources = config["proxy-providers"].as_object();
+        for (id, source) in sources.into_iter().flatten() {
+            let edits = &source["override"];
+            // File and HTTP providers, and complex renames, need Mihomo.
+            if source["type"] != "inline"
+                || !edits["proxy-name"].is_null()
+                || !source["exclude-type"].is_null()
+            {
+                continue;
+            }
+            let prefix = string(edits, "additional-prefix");
+            let suffix = string(edits, "additional-suffix");
+            let matches = matcher(source)?;
+            let mut names = Vec::new();
+            for item in array(source, "payload") {
+                let name = string(item, "name");
+                if name.is_empty() || !matches(name)? {
+                    continue;
+                }
+                account(prefix.len() + name.len() + suffix.len())?;
+                let name = format!("{prefix}{name}{suffix}");
+                result
+                    .proxies
+                    .entry(name.clone())
+                    .or_insert_with(|| node(item));
+                names.push(name);
+            }
+            providers.insert(id.as_str(), names);
+        }
+        for item in array(config, "proxy-groups") {
+            let name = string(item, "name");
+            if name.is_empty() {
+                continue;
+            }
+            let mut group = node(item);
+            let mut seen = HashSet::new();
+            let mut add = |member: &str| -> Result<()> {
+                if !member.is_empty() && !seen.contains(member) {
+                    account(member.len())?;
+                    seen.insert(member.to_owned());
+                    group.all.push(member.to_owned());
+                }
+                Ok(())
+            };
+            for member in array(item, "proxies").iter().filter_map(Value::as_str) {
+                add(member)?;
+            }
+            let matches = matcher(item)?;
+            if item["include-all"] == true || item["include-all-proxies"] == true {
+                for &member in &nodes {
+                    if matches(member)? {
+                        add(member)?;
+                    }
+                }
+            }
+            let all_sources = item["include-all"] == true || item["include-all-providers"] == true;
+            for id in array(item, "use").iter().filter_map(Value::as_str).chain(
+                sources
+                    .filter(|_| all_sources)
+                    .into_iter()
+                    .flat_map(|s| s.keys().map(String::as_str)),
+            ) {
+                if let Some(members) = providers.get(id) {
+                    for member in members {
+                        if matches(member)? {
+                            add(member)?;
+                        }
+                    }
+                } else {
+                    group.pending_members = true;
+                }
+            }
+            order.push(name.to_string());
+            result.proxies.insert(name.into(), group);
+        }
+        if !nodes.is_empty() && !result.proxies.contains_key("GLOBAL") {
+            let all = order
+                .iter()
+                .cloned()
+                .chain(nodes.into_iter().map(str::to_owned))
+                .collect();
+            result.proxies.insert(
+                "GLOBAL".into(),
+                Proxy {
+                    kind: "select".into(),
+                    all,
+                    ..Default::default()
+                },
+            );
+            order.push("GLOBAL".into());
+        }
+        result.preview_order = Some(order);
+        Ok(result)
+    }
+}

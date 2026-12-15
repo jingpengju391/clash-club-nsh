@@ -1,5 +1,6 @@
 //! Each request goes to the private socket of the process managed by this
 //! instance. No TCP controller, polling proxy or HTTP framework is required.
+mod preview;
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::StreamExt;
 use http_body_util::{BodyExt, Full, Limited};
@@ -30,6 +31,8 @@ pub struct Api {
 #[derive(Default, Deserialize, Clone)]
 #[serde(default)]
 pub struct Proxy {
+    #[serde(skip)]
+    pub pending_members: bool,
     #[serde(rename = "type")]
     pub kind: String,
     pub now: String,
@@ -51,6 +54,8 @@ pub struct Delay {
 #[derive(Default, Deserialize)]
 pub struct Proxies {
     pub proxies: BTreeMap<String, Proxy>,
+    #[serde(skip)]
+    preview_order: Option<Vec<String>>,
 }
 
 /// A dashboard only keeps the visible choices, never the full proxy history.
@@ -62,6 +67,10 @@ pub struct RouteGroup {
 }
 
 impl Proxies {
+    pub fn is_preview(&self) -> bool {
+        self.preview_order.is_some()
+    }
+
     pub fn routes(&self, mode: &str) -> Option<RouteGroup> {
         let selectable = |name: &str| {
             self.proxies.get(name).is_some_and(|p| {
@@ -123,6 +132,13 @@ impl Proxies {
     }
 
     pub fn visible_groups(&self, show_hidden: bool) -> Vec<String> {
+        if let Some(order) = &self.preview_order {
+            return order
+                .iter()
+                .filter(|name| show_hidden || !self.proxies[*name].hidden)
+                .cloned()
+                .collect();
+        }
         let mut groups = vec![];
         let mut seen = std::collections::HashSet::new();
         if let Some(root) = self.proxies.get("GLOBAL") {
@@ -286,33 +302,42 @@ impl Api {
         body: Option<Value>,
     ) -> Result<Bytes> {
         timeout(Duration::from_secs(30), async {
-            let io = TokioIo::new(self.socket().await?);
-            let (mut tx, conn) = http1::handshake(io).await?;
-            tokio::spawn(async move {
-                let _ = conn.await;
-            });
-            let mut builder = Request::builder()
-                .method(method)
-                .uri(path)
-                .header("Host", "localhost")
-                .header("Connection", "close");
-            let payload = if let Some(v) = body {
-                builder = builder.header("Content-Type", "application/json");
-                Bytes::from(serde_json::to_vec(&v)?)
-            } else {
-                Bytes::new()
-            };
-            let response = tx.send_request(builder.body(Full::new(payload))?).await?;
-            let code = response.status();
-            ensure!(code.is_success(), "内核请求失败，HTTP {}", code.as_u16());
-            Ok(Limited::new(response.into_body(), API_LIMIT)
-                .collect()
-                .await
-                .map_err(|_| anyhow::anyhow!("内核响应过大或中断"))?
-                .to_bytes())
+            Self::request_on(self.socket().await?, method, path, body).await
         })
         .await
         .context("等待内核响应超时")?
+    }
+
+    pub(super) async fn request_on(
+        stream: Stream,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Bytes> {
+        let io = TokioIo::new(stream);
+        let (mut tx, conn) = http1::handshake(io).await?;
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("Host", "localhost")
+            .header("Connection", "close");
+        let payload = if let Some(v) = body {
+            builder = builder.header("Content-Type", "application/json");
+            Bytes::from(serde_json::to_vec(&v)?)
+        } else {
+            Bytes::new()
+        };
+        let response = tx.send_request(builder.body(Full::new(payload))?).await?;
+        let code = response.status();
+        ensure!(code.is_success(), "内核请求失败，HTTP {}", code.as_u16());
+        Ok(Limited::new(response.into_body(), API_LIMIT)
+            .collect()
+            .await
+            .map_err(|_| anyhow::anyhow!("内核响应过大或中断"))?
+            .to_bytes())
     }
 
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {

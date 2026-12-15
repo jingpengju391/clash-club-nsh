@@ -233,11 +233,14 @@ fn panel(s: State, panel: Panel, compact: Signal<bool>) -> View {
                 Action::Upload => "覆盖远程备份",
                 Action::Import(_) => "导入并替换配置",
                 Action::InstallCore(_, _) => "安装内核",
+                #[cfg(target_os = "macos")]
+                Action::AuthorizeSmart { enable_tun: false } => "继续授权",
+                #[cfg(target_os = "macos")]
+                Action::RevokeSmart => "确认撤销",
                 Action::Change(Change::Settings(p)) if p.get("mcpAutoApprove").is_some() => {
                     "允许免确认写入"
                 }
                 Action::Change(Change::Settings(_)) => "允许本机操作",
-                Action::Change(Change::Set(_)) => "启用虚拟网卡",
                 Action::Change(Change::Remove(..)) => "删除并切换订阅",
                 _ => "继续",
             };
@@ -408,7 +411,7 @@ fn source(s: State, kind: Kind, id: String) -> View {
                         ))
                         .child(setting(
                             "通过本地代理下载",
-                            "需要先启动内核",
+                            "需启用本地混合端口",
                             toggle(
                                 "通过本地代理下载",
                                 move || via.get(),
@@ -483,9 +486,9 @@ fn add(s: State, kind: Kind, compact: Signal<bool>) -> View {
                 s.error("更新间隔请填写 0 至 35791 的整数，0 表示仅手动更新。".into());
                 return;
             };
-            if via_proxy.get_untracked() && !s.running() {
+            if via_proxy.get_untracked() && !s.listening() {
                 advanced.set(true);
-                s.error("内核已停止。请关闭「通过本地代理下载」后重试，或先启动内核。".into());
+                s.error("本地代理端口尚未启用。请先开启代理，或取消「通过本地代理下载」。".into());
                 return;
             }
             item["url"] = json!(url.trim());
@@ -635,7 +638,7 @@ fn add(s: State, kind: Kind, compact: Signal<bool>) -> View {
                                                     .child(
                                                         setting(
                                                             "通过本地代理下载",
-                                                            "需要先启动内核",
+                                                            "需启用本地混合端口",
                                                             toggle(
                                                                 "代理下载",
                                                                 move || via_proxy.get(),

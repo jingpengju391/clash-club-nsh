@@ -119,10 +119,24 @@ pub(super) fn no_items(
         if s.feedback
             .has(|i| matches!(i,feedback::Intent::Load(p) if *p==page))
         {
-            return empty("正在加载…", "正在读取内核数据。");
+            return empty(
+                "正在加载…",
+                if page == Page::Proxies && !s.running() {
+                    "正在读取当前订阅。"
+                } else {
+                    "正在读取内核数据。"
+                },
+            );
         }
         if s.feedback.failed(page) {
-            return empty("无法读取列表", "请检查内核状态后重试。");
+            return empty(
+                "无法读取列表",
+                if page == Page::Proxies && !s.running() {
+                    "请检查当前订阅及覆写后重试。"
+                } else {
+                    "请检查内核状态后重试。"
+                },
+            );
         }
         if s.filter.with(|v| !v.trim().is_empty()) {
             return clear_filter(s, what);
@@ -135,16 +149,29 @@ pub(super) fn no_items(
     }))
 }
 
+pub(super) fn no_profile(s: State) -> View {
+    empty("尚未选择订阅", "先添加或选择一份订阅。").child(
+        row()
+            .child(primary_button("添加订阅", move || s.add(Kind::Profile)))
+            .child(button("管理订阅", move || s.goto(Page::Profiles))),
+    )
+}
+
 pub(super) fn only_running(s: State, content: impl Fn() -> View + 'static) -> View {
     view()
         .flex_1()
         .min_h(px(0.))
         .child(when(move || s.running(), content).otherwise(move || {
             dynamic(move || {
+                if let Some(message) = s.feedback.find(|intent| match intent {
+                    feedback::Intent::Core(message) => Some(*message),
+                    _ => None,
+                }) {
+                    return empty(message, "内核就绪后会自动显示此页。");
+                }
                 let ready = s.config().is_some_and(|c| c.has_profile());
                 let page = s.page.get();
                 let detail = match page {
-                    Page::Proxies => "启动内核后即可选择节点和测试延迟。",
                     Page::Connections => "启动内核后可查看哪些应用正在联网。",
                     Page::Logs => "启动内核后可在此查看实时日志。",
                     Page::Providers => "启动内核后可更新节点集和规则集。",
@@ -163,11 +190,7 @@ pub(super) fn only_running(s: State, content: impl Fn() -> View + 'static) -> Vi
                             ),
                     )
                 } else {
-                    empty("尚未选择订阅", "先添加或选择一份订阅，再启动内核。").child(
-                        row()
-                            .child(primary_button("添加订阅", move || s.add(Kind::Profile)))
-                            .child(button("管理订阅", move || s.goto(Page::Profiles))),
-                    )
+                    no_profile(s)
                 }
             })
         }))

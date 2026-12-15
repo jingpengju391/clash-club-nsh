@@ -130,16 +130,16 @@ pub(crate) fn tray(s: State) {
             })
             .on_select(move || s.start_stop()),
         ];
+        entries.push(
+            MenuItem::new("系统代理")
+                .checked(proxy)
+                .on_select(move || s.toggle_proxy()),
+        );
+        entries.push(MenuItem::new("虚拟网卡").checked(tun).on_select(move || {
+            s.show();
+            settings::toggle_tun(s)
+        }));
         if running {
-            entries.push(
-                MenuItem::new("系统代理")
-                    .checked(proxy)
-                    .on_select(move || s.toggle_proxy()),
-            );
-            entries.push(MenuItem::new("虚拟网卡").checked(tun).on_select(move || {
-                s.show();
-                settings::toggle_tun(s)
-            }));
             let mode = s
                 .config()
                 .map(|c| string(&c.control, "mode").to_owned())
@@ -163,8 +163,10 @@ pub(crate) fn tray(s: State) {
             app_tray()
                 .icon(icon.clone())
                 .title(speed)
-                .tooltip(if running {
+                .tooltip(if s.listening() {
                     "Clash Party · 运行中"
+                } else if running {
+                    "Clash Party · 就绪"
                 } else {
                     "Clash Party · 已停止"
                 })
@@ -279,7 +281,7 @@ fn page_header(s: State, page: Page) -> View {
     if page == Page::Proxies {
         return line
             .child(when(
-                move || s.running() && !s.find_nodes.get() && s.counts.with(|v| v.0.is_some()),
+                move || !s.find_nodes.get() && s.counts.with(|v| v.0.is_some()),
                 move || {
                     secondary(move || format!("{} 个代理组", s.counts.get().0.unwrap_or_default()))
                 },
@@ -313,8 +315,10 @@ fn titlebar(s: State) -> View {
                         "正在测速…"
                     } else if s.busy.get() {
                         "处理中…"
-                    } else if s.running() {
+                    } else if s.listening() {
                         "运行中"
+                    } else if s.running() {
+                        "就绪"
                     } else if s.config().is_some_and(|c| c.has_profile()) {
                         "已停止"
                     } else {
@@ -341,7 +345,7 @@ fn titlebar(s: State) -> View {
                         ink(),
                         move || s.start_stop(),
                     )
-                    .disabled(move || s.feedback.has(|i| matches!(i, feedback::Intent::Core(_))))
+                    .disabled(move || s.busy.get() || s.feedback.core_pending())
                 },
             )
             .otherwise(move || {
@@ -349,10 +353,9 @@ fn titlebar(s: State) -> View {
                     if !s.config().is_some_and(|c| c.has_profile()) {
                         return view();
                     }
-                    primary_button("启动内核", move || s.start_stop())
-                        .disabled(move || {
-                            s.feedback.has(|i| matches!(i, feedback::Intent::Core(_)))
-                        })
+                    primary_button("启动", move || s.start_stop())
+                        .label("启动内核")
+                        .disabled(move || s.busy.get() || s.feedback.core_pending())
                         .min_h(px(29.))
                         .py(px(2.))
                 })
@@ -386,11 +389,7 @@ fn status_line(error: bool, message: String, action: View) -> View {
     } else {
         AccessibilityRole::Summary
     });
-    let line = row()
-        .px_3()
-        .py_1()
-        .rounded(px(10.))
-        .bg(if error { danger_bg() } else { ok_bg() });
+    let line = row().py_1();
     let line = if long {
         line.child(
             scroll()
@@ -426,6 +425,18 @@ fn feedback_bar(s: State) -> View {
         let mut bars = view().gap(px(4.));
         let notice = s.messages();
         if let Some((error, msg)) = notice.get() {
+            if !error && s.panel.with(Option::is_none) && !s.quitting.get() {
+                let expected = msg.clone();
+                let hide =
+                    nsh_core::element::set_timeout(std::time::Duration::from_secs(5), move || {
+                        if notice.with_untracked(
+                            |v| matches!(v, Some((false, text)) if *text == expected),
+                        ) {
+                            notice.set(None);
+                        }
+                    });
+                cleanup(move || hide.cancel());
+            }
             bars = bars.child(status_line(
                 error,
                 msg,
@@ -490,7 +501,6 @@ fn notices(s: State) -> impl IntoElement {
         move || {
             view()
                 .px(gutter)
-                .pb(px(4.))
                 .child(themes::preview_bar(s))
                 .child(feedback_bar(s))
         },

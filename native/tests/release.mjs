@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   copyFileSync,
   mkdirSync,
@@ -92,6 +93,20 @@ test(
     execFileSync('cc', ['-x', 'c', '-', '-o', join(sidecar, 'mihomo-smart')], {
       input: 'int main(void) { return 0; }'
     })
+    writeFileSync(
+      join(native, 'src', 'main.rs'),
+      `fn main() {
+          let gate = std::env::current_exe().unwrap().parent().unwrap()
+              .join("../Resources/sidecar/smart-tun");
+          let identity = std::process::Command::new(&gate).output().unwrap();
+          assert!(identity.status.success());
+          assert!(!std::process::Command::new(&gate).arg("-v").status().unwrap().success());
+          assert!(!std::process::Command::new(&gate).args(["--check-tcp", "local", "7890"]).status().unwrap().success());
+          println!("{}", String::from_utf8(identity.stdout).unwrap().trim());
+          println!("{}", env!("NSH_SMART_SHA256"));
+          println!("{}", env!("NSH_TUN_GATE_SHA256"));
+      }`
+    )
 
     const target = join(dir, 'target')
     const env = {
@@ -104,6 +119,16 @@ test(
     execFileSync(process.execPath, [script, 'package'], { cwd: dir, env, stdio: 'pipe' })
     const app = join(dir, 'dist', 'native', 'Clash Party Native.app')
     execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', app])
+    const signature = spawnSync('/usr/bin/codesign', ['-dvvv', app], { encoding: 'utf8' })
+    const hash = signature.stderr.match(/^CDHash=([0-9a-f]{40})$/m)[1]
+    const probe = execFileSync(join(app, 'Contents', 'MacOS', 'clash-party-native'), {
+      encoding: 'utf8'
+    })
+    const digest = (name) =>
+      createHash('sha256')
+        .update(readFileSync(join(app, 'Contents', 'Resources', 'sidecar', name)))
+        .digest('hex')
+    assert.deepEqual(probe.trim().split('\n'), [hash, digest('mihomo-smart'), digest('smart-tun')])
     const symbols = (path) => execFileSync('nm', ['-j', join(path, 'clash-party-native')])
     assert.ok(
       symbols(join(target, 'release')).equals(symbols(join(app, 'Contents', 'MacOS'))),

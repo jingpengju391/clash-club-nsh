@@ -214,16 +214,15 @@ pub(super) fn traffic(s: State) -> View {
         .otherwise(move || {
             card()
                 .gap_3()
-                .child(heading("内核已停止"))
-                .child(secondary(
-                    "启动时会先校验配置。启动后可选择节点，再按需开启系统代理。",
-                ))
+                .child(heading("订阅已就绪"))
+                .child(secondary("可以直接开启系统代理，或先查看代理组。"))
                 .child(
                     row()
                         .child(
-                            primary_button("启动并查看节点", move || s.start_stop())
+                            primary_button("启动", move || s.start_stop())
                                 .disabled(move || s.busy.get()),
                         )
+                        .child(button("查看代理组", move || s.goto(Page::Proxies)))
                         .child(button("历史统计", move || s.goto(Page::Traffic))),
                 )
         }),
@@ -238,13 +237,13 @@ pub(super) fn controls(s: State) -> View {
                 .flex_1()
                 .child(setting(
                     "系统代理",
-                    "启动后使用混合端口",
+                    "使用混合端口",
                     toggle(
                         "切换系统代理",
                         move || s.system_proxy(),
                         move || s.toggle_proxy(),
                     )
-                    .disabled(move || !s.running() && !s.system_proxy()),
+                    .disabled(move || s.feedback.core_pending()),
                 ))
                 .child(setting(
                     "虚拟网卡",
@@ -253,7 +252,8 @@ pub(super) fn controls(s: State) -> View {
                         "切换虚拟网卡",
                         move || s.tun(),
                         move || super::settings::toggle_tun(s),
-                    ),
+                    )
+                    .disabled(move || s.feedback.core_pending()),
                 )),
         )
         .child(

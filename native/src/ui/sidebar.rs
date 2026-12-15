@@ -44,13 +44,12 @@ fn toggle(s: State, page: Page, title: &'static str) -> View {
         _ => s.change(Change::Settings(json!({key:!active()}))),
     };
     control(format!("{title}开关"), toggle)
+        .disabled(move || matches!(page, Proxy | Tun) && s.feedback.core_pending())
         .role(AccessibilityRole::Switch)
         .accessibility_state(move || switch_state(active()))
         .tooltip(hint(move || {
             if page == Proxy && !s.system_proxy() && s.mixed_port().is_none() {
                 "请先在内核设置中启用混合端口"
-            } else if page == Proxy && !s.running() && !s.system_proxy() {
-                "先启动内核，再开启系统代理"
             } else {
                 title
             }

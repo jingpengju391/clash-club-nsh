@@ -173,7 +173,7 @@ async fn lifecycle() -> Result<()> {
     assert_eq!(initial.config.core(), "mihomo-smart");
     assert_eq!(initial.installed, [Core::Smart, Core::Alpha]);
     client.send(Action::View(None))?;
-    client.send(Action::Start)?;
+    assert_eq!(initial.config.app["autoStartCore"], true);
     let state = result(&mut rx).await?;
     assert_eq!(state.version.as_deref(), Some("offline-fixture"));
     // Only a visible dashboard requesting route widgets reads the selector.
@@ -216,6 +216,29 @@ async fn lifecycle() -> Result<()> {
     let file = root.join("profiles").join(format!("{id}.yaml"));
     let runtime = root.join("work/config.yaml");
     let active = fs::read(&runtime)?;
+    // The fixture accepts a reload but never brings up a TUN interface.
+    let saved_control = fs::read(root.join("mihomo.yaml"))?;
+    #[cfg(target_os = "macos")]
+    {
+        assert!(!state.smart_authorized && !state.smart_admin);
+        client.send(Action::AuthorizeSmart { enable_tun: true })?;
+        let error = result(&mut rx).await.err().expect("external sidecar");
+        assert!(error.to_string().contains("不能授权外部资源"));
+        assert_eq!(fs::read(root.join("mihomo.yaml"))?, saved_control);
+        assert_eq!(fs::read(&runtime)?, active);
+    }
+    client.send(Action::Change(Change::Set(json!({"tun":{"enable":true}}))))?;
+    let failure = result(&mut rx)
+        .await
+        .err()
+        .expect("TUN was not activated")
+        .to_string();
+    assert!(failure.contains("已恢复旧配置") && failure.contains("虚拟网卡未启用"));
+    #[cfg(target_os = "macos")]
+    assert!(failure.contains("TUN 权限") && failure.contains("系统代理助手"));
+    assert_eq!(fs::read(root.join("mihomo.yaml"))?, saved_control);
+    assert_eq!(fs::read(&runtime)?, active);
+    assert_eq!(fs::read(root.join("work/last-accepted.yaml"))?, active);
     let edit = |tag: &str| {
         Action::Change(Change::Write(Editor {
             document: Document::Profile(id.clone()),
@@ -392,7 +415,49 @@ async fn lifecycle() -> Result<()> {
         assert_eq!(payload()?, "HK-new");
     }
     timeout(Duration::from_secs(2), replies).await???;
+    // Exercise the real wait branch against this test's own stand-in child.
+    let crash = |pid: u32| -> Result<()> {
+        let status = std::process::Command::new("/bin/kill")
+            .args(["-TERM", &pid.to_string()])
+            .status()?;
+        assert!(status.success());
+        Ok(())
+    };
+    crash(edited.pid.unwrap())?;
+    assert!(result(&mut rx).await?.pid.is_none());
+    let restarted = result(&mut rx).await?;
+    assert_ne!(restarted.pid, edited.pid);
+    client.send(Action::View(Some(Page::Proxies)))?;
+    loop {
+        match timeout(Duration::from_secs(5), rx.recv()).await? {
+            Some(Event::Proxies(p)) => {
+                assert!(!p.is_preview());
+                break;
+            }
+            Some(Event::Failure(error)) => anyhow::bail!(error),
+            None => anyhow::bail!("service exited"),
+            _ => {}
+        }
+    }
+    let mut preview = false;
+    crash(restarted.pid.unwrap())?;
+    loop {
+        match timeout(Duration::from_secs(5), rx.recv()).await? {
+            Some(Event::Proxies(p)) => preview = p.is_preview(),
+            Some(Event::Failure(error)) => {
+                assert!(error.contains("暂停自动重启"), "{error}");
+                break;
+            }
+            None => anyhow::bail!("service exited"),
+            _ => {}
+        }
+    }
+    assert!(preview);
+    client.send(Action::Start)?;
+    assert!(result(&mut rx).await?.pid.is_some());
     client.send(Action::Stop)?;
+    assert!(result(&mut rx).await?.pid.is_none());
+    client.send(Action::View(Some(Page::Core)))?;
     assert!(result(&mut rx).await?.pid.is_none());
     timeout(Duration::from_secs(3), client.shutdown()).await?;
     let ws = Workspace::open(root.into())?;

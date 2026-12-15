@@ -57,7 +57,7 @@ fn defaults() -> Value {
     json!({
         "core":core::Core::Smart.id(),"controlDns":false,"controlSniff":true,"enableTrafficLogger":true,
         "sysProxy":{"enable":false,"mode":"manual"},"mcpEnabled":false,"mcpAllowWrites":false,
-        "mcpPort":28765,"appTheme":"system","subscriptionTimeout":30000,"autoStartCore":false,
+        "mcpPort":28765,"appTheme":"system","subscriptionTimeout":30000,"autoStartCore":true,
         "autoCloseConnection":true,"enableSmartOverride":false,"autoCheckUpdate":false
     })
 }

@@ -72,17 +72,41 @@ function copy(source, dest, exe = false) {
   copyFileSync(source, dest)
   if (exe && !win) chmodSync(dest, 0o755)
 }
-function sign(binary) {
-  run('/usr/bin/codesign', ['--force', '--sign', '-', '--timestamp=none', binary])
+function sign(binary, hardened = false) {
+  const options = hardened ? ['--options', 'runtime'] : []
+  run('/usr/bin/codesign', ['--force', '--sign', '-', '--timestamp=none', ...options, binary])
 }
-function resources(dir) {
-  const files = join(dir, 'files')
+function sidecars(dir) {
   const sidecar = join(dir, 'sidecar')
-  mkdirSync(files, { recursive: true })
   mkdirSync(sidecar, { recursive: true })
   const bin = join(sidecar, bundledCore)
   copy(join(root, 'extra', 'sidecar', bundledCore), bin, true)
-  if (mac) sign(bin)
+  if (!mac) return
+  const gate = join(sidecar, 'smart-tun')
+  run('/usr/bin/clang', [
+    '-mmacosx-version-min=12.0',
+    '-Os',
+    '-Wall',
+    '-Werror',
+    '-framework',
+    'Security',
+    '-framework',
+    'CoreFoundation',
+    join(native, 'macos', 'smart-tun.c'),
+    '-o',
+    gate
+  ])
+  sign(bin)
+  sign(gate, true)
+  // Pin the exact signed bytes before compiling the NSH authorization flow.
+  const digest = (path) => createHash('sha256').update(readFileSync(path)).digest('hex')
+  process.env.NSH_SMART_SHA256 = digest(bin)
+  process.env.NSH_TUN_GATE_SHA256 = digest(gate)
+}
+function resources(dir) {
+  const files = join(dir, 'files')
+  mkdirSync(files, { recursive: true })
+  if (!mac) sidecars(dir)
   for (const name of [
     'country.mmdb',
     'geoip.metadb',
@@ -174,7 +198,7 @@ function macBundle(output, exe) {
   run('/usr/bin/plutil', ['-lint', plist])
   const arch = run('/usr/bin/lipo', ['-archs', join(bin, name)], native, true)
   run('/usr/bin/lipo', [join(res, 'sidecar', bundledCore), '-verify_arch', arch])
-  sign(output)
+  sign(output, true)
   run('/usr/bin/codesign', ['--verify', '--deep', '--strict', output])
 }
 
@@ -210,7 +234,6 @@ async function pack() {
   // Keep stripping in Cargo. Xcode 16's strip can reject __LINKEDIT after
   // signature removal, and macOS shell wrappers can hide libLLVM from rust-objcopy.
   if (mac) process.env.RUSTC_WRAPPER = ''
-  cargo(['build', '--release', '--locked', '--bin', 'clash-party-native'])
   const target = process.env.CARGO_BUILD_TARGET
     ? join(cargoMeta.target_directory, host)
     : cargoMeta.target_directory
@@ -231,6 +254,8 @@ async function pack() {
   const app = join(staging, name)
   const zip = join(staging, archive)
   try {
+    if (mac) sidecars(join(app, 'Contents', 'Resources'))
+    cargo(['build', '--release', '--locked', '--bin', 'clash-party-native'])
     if (mac) {
       macBundle(app, exe)
       run('/usr/bin/ditto', ['--norsrc', '-c', '-k', '--keepParent', app, zip])

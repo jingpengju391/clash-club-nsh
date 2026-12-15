@@ -15,6 +15,7 @@ enum Setting {
 
 pub struct Lease {
     setting: Setting,
+    previous: Setting,
     server: Option<JoinHandle<()>>,
 }
 
@@ -79,31 +80,53 @@ async fn serve_pac(body: String) -> Result<(String, JoinHandle<()>)> {
     Ok((url, task))
 }
 
+fn mixed_port(c: &Catalog) -> Result<u16> {
+    c.control["mixed-port"]
+        .as_u64()
+        .filter(|v| *v > 0 && *v <= 65535)
+        .map(|port| port as u16)
+        .context("请先启用混合端口")
+}
+
+fn can_replace(current: &Setting, interactive: bool) -> Result<()> {
+    ensure!(
+        *current == Setting::Off || (interactive && !matches!(current, Setting::Other)),
+        "系统代理设置已变更，请检查系统网络设置"
+    );
+    Ok(())
+}
+
 impl Lease {
-    pub async fn prepare(c: &Catalog) -> Result<Self> {
-        let port = c.control["mixed-port"]
-            .as_u64()
-            .filter(|v| *v > 0 && *v <= 65535)
-            .context("请先启用混合端口")? as u16;
-        ensure!(
-            platform::current().await? == Setting::Off,
-            "系统中已有代理，请先关闭原代理再启用"
-        );
+    pub async fn preflight(c: &Catalog, interactive: bool) -> Result<()> {
+        mixed_port(c)?;
+        can_replace(&platform::current().await?, interactive)?;
+        #[cfg(target_os = "macos")]
+        platform::check_helper().await?;
+        Ok(())
+    }
+
+    pub async fn prepare(c: &Catalog, interactive: bool) -> Result<Self> {
+        let port = mixed_port(c)?;
+        let previous = platform::current().await?;
+        can_replace(&previous, interactive)?;
         timeout(
             Duration::from_secs(2),
             tokio::net::TcpStream::connect(("127.0.0.1", port)),
         )
-        .await?
+        .await
+        .context("连接本机混合端口超时")?
         .context("混合端口不可用")?;
         let lease = if c.app["sysProxy"]["mode"] == "auto" {
             let (url, server) = serve_pac(pac_script(c, port)).await?;
             Self {
                 setting: Setting::Pac(url),
+                previous,
                 server: Some(server),
             }
         } else {
             Self {
                 setting: Setting::Manual(port),
+                previous,
                 server: None,
             }
         };
@@ -124,6 +147,14 @@ impl Lease {
             "*.local",
             "<local>",
         ];
+        // Manual and PAC are separate OS flags. Clear the old mode only
+        // when switching modes, after verifying the new listener.
+        if matches!(
+            (&self.previous, &self.setting),
+            (Setting::Pac(_), Setting::Manual(_)) | (Setting::Manual(_), Setting::Pac(_))
+        ) {
+            platform::set(&Setting::Off, &[]).await?;
+        }
         platform::set(
             &self.setting,
             if bypass.is_empty() { &default } else { &bypass },
@@ -142,6 +173,27 @@ impl Lease {
         }
         Ok(())
     }
+
+    pub async fn rollback(&self) -> Result<()> {
+        if self.previous == self.setting {
+            return Ok(());
+        }
+        self.release().await?;
+        if self.previous != Setting::Off && platform::current().await? == Setting::Off {
+            platform::set(&self.previous, &[]).await?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+tokio::task_local! {
+    static TEST_PROXY: std::cell::RefCell<Setting>;
+}
+
+#[cfg(all(test, target_os = "macos"))]
+pub(super) async fn with_test_proxy<F: Future>(test: F) -> F::Output {
+    TEST_PROXY.scope(Setting::Manual(8000).into(), test).await
 }
 
 #[cfg(target_os = "macos")]
@@ -150,6 +202,23 @@ mod platform {
     use crate::engine::api::Api;
     use hyper::Method;
     use serde_json::json;
+
+    const HELPER: &str = "/tmp/mihomo-party-helper.sock";
+
+    pub(super) async fn check_helper() -> Result<()> {
+        #[cfg(test)]
+        if TEST_PROXY.try_with(|_| ()).is_ok() {
+            return Ok(());
+        }
+        timeout(
+            Duration::from_secs(2),
+            tokio::net::UnixStream::connect(HELPER),
+        )
+        .await
+        .context("连接系统代理助手超时")?
+        .context("无法连接系统代理助手，请在「系统代理」中安装助手")?;
+        Ok(())
+    }
 
     pub(super) fn parse(raw: &str) -> Setting {
         let fields: std::collections::HashMap<_, _> = raw
@@ -183,6 +252,10 @@ mod platform {
     }
 
     pub(super) async fn current() -> Result<Setting> {
+        #[cfg(test)]
+        if let Ok(current) = TEST_PROXY.try_with(|v| v.borrow().clone()) {
+            return Ok(current);
+        }
         let out = tokio::process::Command::new("/usr/sbin/scutil")
             .arg("--proxy")
             .output()
@@ -191,8 +264,21 @@ mod platform {
         Ok(parse(&String::from_utf8_lossy(&out.stdout)))
     }
 
+    #[cfg(test)]
+    pub(super) async fn set(to: &Setting, _: &[&str]) -> Result<()> {
+        TEST_PROXY
+            .try_with(|v| v.replace(to.clone()))
+            .map(drop)
+            .context("unit tests must use an isolated system proxy")
+    }
+
+    #[cfg(not(test))]
     pub(super) async fn set(to: &Setting, bypass: &[&str]) -> Result<()> {
-        let api = Api::new("/tmp/mihomo-party-helper.sock".into());
+        let api = Api::new(HELPER.into());
+        set_with_helper(&api, to, bypass).await
+    }
+
+    async fn set_with_helper(api: &Api, to: &Setting, bypass: &[&str]) -> Result<()> {
         let (method, path, body) = match to {
             Setting::Manual(p) => (
                 Method::POST,
@@ -203,9 +289,44 @@ mod platform {
             Setting::Off => (Method::GET, "/off", None),
             Setting::Other => anyhow::bail!("不能更改其他系统代理"),
         };
-        timeout(Duration::from_secs(3), api.request(method, path, body))
-            .await?
-            .context("请先安装并启动 Clash Party 的系统代理 Helper")?;
+        // Helper updates network services one by one. A shorter outer timeout
+        // starts rollback while the original request is still changing macOS.
+        if let Err(error) = api.request(method, path, body).await {
+            if error.is::<tokio::time::error::Elapsed>() {
+                anyhow::bail!("系统代理助手响应超时，请检查 macOS 网络设置中的代理状态");
+            }
+            return Err(error.context("系统代理设置失败，请检查 Clash Party Helper 是否已启动"));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    #[tokio::test]
+    async fn waits_for_helper_to_finish_updating_network_services() -> Result<()> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::UnixListener;
+
+        let dir = tempfile::tempdir_in("/tmp")?;
+        let socket = dir.path().join("helper.sock");
+        let listener = UnixListener::bind(&socket)?;
+        let api = Api::new(socket);
+        let server = async {
+            let (mut stream, _) = listener.accept().await?;
+            let mut lines = BufReader::new(&mut stream).lines();
+            assert_eq!(
+                lines.next_line().await?.as_deref(),
+                Some("GET /off HTTP/1.1")
+            );
+            while lines
+                .next_line()
+                .await?
+                .is_some_and(|line| !line.is_empty())
+            {}
+            tokio::time::sleep(Duration::from_millis(3200)).await;
+            stream.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::try_join!(set_with_helper(&api, &Setting::Off, &[]), server)?;
         Ok(())
     }
 }
@@ -330,7 +451,7 @@ mod tests {
     use super::*;
     #[cfg(target_os = "macos")]
     #[test]
-    fn does_not_take_over_other_proxy() {
+    fn detects_local_and_unmanaged_proxy_settings() {
         assert_eq!(
             platform::parse("HTTPEnable : 1\n HTTPProxy : 127.0.0.1\n HTTPPort : 7890"),
             Setting::Manual(7890)
@@ -341,6 +462,42 @@ mod tests {
         );
         assert_eq!(platform::parse("HTTPEnable : 0"), Setting::Off);
     }
+    #[test]
+    fn only_an_explicit_switch_can_replace_an_existing_local_proxy() {
+        for interactive in [false, true] {
+            assert!(can_replace(&Setting::Off, interactive).is_ok());
+            assert!(can_replace(&Setting::Other, interactive).is_err());
+            for current in [
+                Setting::Manual(7890),
+                Setting::Pac("http://127.0.0.1:8080/pac".into()),
+            ] {
+                assert_eq!(can_replace(&current, interactive).is_ok(), interactive);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn rollback_preserves_existing_and_subsequently_changed_settings() -> Result<()> {
+        with_test_proxy(async {
+            let mut lease = Lease {
+                previous: Setting::Manual(8000),
+                setting: Setting::Manual(8000),
+                server: None,
+            };
+            lease.rollback().await?;
+            assert_eq!(platform::current().await?, lease.previous);
+            lease.setting = Setting::Pac("http://127.0.0.1:8080/pac".into());
+            platform::set(&lease.setting, &[]).await?;
+            lease.rollback().await?;
+            assert_eq!(platform::current().await?, lease.previous);
+            platform::set(&Setting::Manual(8111), &[]).await?;
+            lease.rollback().await?;
+            assert_eq!(platform::current().await?, Setting::Manual(8111));
+            Ok(())
+        })
+        .await
+    }
+
     #[tokio::test]
     async fn serves_pac_on_loopback_only() -> Result<()> {
         let (url, server) = serve_pac("test".into()).await?;

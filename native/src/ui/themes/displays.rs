@@ -3,7 +3,6 @@ use crate::{
     config::core::Core,
     themes::{Artwork, Counter},
 };
-use feedback::Intent;
 use nsh_core::element::ImageSrc;
 
 pub(super) fn art(artwork: Artwork, preview: bool) -> ImageSrc {
@@ -89,16 +88,21 @@ pub(super) fn engine(s: State) -> View {
         let running = s.running();
         let configured = s.config().is_some_and(|c| c.has_profile());
         let (action, status) = if running {
-            ("停止内核", "运行中")
+            ("停止内核", if s.listening() { "运行中" } else { "就绪" })
         } else if configured {
-            ("启动内核", "启动内核")
+            ("启动内核", "启动")
         } else {
             ("配置第一份订阅", "未配置")
+        };
+        let status = if s.feedback.core_pending() {
+            "切换中"
+        } else {
+            status
         };
         let core = s
             .config()
             .and_then(|c| Core::from_id(c.core()).ok())
-            .map_or_else(|| "Mihomo".to_string(), |v| format!("Mihomo {}", v.label()));
+            .map_or_else(|| "Mihomo".to_string(), |v| v.label().to_owned());
         control(action, move || {
             if running || configured {
                 s.start_stop()
@@ -106,7 +110,7 @@ pub(super) fn engine(s: State) -> View {
                 s.add(Kind::Profile)
             }
         })
-        .disabled(move || s.feedback.has(|i| matches!(i, Intent::Core(_))))
+        .disabled(move || s.busy.get() || s.feedback.core_pending())
         .tooltip(hint(action))
         .flex_row()
         .items_center()
@@ -187,21 +191,18 @@ pub(super) fn network(s: State) -> View {
                 move || s.system_proxy(),
                 move || s.toggle_proxy(),
             )
-            .disabled(move || !s.running() && !s.system_proxy())
-            .tooltip(hint(move || {
-                if !s.running() && !s.system_proxy() {
-                    "启动内核后可开启系统代理"
-                } else {
-                    "切换系统代理"
-                }
-            })),
+            .disabled(move || s.feedback.core_pending())
+            .tooltip(hint("切换系统代理")),
         )
-        .child(switch(
-            "虚拟网卡",
-            "M2 5h20v13h-5l-1 3H8l-1-3H2zM6 10h1m4 0h1m4 0h1",
-            move || s.tun(),
-            move || settings::toggle_tun(s),
-        ))
+        .child(
+            switch(
+                "虚拟网卡",
+                "M2 5h20v13h-5l-1 3H8l-1-3H2zM6 10h1m4 0h1m4 0h1",
+                move || s.tun(),
+                move || settings::toggle_tun(s),
+            )
+            .disabled(move || s.feedback.core_pending()),
+        )
 }
 
 pub(super) fn counter(s: State, key: Counter) -> View {

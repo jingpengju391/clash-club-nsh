@@ -34,12 +34,26 @@ fn running_state() -> State {
         version: Some("fixture".into()),
         pid: Some(1),
         system_proxy: false,
+        standby: false,
+        #[cfg(target_os = "macos")]
+        smart_authorized: false,
+        #[cfg(target_os = "macos")]
+        smart_admin: false,
         dns_guarded: false,
         root: ws.root.clone(),
         revision: 1,
     }));
     effect(move || match s.page.get() {
         Page::Proxies | Page::Overview if s.page.get() == Page::Proxies || s.needs_routes() => {
+            if !s.running() {
+                s.receive(Event::Proxies(Arc::new(Proxies::preview(&json!({
+                    "proxy-groups":[
+                        {"name":"Test group","type":"select","proxies":["Example A", "Example B"]},
+                        {"name":"Video","type":"smart","proxies":["Example B"]}
+                    ]
+                })).unwrap())));
+                return;
+            }
             let mut groups = Proxies::default();
             groups.proxies.insert(
                 "Test group".into(),
@@ -176,6 +190,190 @@ fn app_updates_are_available_in_settings() -> Result<(), String> {
     app.wait_for("GitHub 发布页")?;
     app.press("检查更新")?;
     app.wait_for("后台服务没有启动")?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[component]
+fn ConflictFixture() -> impl IntoElement {
+    let s = running_state();
+    let (_, sunset) = crate::themes::EXAMPLES
+        .iter()
+        .find(|(_, p)| p.id == "example.sunset")
+        .unwrap();
+    s.themes
+        .saved(Arc::new(crate::themes::Store::default().select(sunset)));
+    s.page.set(Page::Proxies);
+    let mut status = s.status.get_untracked().unwrap();
+    status.pid = None;
+    status.version = None;
+    s.receive(Event::Ready(status.clone()));
+    let (client, mut actions) = crate::engine::service::Client::capture();
+    s.client.replace(Some(client));
+    let handle = spawn(async move {
+        while let Some((action, ticket)) = actions.recv().await {
+            match action {
+                Action::Start => {
+                    status.pid = Some(2);
+                    status.standby = true;
+                    status.version = Some("fixture".into());
+                }
+                Action::SystemProxy(on) => {
+                    assert_ne!(status.system_proxy, on);
+                    status.pid = Some(2);
+                    status.standby = false;
+                    status.system_proxy = on;
+                }
+                Action::View(_) | Action::ViewRoutes => continue,
+                _ => panic!("unexpected action during port conflict"),
+            }
+            s.receive(Event::Ready(status.clone()));
+            s.receive(Event::Completed(ticket.unwrap(), Ok(())));
+        }
+    });
+    cleanup(move || handle.cancel());
+    crate::window(s)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn port_conflict_starts_live_groups_without_a_dialog() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<ConflictFixture>(),
+        nsh_core::platform::Os::MacOs,
+        1120.,
+        740.,
+    );
+    app.wait_for("label:从代理组启动")?;
+    app.wait_for("Example A")?;
+    assert!(!app.shows("label:选择 Test group · Example A"));
+    assert!(!app.shows("label:组测速 Test group"));
+    assert!(!app.shows("label:测速 Test group · Example A"));
+    app.press("label:展开 Video")?;
+    app.press_key("mod+f")?;
+    app.type_text("label:筛选", "example b")?;
+    app.wait_for("Example B")?;
+    assert!(!app.shows("Example A"));
+    app.press("结束搜索")?;
+    app.wait_for("label:折叠 Video")?;
+    app.press("label:从代理组启动")?;
+    app.wait_for_gone("订阅预览", Duration::from_secs(2))?;
+    app.wait_for("代理组与节点")?;
+    app.wait_for("label:选择 Test group · Example A")?;
+    app.wait_for("label:组测速 Video")?;
+    assert!(!app.shows("role:dialog"));
+    app.press("label:网络概览")?;
+    app.wait_for("就绪")?;
+    assert!(!app.shows("label:关闭") && !app.shows("role:dialog"));
+    app.press("label:切换系统代理")?;
+    app.wait_for("运行中")?;
+    assert!(!app.shows("role:dialog"));
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn proxy_switch_works_from_stopped_without_a_start_step() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<ConflictFixture>(),
+        nsh_core::platform::Os::MacOs,
+        1120.,
+        740.,
+    );
+    app.wait_for("订阅预览")?;
+    app.press("label:网络概览")?;
+    app.wait_for("label:切换系统代理")?;
+    app.press("label:切换系统代理")?;
+    app.wait_for("运行中")?;
+    assert!(!app.shows("role:dialog"));
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[component]
+fn SmartPermissionFixture() -> impl IntoElement {
+    let s = running_state();
+    s.page.set(Page::Overview);
+    let (client, mut actions) = crate::engine::service::Client::capture();
+    s.client.replace(Some(client));
+    let handle = spawn(async move {
+        while let Some((action, ticket)) = actions.recv().await {
+            let mut current = s.status.get_untracked().unwrap();
+            match action {
+                Action::AuthorizeSmart { enable_tun: false } => {
+                    assert!(!s.tun());
+                    current.smart_authorized = true;
+                    current.smart_admin = true;
+                    current.pid = Some(2);
+                }
+                Action::Stop => {
+                    current.smart_admin = false;
+                    current.pid = None;
+                }
+                Action::RevokeSmart => {
+                    assert!(!current.smart_admin && current.pid.is_none());
+                    assert_eq!(current.config.control["tun"]["enable"], false);
+                    current.smart_authorized = false;
+                }
+                Action::AuthorizeSmart { enable_tun: true } => {
+                    s.receive(Event::Notice("模拟取消系统授权".into()));
+                }
+                Action::Tun(on) => {
+                    assert!(!on || current.smart_admin);
+                    Arc::make_mut(&mut current.config).control["tun"]["enable"] = json!(on);
+                    s.receive(Event::Notice(
+                        if on {
+                            "模拟已开启"
+                        } else {
+                            "模拟已关闭"
+                        }
+                        .into(),
+                    ));
+                }
+                Action::View(_) | Action::ViewRoutes => continue,
+                _ => panic!("unexpected action during Smart authorization"),
+            }
+            s.receive(Event::Ready(current));
+            if let Some(id) = ticket {
+                s.receive(Event::Completed(id, Ok(())));
+            }
+        }
+    });
+    cleanup(move || handle.cancel());
+    crate::window(s)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn smart_permission_is_explicit_and_separate_from_tun() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<SmartPermissionFixture>(),
+        nsh_core::platform::Os::MacOs,
+        1120.,
+        900.,
+    );
+    app.wait_for("停止内核")?;
+    app.press("label:切换虚拟网卡")?;
+    app.wait_for("模拟取消系统授权")?;
+    app.press("label:内核设置 >> nth=0")?;
+    app.press("授权 Smart")?;
+    app.press("继续授权")?;
+    app.wait_for("管理员运行中")?;
+    assert!(!app.shows("撤销授权"));
+    app.press("label:虚拟网卡开关")?;
+    app.wait_for("模拟已开启")?;
+    assert!(!app.shows("role:dialog"));
+    app.press("label:虚拟网卡开关")?;
+    app.wait_for("模拟已关闭")?;
+    app.press("label:虚拟网卡开关")?;
+    app.wait_for("模拟已开启")?;
+    app.press("停止 Smart")?;
+    app.wait_for("管理员已授权")?;
+    app.press("取消自动开启 TUN")?;
+    app.wait_for("模拟已关闭")?;
+    app.press("撤销授权")?;
+    app.press("确认撤销")?;
+    app.wait_for("授权 Smart")?;
     Ok(())
 }
 
@@ -775,7 +973,7 @@ fn sunset_preview_keeps_navigation_and_three_working_routes_in_view() -> Result<
         app.press("label:预览主题 日落橘猫")?;
         app.wait_for("正在预览 · 日落橘猫")?;
         app.wait_for("label:选择 Test group · Example C")?;
-        assert!(app.shows("运行中") && app.shows("Mihomo Smart"));
+        assert!(app.shows("运行中") && app.shows("Smart"));
         assert!(app.shows("43 ms") && app.shows("超时"));
         assert!(!app.shows("label:选择 Test group · Example D"));
         for (w, h) in [(892., 600.), (1050., 600.), (1120., 740.), (1586., 992.)] {

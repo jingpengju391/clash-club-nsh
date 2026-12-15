@@ -52,6 +52,12 @@ impl Intent {
             A::ToggleRule(id, disabled) => Self::Rule(*id, *disabled),
             A::UndoRemoval(_) => Self::Restore,
             A::Start => Self::Core("正在启动内核…"),
+            A::SystemProxy(true) => Self::Core("正在开启系统代理…"),
+            A::SystemProxy(false) => Self::Core("正在关闭系统代理…"),
+            A::Tun(true) => Self::Core("正在开启虚拟网卡…"),
+            A::Tun(false) => Self::Core("正在关闭虚拟网卡…"),
+            #[cfg(target_os = "macos")]
+            A::AuthorizeSmart { enable_tun: true } => Self::Core("正在开启虚拟网卡…"),
             A::Restart => Self::Core("正在重启内核…"),
             A::Stop => Self::Core("正在停止内核…"),
             A::Reload => Self::Core("正在重载配置…"),
@@ -168,6 +174,10 @@ impl Feedback {
     pub fn failed(self, page: Page) -> bool {
         self.load_error
             .with(|error| error.as_ref().is_some_and(|(p, _)| *p == page))
+    }
+
+    pub fn core_pending(self) -> bool {
+        self.has(|intent| matches!(intent, Intent::Core(_)))
     }
 
     pub fn progress(self) -> Option<&'static str> {

@@ -51,7 +51,7 @@ pub(crate) struct State {
     pub approval: Signal<Option<(u64, String)>>,
     pub offline: Signal<bool>,
     pub busy: Signal<bool>,
-    quitting: Signal<bool>,
+    pub(super) quitting: Signal<bool>,
     pub notice: Signal<Option<(bool, String)>>,
     pub speed: Signal<Speed>,
     pub summary: Signal<Summary>,
@@ -262,6 +262,9 @@ impl State {
         self.status
             .with(|s| s.as_ref().is_some_and(|s| s.pid.is_some()))
     }
+    pub fn has_profile(self) -> bool {
+        self.config().is_some_and(|c| c.has_profile())
+    }
     pub fn system_proxy(self) -> bool {
         self.status
             .with(|s| s.as_ref().is_some_and(|s| s.system_proxy))
@@ -269,9 +272,17 @@ impl State {
     pub fn config(self) -> Option<Arc<Catalog>> {
         self.status.with(|s| s.as_ref().map(|s| s.config.clone()))
     }
+    pub fn listening(self) -> bool {
+        self.status.with(|st| {
+            st.as_ref()
+                .is_some_and(|st| st.pid.is_some() && !st.standby)
+        })
+    }
     pub fn tun(self) -> bool {
-        self.config()
-            .is_some_and(|c| c.control["tun"]["enable"] == true)
+        self.listening()
+            && self
+                .config()
+                .is_some_and(|c| c.control["tun"]["enable"] == true)
     }
     pub fn mixed_port(self) -> Option<u16> {
         self.config()?.control["mixed-port"]
@@ -280,8 +291,12 @@ impl State {
             .filter(|port| *port != 0)
     }
     pub fn toggle_proxy(self) {
-        if !self.system_proxy() && (!self.running() || self.mixed_port().is_none()) {
-            self.goto(Page::Proxy);
+        if !self.system_proxy() && (!self.has_profile() || self.mixed_port().is_none()) {
+            self.goto(if self.has_profile() {
+                Page::Proxy
+            } else {
+                Page::Profiles
+            });
             self.show();
             return;
         }
@@ -402,22 +417,31 @@ impl State {
                 {
                     self.goto(Page::Proxies);
                 }
-                if self.status.with_untracked(|v| {
-                    v.as_ref().is_none_or(|old| {
-                        old.pid != status.pid || old.config.current() != status.config.current()
+                let (profile_changed, pid_changed) = self.status.with_untracked(|v| {
+                    v.as_ref().map_or((true, true), |old| {
+                        (
+                            old.config.current() != status.config.current(),
+                            old.pid != status.pid,
+                        )
                     })
-                }) {
+                });
+                if profile_changed || pid_changed {
                     self.counts.set((None, None));
                     self.routes.set(None);
+                    self.delays.set(HashMap::new());
+                    // A preview stays readable until the first live snapshot.
+                    if profile_changed || !self.groups.with_untracked(|g| g.is_preview()) {
+                        self.groups.set(Arc::default());
+                    }
+                }
+                if profile_changed {
                     self.expanded.set(None);
                     self.show_hidden.set(false);
-                    self.delays.set(HashMap::new());
                 }
                 if status.pid.is_none() {
                     self.speed.set(Speed::default());
                     self.summary.set(Summary::default());
                     self.connections.set(Arc::default());
-                    self.groups.set(Arc::default());
                     self.rules.set(Arc::default());
                     self.providers.set(Arc::default());
                     self.history.set(VecDeque::new());
@@ -485,7 +509,12 @@ impl State {
             Event::Usage(report) => self.report.set(report),
             Event::DnsResult(text) => self.dns_result.set(text),
             Event::RefreshFailed(page, message) => {
-                self.discard_page_data();
+                if page != Page::Proxies
+                    || !self.running()
+                    || !self.groups.with_untracked(|g| g.is_preview())
+                {
+                    self.discard_page_data();
+                }
                 self.feedback.load_error.set(Some((page, message)));
             }
             Event::Failure(e) => self.error(e),

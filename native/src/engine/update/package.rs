@@ -103,7 +103,8 @@ fn installation(exe: &Path, data: &Path) -> Result<Installation> {
         &["LICENSE", "AppIcon.icns"],
         &["files", "sidecar"],
     )?;
-    entries(&resources.join("sidecar"), &[SMART], &[])?;
+    let sidecars: &[&str] = if mac { &[SMART, "smart-tun"] } else { &[SMART] };
+    entries(&resources.join("sidecar"), sidecars, &[])?;
     entries(
         &resources.join("files"),
         &[
@@ -170,6 +171,8 @@ mod tests {
         fs::create_dir_all(resources.join("sidecar"))?;
         fs::create_dir_all(resources.join("files"))?;
         fs::write(resources.join("sidecar").join(SMART), b"core")?;
+        #[cfg(target_os = "macos")]
+        fs::write(resources.join("sidecar/smart-tun"), b"gate")?;
         let exe = bin.join(EXE);
         fs::write(&exe, b"original")?;
         Ok(exe)

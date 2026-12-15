@@ -1,8 +1,10 @@
+#[cfg(target_os = "macos")]
+use super::smart_tun::SmartTun;
 use super::{
     api::{Api, Connections, Proxies, Summary},
     events::{Action, Change, Editor, Event, Page, Provider, Status},
     installer,
-    process::{CoreFiles, Process},
+    process::{CoreFiles, Occupied, Process},
     proxy::Lease,
     streams::{Sample, Streams},
     update::{State as UpdateState, Updater},
@@ -120,6 +122,8 @@ pub(super) struct Service {
     pub ws: Workspace,
     pub catalog: Catalog,
     pub assets: PathBuf,
+    #[cfg(target_os = "macos")]
+    smart_tun: Option<SmartTun>,
     pub process: Option<Process>,
     pub revision: u64,
     removal: Option<crate::config::Removal>,
@@ -157,6 +161,35 @@ struct Fetched {
     ticket: Option<u64>,
 }
 
+// Keep the private controller and outbound groups alive without claiming any
+// inbound traffic. Only project the runtime copy, never the saved catalogue.
+fn isolate(cfg: &mut Value) {
+    for key in [
+        "mixed-port",
+        "port",
+        "socks-port",
+        "redir-port",
+        "tproxy-port",
+    ] {
+        cfg[key] = json!(0);
+    }
+    cfg["tun"]["enable"] = json!(false);
+    if let Some(dns) = cfg["dns"].as_object_mut() {
+        dns.remove("listen");
+    }
+    if let Some(map) = cfg.as_object_mut() {
+        for key in [
+            "listeners",
+            "tunnels",
+            "ss-config",
+            "vmess-config",
+            "tuic-server",
+        ] {
+            map.remove(key);
+        }
+    }
+}
+
 impl Service {
     fn new(ws: Workspace, assets: PathBuf, events: mpsc::Sender<Event>) -> Result<Self> {
         let mut catalog = Catalog::load(&ws)?;
@@ -176,6 +209,8 @@ impl Service {
         let (download_tx, download_rx) = mpsc::channel(2);
         Ok(Self {
             app_update: Updater::new(&ws.root),
+            #[cfg(target_os = "macos")]
+            smart_tun: SmartTun::discover(&assets).ok(),
             ws,
             assets,
             catalog,
@@ -224,13 +259,16 @@ impl Service {
             .await;
         }
         if self.catalog.app["autoStartCore"] == true && self.catalog.has_profile() {
+            self.emit(Event::Busy(true)).await;
             let result = self.start().await;
             self.respond(result).await;
+            self.emit(Event::Busy(false)).await;
         }
         if self.catalog.app["autoCheckUpdate"] == true {
             let result = self.handle(Action::CheckAppUpdate).await;
             self.respond(result).await;
         }
+        let mut last_recovery = None;
         let mut schedule = tokio::time::interval(Duration::from_secs(60));
         schedule.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -259,10 +297,10 @@ impl Service {
                     if busy{self.emit(Event::Busy(false)).await}
                 }
                 _=async{self.process.as_mut().unwrap().wait().await},if self.process.is_some()=>{
-                    self.process.take();
-                    let _=self.stop().await;
-                    self.status().await;
-                    self.emit(Event::Failure("内核意外退出，请检查配置或端口占用后重启".into())).await;
+                    self.emit(Event::Busy(true)).await;
+                    let result = self.unexpected_exit(&mut last_recovery).await;
+                    self.respond(result).await;
+                    self.emit(Event::Busy(false)).await;
                 }
                 Some(job)=self.download_rx.recv()=>{
                     let ticket=job.ticket;
@@ -321,6 +359,11 @@ impl Service {
             version: self.process.as_ref().map(|p| p.version.clone()),
             pid: self.process.as_ref().and_then(Process::id),
             system_proxy: self.proxy.is_some(),
+            standby: self.standby(),
+            #[cfg(target_os = "macos")]
+            smart_authorized: self.smart_tun.as_ref().is_some_and(SmartTun::ready),
+            #[cfg(target_os = "macos")]
+            smart_admin: self.process.as_ref().is_some_and(|p| p.files.is_admin()),
             dns_guarded: self.dns_guarded && self.process.is_some(),
             root: self.ws.root.clone(),
             revision: self.revision,
@@ -402,24 +445,140 @@ impl Service {
         }
     }
 
+    async fn prepare_core(&self, catalog: &Catalog, cfg: &Value) -> Result<(CoreFiles, String)> {
+        let files = CoreFiles::locate(&self.ws, &self.assets, catalog)?;
+        // Validation is always unprivileged. Once approved, the runtime is
+        // independent of TUN so toggling it can use a verified hot reload.
+        let text = files.check(cfg).await?;
+        #[cfg(target_os = "macos")]
+        let files = if catalog.core() == Core::Smart.id()
+            && let Some(access) = &self.smart_tun
+            && SmartTun::use_admin(access.ready(), cfg["tun"]["enable"] == true)?
+        {
+            CoreFiles {
+                binary: access.runtime(&files.binary)?,
+                ..files
+            }
+        } else {
+            files
+        };
+        Ok((files, text))
+    }
+
+    fn standby(&self) -> bool {
+        self.process.as_ref().is_some_and(|p| p.standby)
+    }
+
+    pub(super) fn listening(&self) -> bool {
+        self.process.as_ref().is_some_and(|p| !p.standby)
+    }
+
     async fn start(&mut self) -> Result<()> {
+        self.start_core(false).await
+    }
+
+    async fn start_core(&mut self, proxy_only: bool) -> Result<()> {
         ensure!(self.process.is_none(), "内核已启动");
         ensure!(self.catalog.has_profile(), "请先添加并选中订阅，再启动内核");
-        let files = CoreFiles::locate(&self.ws, &self.assets, &self.catalog)?;
-        let (cfg, guarded) = self.catalog.draft().compile_status(&self.ws)?;
-        let text = files.check(&cfg).await?;
-        Process::preflight(&cfg, None)?;
+        let (mut cfg, guarded) = self.catalog.draft().compile_status(&self.ws)?;
+        // A stopped core may still have TUN saved. Keep it inactive until the
+        // proxy-only configuration has passed validation and can be committed.
+        let standby = (proxy_only && cfg["tun"]["enable"] == true)
+            || match Process::preflight(&cfg, None) {
+                Ok(()) => false,
+                Err(error) if error.is::<Occupied>() => true,
+                Err(error) => return Err(error),
+            };
+        #[cfg(target_os = "macos")]
+        let standby = standby
+            || (cfg["tun"]["enable"] == true
+                && self.catalog.core() == Core::Smart.id()
+                && self
+                    .smart_tun
+                    .as_ref()
+                    .is_some_and(|access| !access.ready()));
+        if standby {
+            isolate(&mut cfg);
+        }
+        let (files, text) = self.prepare_core(&self.catalog, &cfg).await?;
         files.write_config(&text)?;
-        // Start accounting before the first connection frame. The database
-        // itself is still opened lazily, on the first sample or report.
         self.record_from = now();
-        let process = Process::start(files).await?;
-        process.verify(&cfg).await?;
-        self.process = Some(process);
+        self.process = Some(Process::start_verified(files, &cfg, standby).await?);
         self.dns_guarded = guarded;
         self.sync();
         self.status().await;
         self.refresh_after_change("内核已启动").await;
+        Ok(())
+    }
+
+    // Only the child wait branch reaches here. Intentional stops take the child
+    // out first, and a failed startup never installs it in self.process.
+    async fn unexpected_exit(&mut self, last: &mut Option<tokio::time::Instant>) -> Result<()> {
+        let restore_proxy = self.proxy.is_some();
+        self.process.take();
+        let stopped = self.stop().await;
+        self.status().await;
+        self.refresh_preview().await;
+        stopped?;
+        ensure!(
+            self.catalog.app["autoStartCore"] == true,
+            "内核意外退出，请检查配置或端口占用后重启"
+        );
+        ensure!(
+            last.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)),
+            "内核在一分钟内多次退出，已暂停自动重启。请检查配置。"
+        );
+        *last = Some(tokio::time::Instant::now());
+        self.start().await.context("内核意外退出，自动重启失败")?;
+        if restore_proxy {
+            self.enable_proxy(false)
+                .await
+                .context("已重新启动，但未能恢复系统代理")?;
+        }
+        Ok(())
+    }
+
+    async fn set_tun(&mut self, on: bool) -> Result<()> {
+        if on && self.process.is_none() {
+            self.start().await?;
+        }
+        let mut draft = self.catalog.draft();
+        draft.catalog.control["tun"]["enable"] = json!(on);
+        self.apply_runtime(draft, true, on).await
+    }
+
+    async fn enable_proxy(&mut self, interactive: bool) -> Result<()> {
+        if self.proxy.is_some() {
+            return Ok(());
+        }
+        Lease::preflight(&self.catalog, interactive).await?;
+        if self.process.is_none() {
+            self.start_core(true).await?;
+        }
+        if self.standby() {
+            ensure!(interactive, "本地代理端口尚未释放，请重新开启系统代理");
+            let mut draft = self.catalog.draft();
+            draft.catalog.control["tun"]["enable"] = json!(false);
+            self.apply_runtime(draft, true, true).await?;
+        }
+        self.process
+            .as_ref()
+            .unwrap()
+            .verify(&self.catalog.control)
+            .await?;
+        // Keep the lease during the asynchronous OS operation, including
+        // an app quit while the helper is replying.
+        self.proxy = Some(Lease::prepare(&self.catalog, interactive).await?);
+        if let Err(error) = self.proxy.as_ref().unwrap().apply(&self.catalog).await {
+            let cleanup = self.proxy.as_ref().unwrap().rollback().await;
+            if cleanup.is_ok() {
+                self.proxy = None;
+            }
+            self.status().await;
+            cleanup?;
+            return Err(error);
+        }
+        self.status().await;
         Ok(())
     }
 
@@ -468,11 +627,22 @@ impl Service {
         self.refresh().await
     }
 
+    async fn refresh_preview(&mut self) {
+        if self.page == Some(Page::Proxies) && self.process.is_none() {
+            self.refresh_after_change("已停止").await;
+        }
+    }
+
     pub async fn refresh(&mut self) -> Result<()> {
         if self.page == Some(Page::Traffic) {
             self.report().await?;
         }
         let Some(process) = self.process.as_ref() else {
+            if self.page == Some(Page::Proxies) && self.catalog.has_profile() {
+                let config = self.catalog.draft().compile(&self.ws)?;
+                let groups = Proxies::preview(&config)?;
+                self.emit(Event::Proxies(Arc::new(groups))).await;
+            }
             return Ok(());
         };
         let api = &process.api;
@@ -571,7 +741,7 @@ impl Service {
             })
             .find(|(_, i)| {
                 let id = string(i, "id");
-                (i["useProxy"] != true || self.process.is_some())
+                (i["useProxy"] != true || self.listening())
                     && !self.updating.contains(id)
                     && self.retry_at.get(id).copied().unwrap_or_default() <= now
                     && subscription::schedule(i).is_some_and(|t| t <= now)
@@ -591,8 +761,8 @@ impl Service {
     ) -> Result<()> {
         let id = string(&item, "id").to_owned();
         ensure!(
-            item["useProxy"] != true || self.process.is_some(),
-            "请先启动内核，再通过本地代理下载"
+            item["useProxy"] != true || self.listening(),
+            "本地代理端口尚未启用，请先开启代理"
         );
         ensure!(self.updating.len() < 4, "请等待正在下载的订阅");
         ensure!(!self.updating.contains(&id), "该订阅正在更新");
@@ -643,7 +813,16 @@ impl Service {
         Ok(())
     }
 
-    pub async fn apply(&mut self, mut draft: Draft, reload: bool) -> Result<()> {
+    pub async fn apply(&mut self, draft: Draft, reload: bool) -> Result<()> {
+        self.apply_runtime(draft, reload, false).await
+    }
+
+    async fn apply_runtime(
+        &mut self,
+        mut draft: Draft,
+        reload: bool,
+        activate: bool,
+    ) -> Result<()> {
         let reload = reload || draft.active_source_changed();
         if draft.catalog.core() != self.catalog.core() {
             let core = Core::from_id(draft.catalog.core())?;
@@ -656,6 +835,7 @@ impl Service {
             core.binary(&self.ws.root, &self.assets)?;
         }
         draft.save_indices(&self.catalog)?;
+        let runtime_only = activate && draft.changes.is_empty();
         let binding = self.mcp.prepare(&draft.catalog).await?;
         let changed_port =
             self.catalog.control["mixed-port"] != draft.catalog.control["mixed-port"];
@@ -669,9 +849,13 @@ impl Service {
                 draft.catalog.has_profile(),
                 "请先停止内核，再移除最后一个订阅"
             );
-            let (cfg, guarded) = draft.compile_status(&self.ws)?;
-            let files = CoreFiles::locate(&self.ws, &self.assets, &draft.catalog)?;
-            let text = files.check(&cfg).await?;
+            let (mut cfg, guarded) = draft.compile_status(&self.ws)?;
+            let was_standby = self.standby();
+            let standby = was_standby && !activate;
+            if standby {
+                isolate(&mut cfg);
+            }
+            let (files, text) = self.prepare_core(&draft.catalog, &cfg).await?;
             let prev = &self.process.as_ref().unwrap().files;
             let restart = prev.binary != files.binary || prev.dir != files.dir;
             let path = files
@@ -681,34 +865,61 @@ impl Service {
                 .context("工作目录路径无效")?
                 .replace('\\', "/");
             draft.changes.insert(path, Some(text));
-            Process::preflight(&cfg, Some(&self.catalog.control))?;
+            let previous = (!was_standby).then_some(&self.catalog.control);
+            let check = files.preflight(&cfg, previous).await;
+            #[cfg(not(target_os = "macos"))]
+            check?;
+            #[cfg(target_os = "macos")]
+            let conflict = match check {
+                Err(error) if activate && was_standby => Some(
+                    super::process::CoreConflict::inspect(&error)
+                        .await
+                        .ok_or(error)?,
+                ),
+                other => {
+                    other?;
+                    None
+                }
+            };
+            // Stage on disk before interrupting a working connection. A full
+            // disk or invalid candidate must leave the existing client alone.
             let tx = self.ws.stage(&draft.changes)?;
+            #[cfg(target_os = "macos")]
+            if let Some(target) = conflict {
+                target.release(&files, &cfg).await?;
+            }
             if restart {
                 self.streams.stop();
                 let process = self.process.take().unwrap();
                 let previous = process.files.clone();
                 process.stop().await?;
-                match async {
-                    let p = Process::start(files).await?;
-                    p.verify(&cfg).await?;
-                    Ok::<_, anyhow::Error>(p)
-                }
-                .await
-                {
+                match Process::start_verified(files, &cfg, standby).await {
                     Ok(core) => self.process = Some(core),
                     Err(e) => {
                         tx.rollback()?;
-                        self.process = Process::start(previous).await.ok();
+                        let mut old = self.catalog.control.clone();
+                        if was_standby {
+                            isolate(&mut old);
+                        }
+                        self.process = Process::start_verified(previous, &old, was_standby)
+                            .await
+                            .ok();
                         if self.process.is_none() {
                             let _ = self.release().await;
                         }
                         self.sync();
                         self.status().await;
-                        return Err(e.context("切换内核失败，配置已回滚"));
+                        self.refresh_preview().await;
+                        let message = if self.process.is_some() {
+                            "切换内核失败，配置已回滚"
+                        } else {
+                            "切换内核失败，配置已回滚，旧内核未能重启"
+                        };
+                        return Err(e.context(message));
                     }
                 }
             } else {
-                let process = self.process.as_ref().unwrap();
+                let process = self.process.as_mut().unwrap();
                 if let Err(e) = async {
                     process.api.reload(&files.config()).await?;
                     process.verify(&cfg).await
@@ -723,6 +934,7 @@ impl Service {
                         .context("配置已回滚，请重启内核以恢复运行状态")?;
                     return Err(e.context("热重载失败，已恢复旧配置"));
                 }
+                process.standby = standby;
             }
             tx.commit()?;
             self.dns_guarded = guarded;
@@ -740,8 +952,10 @@ impl Service {
             self.record_from = now();
         }
         self.catalog = draft.catalog;
-        self.revision += 1;
-        self.removal = None;
+        if !runtime_only {
+            self.revision += 1;
+            self.removal = None;
+        }
         self.mcp.activate(binding);
         if self.mcp.approval_invalid(self.revision) {
             self.mcp_cancel(false).await
@@ -980,11 +1194,13 @@ impl Service {
             Stop => {
                 let result = self.stop().await;
                 self.status().await;
+                self.refresh_preview().await;
                 result?;
             }
             Restart => {
                 let result = self.stop().await;
                 self.status().await;
+                self.refresh_preview().await;
                 result?;
                 self.start().await?;
             }
@@ -1002,34 +1218,61 @@ impl Service {
                 self.emit(Event::Notice("配置已通过 Mihomo 检查".into()))
                     .await;
             }
-            SystemProxy(on) => {
-                if on {
-                    self.api()?;
-                    if self.proxy.is_none() {
-                        self.process
-                            .as_ref()
-                            .unwrap()
-                            .verify(&self.catalog.control)
-                            .await?;
-                        // Keep the lease during the asynchronous OS operation, including
-                        // an app quit while the helper is replying.
-                        self.proxy = Some(Lease::prepare(&self.catalog).await?);
-                        if let Err(error) = self.proxy.as_ref().unwrap().apply(&self.catalog).await
-                        {
-                            let cleanup = self.release().await;
-                            self.status().await;
-                            cleanup?;
-                            return Err(error);
-                        }
-                    }
-                } else {
-                    self.release().await?
+            #[cfg(target_os = "macos")]
+            AuthorizeSmart { enable_tun } => {
+                ensure!(
+                    !enable_tun || self.catalog.core() == Core::Smart.id(),
+                    "当前内核已切换，请重新选择内置 Smart"
+                );
+                let access = SmartTun::discover(&self.assets)?;
+                if !access.ready() && !access.set(true).await? {
+                    self.emit(Event::Notice("已取消授权，原设置保持不变".into()))
+                        .await;
+                    return Ok(());
                 }
+                self.smart_tun = Some(access);
+                self.status().await;
+                if enable_tun {
+                    return self.set_tun(true).await;
+                } else if self.catalog.core() == Core::Smart.id()
+                    && self.process.as_ref().is_some_and(|p| !p.files.is_admin())
+                {
+                    self.apply(self.catalog.draft(), true)
+                        .await
+                        .context("Smart 已授权，重启失败，请检查配置后重试")?;
+                }
+                self.emit(Event::Notice("已授权内置 Smart 以管理员权限运行".into()))
+                    .await;
+            }
+            #[cfg(target_os = "macos")]
+            RevokeSmart => {
+                ensure!(
+                    !self.process.as_ref().is_some_and(|p| p.files.is_admin()),
+                    "请先停止正在以管理员权限运行的 Smart"
+                );
+                ensure!(
+                    self.catalog.core() != Core::Smart.id()
+                        || self.catalog.control["tun"]["enable"] != true,
+                    "请先关闭 Smart 虚拟网卡"
+                );
+                let access = SmartTun::discover(&self.assets)?;
+                if access.set(false).await? {
+                    self.status().await;
+                    self.emit(Event::Notice("已撤销 Smart 管理员权限".into()))
+                        .await;
+                } else {
+                    self.emit(Event::Notice("已取消撤销，Smart 仍有管理员权限".into()))
+                        .await;
+                }
+            }
+            SystemProxy(true) => self.enable_proxy(true).await?,
+            SystemProxy(false) => {
+                self.release().await?;
                 self.status().await;
             }
+            Tun(on) => self.set_tun(on).await?,
             Change(action) => {
                 use super::events::Change as Edit;
-                let display = matches!(&action,Edit::Settings(p) if ["proxyDisplayOrder","proxyDisplayMode","hideUnavailableProxies"].iter().any(|key| p.get(key).is_some()));
                 let submitted = matches!(
                     &action,
                     Edit::Write(_)
@@ -1044,8 +1287,6 @@ impl Service {
                     return Ok(());
                 } else if submitted {
                     self.emit(Event::Saved).await;
-                } else if !display {
-                    self.emit(Event::Notice("已保存".into())).await;
                 }
             }
             View(page) => self.view(page, false).await?,
@@ -1234,4 +1475,147 @@ impl Service {
 
 fn merge_settings(to: &mut Value, patch: Value) -> Result<()> {
     crate::config::compile::merge(to, patch, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standby_keeps_outbound_settings_only() {
+        let mut cfg = json!({
+            "port":8080, "mixed-port":7890, "socks-port":7891, "redir-port":7893,
+            "tproxy-port":7895, "tun":{"enable":true,"stack":"mixed"},
+            "dns":{"enable":true,"listen":"127.0.0.1:1053"},
+            "listeners":[{}], "tunnels":[{}], "tuic-server":{"enable":true},
+            "ss-config":"ss", "vmess-config":"vmess", "proxy-groups":[{"type":"smart"}]
+        });
+        isolate(&mut cfg);
+        assert_eq!(
+            cfg,
+            json!({
+                "port":0, "mixed-port":0, "socks-port":0, "redir-port":0, "tproxy-port":0,
+                "tun":{"enable":false,"stack":"mixed"}, "dns":{"enable":true},
+                "proxy-groups":[{"type":"smart"}]
+            })
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the prepared Smart sidecar, only uses ephemeral loopback ports"]
+    async fn standby_reloads_without_losing_the_selected_node() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let ws = Workspace::open(tmp.path().to_owned())?;
+        let other = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        let addr = other.local_addr()?;
+        let udp = std::net::UdpSocket::bind(addr)?;
+        let before = Catalog::load(&ws)?;
+        let mut draft = before.draft();
+        draft.catalog.app["enableTrafficLogger"] = json!(false);
+        draft.catalog.control["mixed-port"] = json!(addr.port());
+        draft.catalog.control["port"] = json!(0);
+        draft.catalog.control["socks-port"] = json!(0);
+        draft.add(Kind::Profile, json!({"name":"isolated"}),
+            "proxy-groups: [{name: Local, type: select, proxies: [DIRECT, REJECT]}]\nrules: ['MATCH,DIRECT']\n".into())?;
+        draft.save_indices(&before)?;
+        ws.stage(&draft.changes)?.commit()?;
+        let (tx, mut events) = mpsc::channel(48);
+        let mut s = Service::new(ws, storage::assets()?, tx)?;
+        s.page = Some(Page::Proxies);
+        s.start().await?;
+        let pid = s.process.as_ref().unwrap().id();
+        let api = s.api()?.clone();
+        assert!(s.standby() && !s.listening() && s.proxy.is_none());
+        assert_eq!(s.catalog.core(), Core::Smart.id());
+        assert_eq!(api.get::<Value>("/configs").await?["mixed-port"], 0);
+        assert!(api.proxies().await?.groups().contains(&"Local".to_owned()));
+        api.select("Local", "REJECT").await?;
+        s.change(Change::Set(json!({"mode":"global"}))).await?;
+        assert!(s.standby());
+        let live: Value = api.get("/configs").await?;
+        assert_eq!(live["mixed-port"], 0);
+        assert_eq!(live["mode"], "global");
+        assert_eq!(live["tun"]["enable"], false);
+        assert_eq!(s.catalog.control["mixed-port"], addr.port());
+        assert_eq!(Catalog::load(&s.ws)?.control["mixed-port"], addr.port());
+        assert!(
+            s.fetch(
+                Kind::Profile,
+                json!({"useProxy":true,"url":"https://example.invalid"}),
+                false,
+                None
+            )
+            .is_err()
+        );
+        while let Ok(event) = events.try_recv() {
+            assert!(!matches!(event, Event::Notice(_) | Event::Failure(_)));
+        }
+        let revision = s.revision;
+        #[cfg(target_os = "macos")]
+        let error = super::super::proxy::with_test_proxy(s.handle(Action::SystemProxy(true)))
+            .await
+            .unwrap_err();
+        #[cfg(not(target_os = "macos"))]
+        let error = s
+            .apply_runtime(s.catalog.draft(), true, true)
+            .await
+            .unwrap_err();
+        assert!(error.is::<Occupied>() && s.standby());
+        assert_eq!(api.get::<Value>("/configs").await?["mixed-port"], 0);
+        assert_eq!(api.proxies().await?.proxies["Local"].now, "REJECT");
+        drop((other, udp));
+        #[cfg(target_os = "macos")]
+        super::super::proxy::with_test_proxy(async {
+            assert!(s.enable_proxy(false).await.is_err());
+            assert!(s.standby() && s.proxy.is_none());
+            s.handle(Action::SystemProxy(true)).await?;
+            assert!(s.proxy.is_some());
+            s.handle(Action::SystemProxy(false)).await?;
+            assert!(s.proxy.is_none());
+            Ok::<_, anyhow::Error>(())
+        })
+        .await?;
+        #[cfg(not(target_os = "macos"))]
+        s.apply_runtime(s.catalog.draft(), true, true).await?;
+        assert_eq!(s.revision, revision);
+        assert!(s.listening() && !s.standby());
+        assert_eq!(s.process.as_ref().unwrap().id(), pid);
+        assert_eq!(
+            api.get::<Value>("/configs").await?["mixed-port"],
+            addr.port()
+        );
+        assert_eq!(api.proxies().await?.proxies["Local"].now, "REJECT");
+        // A listening socket alone does not prove Smart is serving the mixed port.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut stream = tokio::net::TcpStream::connect(addr).await?;
+            stream.write_all(&[5, 1, 0]).await?;
+            let mut reply = [0; 2];
+            stream.read_exact(&mut reply).await?;
+            assert_eq!(reply, [5, 0]);
+            Ok::<_, std::io::Error>(())
+        })
+        .await??;
+        s.stop().await?;
+        assert!(api.version().await.is_err());
+        #[cfg(target_os = "macos")]
+        super::super::proxy::with_test_proxy(async {
+            let mut saved = s.catalog.draft();
+            saved.catalog.control["tun"]["enable"] = json!(true);
+            saved.catalog.control["tun"]["auto-route"] = json!(false);
+            s.apply(saved, false).await?;
+            s.handle(Action::SystemProxy(true)).await?;
+            assert!(s.listening() && s.proxy.is_some());
+            assert_eq!(
+                s.api()?.get::<Value>("/configs").await?["tun"]["enable"],
+                false
+            );
+            assert_eq!(Catalog::load(&s.ws)?.control["tun"]["enable"], false);
+            s.stop().await?;
+            assert!(s.process.is_none() && s.proxy.is_none());
+            Ok::<_, anyhow::Error>(())
+        })
+        .await?;
+        Ok(())
+    }
 }

@@ -160,7 +160,7 @@ fn power(s: State) -> View {
         } else {
             primary_button("添加订阅", move || s.add(Kind::Profile))
         };
-        control.disabled(move || s.feedback.has(|i| matches!(i, feedback::Intent::Core(_))))
+        control.disabled(move || s.feedback.core_pending())
     })
 }
 
@@ -192,14 +192,19 @@ pub(super) fn slot(s: State, name: Slot) -> View {
                         move || s.system_proxy(),
                         move || s.toggle_proxy(),
                     )
-                    .disabled(move || !s.running() && !s.system_proxy()),
+                    .disabled(move || s.feedback.core_pending()),
                 ),
             )
-            .child(row().child(label("虚拟网卡")).child(spacer()).child(toggle(
-                "切换虚拟网卡",
-                move || s.tun(),
-                move || settings::toggle_tun(s),
-            ))),
+            .child(
+                row().child(label("虚拟网卡")).child(spacer()).child(
+                    toggle(
+                        "切换虚拟网卡",
+                        move || s.tun(),
+                        move || settings::toggle_tun(s),
+                    )
+                    .disabled(move || s.feedback.core_pending()),
+                ),
+            ),
         Slot::Status => sidebar::status_bar(s),
         Slot::Title => view().child(heading(move || s.page.get().title()).text_size(px(19.))),
         Slot::Commands => commands::trigger(s),

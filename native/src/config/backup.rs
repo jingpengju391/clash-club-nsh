@@ -186,7 +186,6 @@ fn restore(old: &Catalog, mut c: Catalog, mut changes: Changes) -> Result<Draft>
     c.control["allow-lan"] = json!(false);
     c.app["sysProxy"]["enable"] = json!(false);
     for key in [
-        "autoStartCore",
         "mcpEnabled",
         "mcpAllowWrites",
         "mcpAutoApprove",
@@ -196,6 +195,7 @@ fn restore(old: &Catalog, mut c: Catalog, mut changes: Changes) -> Result<Draft>
         c.app[key] = json!(false)
     }
     for key in [
+        "autoStartCore",
         "autoCheckUpdate",
         "mcpToken",
         "webdavUrl",
@@ -300,6 +300,7 @@ mod tests {
             "rules:\n  - MATCH,DIRECT\n".into(),
         )?;
         d.catalog.control["tun"]["enable"] = json!(true);
+        d.catalog.app["autoStartCore"] = json!(false);
         d.catalog.app["autoCheckUpdate"] = json!(true);
         d.catalog.app["mcpEnabled"] = json!(true);
         d.catalog.app["mcpToken"] = json!("omitted");
@@ -309,6 +310,13 @@ mod tests {
         let restored = import_zip(&data, &old)?;
         assert_eq!(restored.catalog.current(), id);
         assert_eq!(restored.catalog.item(Kind::Profile, &id)?["custom"], true);
+        assert_eq!(restored.catalog.app["autoStartCore"], true);
+        let mut manual = old.clone();
+        manual.app["autoStartCore"] = json!(false);
+        assert_eq!(
+            import_zip(&data, &manual)?.catalog.app["autoStartCore"],
+            false
+        );
         assert_eq!(restored.catalog.app["mcpEnabled"], false);
         assert_eq!(restored.catalog.app["autoCheckUpdate"], false);
         assert!(restored.catalog.app["mcpToken"].is_null());

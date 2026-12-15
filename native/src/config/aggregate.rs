@@ -108,14 +108,14 @@ fn expression(pattern: &str, label: &str) -> Result<Regex> {
         .map_err(|_| anyhow::anyhow!("{label}正则表达式无效或过于复杂"))
 }
 
-fn filters(text: &str, label: &str) -> Result<Vec<Regex>> {
+pub(crate) fn filters(text: &str, label: &str) -> Result<Vec<Regex>> {
     if text.is_empty() {
         return Ok(vec![]);
     }
     text.split('`').map(|s| expression(s, label)).collect()
 }
 
-fn matches_any(patterns: &[Regex], value: &str) -> Result<bool> {
+pub(crate) fn matches_any(patterns: &[Regex], value: &str) -> Result<bool> {
     for re in patterns {
         if re
             .is_match(value)

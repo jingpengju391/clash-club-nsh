@@ -10,7 +10,11 @@ fn pending(s: State, group: &str) -> Option<String> {
 
 fn unavailable(s: State) -> &'static str {
     if !s.running() {
-        "内核未运行"
+        if s.has_profile() {
+            "浏览代理组"
+        } else {
+            "等待订阅"
+        }
     } else if s.mode_is("direct") {
         "直连模式"
     } else if s.feedback.failed(Page::Overview) {
@@ -214,7 +218,7 @@ pub(super) fn choices(s: State) -> View {
             let (help, target) = if !s.config().is_some_and(|c| c.has_profile()) {
                 ("选择订阅后可在这里切换节点", Page::Profiles)
             } else if !s.running() {
-                ("启动内核后可切换节点和测速", Page::Core)
+                ("可先查看订阅中的节点", Page::Proxies)
             } else if s.mode_is("direct") {
                 ("直连时不使用代理节点", Page::Proxies)
             } else {

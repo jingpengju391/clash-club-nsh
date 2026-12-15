@@ -31,7 +31,8 @@ fn available(s: State) -> bool {
 fn can_find(s: State) -> bool {
     match s.page.get() {
         Page::Profiles | Page::Overrides | Page::Rules => true,
-        Page::Connections | Page::Logs | Page::Proxies | Page::Providers => s.running(),
+        Page::Proxies => s.has_profile(),
+        Page::Connections | Page::Logs | Page::Providers => s.running(),
         _ => false,
     }
 }
@@ -182,7 +183,9 @@ fn choices(s: State) -> Vec<Choice> {
             Box::new(move || s.paused.set(!paused)),
         );
     }
-    if s.running() && matches!(page, Page::Proxies | Page::Rules | Page::Providers) {
+    if (page == Page::Proxies && configured)
+        || (s.running() && matches!(page, Page::Rules | Page::Providers))
+    {
         push(
             context,
             "刷新当前列表",

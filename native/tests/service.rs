@@ -126,6 +126,7 @@ async fn local_mcp_approvals_and_conflicts() -> Result<()> {
     let ws = Workspace::open(dir.path().into())?;
     let catalog = Catalog::load(&ws)?;
     let mut draft = catalog.draft();
+    draft.catalog.app["autoStartCore"] = json!(false);
     draft.catalog.app["mcpEnabled"] = json!(true);
     draft.catalog.app["mcpPort"] = json!(port);
     draft.catalog.app["mcpToken"] = json!(token);
@@ -351,6 +352,7 @@ async fn remove_and_undo_restores_files_order_and_links_without_overwriting() ->
     let ws = Workspace::open(root.into())?;
     let original = Catalog::load(&ws)?;
     let mut edit = original.draft();
+    edit.catalog.app["autoStartCore"] = json!(false);
     let body = "# keep formatting\nrules: ['MATCH,DIRECT']\n";
     let one = edit.add(Kind::Profile, json!({"name":"First"}), body.into())?;
     let two = edit.add(Kind::Profile, json!({"name":"Second"}), body.into())?;
@@ -450,5 +452,93 @@ async fn unreadable_theme_data_keeps_the_workspace_usable() -> Result<()> {
     assert!(message.contains("themes.json"));
     client.shutdown().await;
     assert_eq!(std::fs::read_to_string(themes)?, "invalid");
+    Ok(())
+}
+
+#[tokio::test]
+async fn proxies_preview_follows_active_profile_and_smart_without_a_core() -> Result<()> {
+    use clash_party_native::engine::{api::Proxies, events::Page};
+    use std::sync::Arc;
+    async fn snapshot(rx: &mut Receiver<Event>) -> Result<Arc<Proxies>> {
+        loop {
+            match next(rx).await? {
+                Event::Proxies(p) => return Ok(p),
+                Event::Ready(st) => assert!(st.pid.is_none()),
+                Event::Failure(message) | Event::RefreshFailed(_, message) => {
+                    anyhow::bail!(message)
+                }
+                _ => {}
+            }
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let ws = Workspace::open(dir.path().into())?;
+    let catalog = Catalog::load(&ws)?;
+    let mut draft = catalog.draft();
+    draft.catalog.app["autoStartCore"] = json!(false);
+    draft.catalog.app["enableSmartOverride"] = json!(true);
+    draft.add(
+        Kind::Profile,
+        json!({"name":"First"}),
+        r#"
+proxies:
+  - {name: Local, type: ss, udp: true, history: [{delay: 1}]}
+proxy-groups:
+  - {name: Z, type: select, proxies: [A, DIRECT], now: A, fixed: A}
+  - {name: A, type: url-test, proxies: [Local]}
+  - {name: Hidden, type: select, hidden: true, proxies: [Local]}
+"#
+        .into(),
+    )?;
+    let other = draft.add(
+        Kind::Profile,
+        json!({"name":"Next"}),
+        "proxies: [{name: Other, type: ss}]".into(),
+    )?;
+    draft.save_indices(&catalog)?;
+    ws.stage(&draft.changes)?.commit()?;
+    drop(ws);
+    let (client, mut rx) = Client::start(dir.path().into(), dir.path().join("missing"))?;
+    client.send(Action::View(Some(Page::Proxies)))?;
+    let p = snapshot(&mut rx).await?;
+    assert!(p.is_preview());
+    assert_eq!(p.groups(), ["Z", "A(Smart Group)", "GLOBAL"]);
+    assert_eq!(p.visible_groups(true)[2], "Hidden");
+    assert_eq!(p.proxies["Z"].all, ["A(Smart Group)", "DIRECT"]);
+    assert!(p.proxies["Z"].now.is_empty() && p.proxies["Z"].fixed.is_none());
+    assert!(p.proxies["Local"].history.is_empty() && p.proxies["Local"].udp);
+    client.send(Action::Change(Change::Settings(
+        json!({"enableSmartOverride":false}),
+    )))?;
+    assert_eq!(snapshot(&mut rx).await?.groups(), ["Z", "A", "GLOBAL"]);
+    client.send(Action::Change(Change::SelectProfile(other)))?;
+    let p = snapshot(&mut rx).await?;
+    assert_eq!(p.groups(), ["GLOBAL"]);
+    assert_eq!(p.proxies["GLOBAL"].all, ["Other"]);
+    assert!(!p.proxies.contains_key("Local"));
+    assert!(!dir.path().join("work/config.yaml").exists());
+    client.shutdown().await;
+    Ok(())
+}
+
+#[test]
+fn preview_handles_providers_without_loading_remote_data() -> Result<()> {
+    use clash_party_native::engine::api::Proxies;
+    let p = Proxies::preview(&json!({
+        "proxies":[{"name":"Local", "type":"http"}],
+        "proxy-providers":{
+            "inline":{"type":"inline", "filter":"A", "override":{"additional-prefix":"Group "},
+                      "payload":[{"name":"A"},{"name":"B"}]},
+            "remote":{"type":"http", "url":"https://offline.invalid"}
+        },
+        "proxy-groups":[
+            {"name":"All", "type":"select", "include-all":true, "proxies":["Local"]},
+            {"name":"Pending", "type":"smart", "use":["remote"]}
+        ]
+    }))?;
+    assert_eq!(p.groups(), ["All", "Pending", "GLOBAL"]);
+    assert_eq!(p.proxies["All"].all, ["Local", "Group A"]);
+    assert!(p.proxies["All"].pending_members);
+    assert!(p.proxies["Pending"].pending_members && p.proxies["Pending"].all.is_empty());
     Ok(())
 }
