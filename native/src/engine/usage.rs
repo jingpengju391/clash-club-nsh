@@ -1,5 +1,6 @@
 //! Same buckets and file layout as traffic/database-worker.ts. Only moving
 //! connections create samples. Batch by dimension before touching SQLite.
+pub mod insights;
 use super::api::{Connection, Connections, Snapshot, Summary};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection as Database, params};
@@ -239,7 +240,7 @@ pub struct Recorder {
 
 impl Recorder {
     pub fn open(path: &Path, now: i64) -> Result<Self> {
-        let db = Database::open(path)?;
+        let mut db = Database::open(path)?;
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         ensure!(version <= 1, "流量数据库版本过高");
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
@@ -252,6 +253,7 @@ impl Recorder {
             ) WITHOUT ROWID, STRICT;
             CREATE TABLE IF NOT EXISTS traffic_usage_batches(id TEXT PRIMARY KEY,created_at INTEGER NOT NULL) WITHOUT ROWID, STRICT;
             PRAGMA user_version=1;")?;
+        insights::init(&mut db, now)?;
         Ok(Self {
             db,
             since: now,
@@ -336,7 +338,9 @@ impl Recorder {
             let mut upsert=tx.prepare_cached("INSERT INTO traffic_usage VALUES (?,?,?,?,?,?,?,?,?)
             ON CONFLICT(resolution,bucket,source_ip,host,outbound,process) DO UPDATE SET
             upload=upload+excluded.upload, download=download+excluded.download, samples=samples+excluded.samples")?;
+            let mut batch = insights::Batch::default();
             for (key, v) in &self.pending {
+                batch.add(key.bucket, &key.host, &key.outbound, v.up + v.down)?;
                 for (interval, _) in TIERS {
                     upsert.execute(params![
                         interval,
@@ -351,8 +355,10 @@ impl Recorder {
                     ])?;
                 }
             }
+            batch.write(&tx)?;
         }
         if cleanup {
+            insights::cleanup(&tx, now)?;
             for (res, keep) in TIERS {
                 tx.execute(
                     "DELETE FROM traffic_usage WHERE resolution=? AND bucket<?",
@@ -412,7 +418,7 @@ mod tests {
     #[test]
     fn compact_and_full_frames_share_totals_and_delta_history() -> Result<()> {
         let tmp = tempfile::tempdir()?;
-        let t = chrono::Utc::now().timestamp_millis();
+        let t = chrono::DateTime::parse_from_rfc3339("2026-04-15T12:00:00Z")?.timestamp_millis();
         let mut db = Recorder::open(&tmp.path().join("compact.db"), t)?;
         let raw=br#"{"uploadTotal":100,"downloadTotal":200,"memory":300,"connections":[
           {"id":"a","start":"2020-04-01T12:00:00Z","chains":["Exit","Group"],"metadata":{"destinationIP":"192.0.2.4","sourceIP":"127.0.0.1","process":"C:\\app"}},
@@ -439,6 +445,9 @@ mod tests {
             .replace(r#""id":"b""#, r#""id":"b","upload":150"#);
         db.record_counters(&Counters::decode(json.as_bytes())?, t + 2000)?;
         let report = db.report(Range::Day, Dimension::Outbound, t + 2000)?;
+        let stats = db.insights(t + 2000)?;
+        assert_eq!(stats.month.routes, [300, 150, 0]);
+        assert_eq!(stats.month.domains, [("example.invalid".into(), 150)]);
         assert_eq!(
             report.rows,
             vec![("Exit".into(), 0, 300), ("DIRECT".into(), 150, 0)]

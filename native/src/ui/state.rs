@@ -70,6 +70,7 @@ pub(crate) struct State {
     pub providers: Signal<Arc<Vec<Provider>>>,
     pub connections: Signal<Arc<Connections>>,
     pub logs: Signal<VecDeque<Log>>,
+    pub insights: Signal<Option<Arc<crate::engine::usage::insights::Insights>>>,
     pub portrait: Signal<Arc<crate::engine::portrait::Portrait>>,
     pub report: Signal<Arc<Report>>,
     pub range: Signal<Range>,
@@ -130,6 +131,7 @@ impl State {
             providers: live(Arc::default()),
             connections: live(Arc::default()),
             logs: live(VecDeque::new()),
+            insights: signal(Some(Arc::default())),
             portrait: signal(Arc::default()),
             report: live(Arc::default()),
             range: signal(Range::Day),
@@ -531,6 +533,7 @@ impl State {
                 });
                 self.status.set(Some(status));
             }
+            Event::Insights(data) => self.insights.set(data),
             Event::Portrait(data) => self.portrait.set(data),
             Event::Speed(speed) => {
                 self.speed.set(speed);

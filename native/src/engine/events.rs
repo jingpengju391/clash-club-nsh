@@ -217,6 +217,7 @@ pub enum Event {
     Delay(String, u32),
     DelaysDone,
     Usage(Arc<Report>),
+    Insights(Option<Arc<super::usage::insights::Insights>>),
     Portrait(Arc<super::portrait::Portrait>),
     Qr(String),
     DnsResult(String),

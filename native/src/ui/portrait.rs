@@ -1,3 +1,4 @@
+mod insights;
 use super::*;
 use crate::engine::portrait::{Portrait, Switches};
 
@@ -95,7 +96,8 @@ fn ticket(s: State) -> View {
         }));
     row()
         .gap(px(18.))
-        .p(px(20.))
+        .px(px(20.))
+        .py(px(13.))
         .rounded(nsh_base::theme().radius)
         .bg_linear_to_r()
         .gradient_from(tint())
@@ -303,19 +305,20 @@ fn switches(s: State) -> View {
 }
 
 pub(super) fn page(s: State) -> View {
-    let column = || view().flex_1().min_w(px(0.)).gap(px(14.));
+    let pair = |left: View, right: View| {
+        row()
+            .items_stretch()
+            .gap(px(14.))
+            .children([left, right].map(|panel| panel.flex_1().min_w(px(0.)).justify_between()))
+    };
     scrolled(
         stack()
             .child(ticket(s))
-            .child(
-                row()
-                    .items_start()
-                    .gap(px(14.))
-                    .child(column().child(destinations(s)).child(departures(s)))
-                    .child(column().child(traffic(s)).child(switches(s))),
-            )
+            .child(insights::charts(s))
+            .child(pair(departures(s), switches(s)))
+            .child(pair(destinations(s), traffic(s)))
             .child(secondary(
-                "内核开始监听算一次起飞，待机不计。仅在本机保存汇总数据。",
+                "内核开始监听算一次起飞，待机不计。画像数据仅保存在本机。",
             ))
             .child(when(
                 move || s.portrait.with(|p| p.unsaved),

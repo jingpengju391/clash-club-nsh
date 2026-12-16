@@ -158,6 +158,7 @@ pub(super) struct Service {
     sample_rx: mpsc::Receiver<Sample>,
     portrait: super::portrait::Logbook,
     usage: Option<Recorder>,
+    last_insights: i64,
     record_from: i64,
     report: (Range, Dimension),
     delay: Option<JoinHandle<()>>,
@@ -259,6 +260,7 @@ impl Service {
             sample_tx,
             sample_rx,
             usage: None,
+            last_insights: 0,
             record_from: now(),
             report: Default::default(),
             delay: None,
@@ -526,6 +528,9 @@ impl Service {
         if let Some(event) = event {
             if self.page == Some(Page::Portrait) && matches!(event, Event::Summary(_)) {
                 let _ = self.events.try_send(self.portrait_event());
+                if record && (now() - self.last_insights).abs() >= 10_000 {
+                    self.insights().await;
+                }
             }
             let _ = self.events.try_send(event);
         }
@@ -725,6 +730,16 @@ impl Service {
         proxy.and(stop)
     }
 
+    async fn insights(&mut self) {
+        let time = now();
+        self.last_insights = time;
+        let value = self.recorder().and_then(|db| db.insights(time));
+        if self.process.is_none() || self.catalog.app["enableTrafficLogger"] != true {
+            self.usage = None;
+        }
+        self.emit(Event::Insights(value.ok().map(Arc::new))).await;
+    }
+
     async fn report(&mut self) -> Result<()> {
         let (range, dimension) = self.report;
         let value = self.recorder()?.report(range, dimension, now());
@@ -798,7 +813,9 @@ impl Service {
     }
 
     pub async fn refresh(&mut self) -> Result<()> {
-        if self.page == Some(Page::Traffic) {
+        if self.page == Some(Page::Portrait) {
+            self.insights().await;
+        } else if self.page == Some(Page::Traffic) {
             self.report().await?;
         }
         let Some(process) = self.process.as_ref() else {

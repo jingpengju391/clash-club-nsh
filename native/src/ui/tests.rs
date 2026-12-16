@@ -370,7 +370,27 @@ fn ThemePagesFixture() -> impl IntoElement {
 #[component]
 fn PortraitFixture() -> impl IntoElement {
     use crate::engine::portrait::{Portrait, Switches};
+    use crate::engine::usage::insights::{Insights, Period};
     let s = sunset_state();
+    let mut days = vec![0; 365];
+    days[0] = 1024;
+    days[1] = 3072;
+    s.receive(Event::Insights(Some(Arc::new(Insights {
+        year: 2026,
+        days,
+        today: Period {
+            routes: [2048, 1024, 0],
+            previous: 1024,
+            domains: vec![("today.invalid".into(), 2048)],
+            nodes: vec![("DIRECT".into(), 1024)],
+        },
+        month: Period {
+            routes: [2048, 2048, 0],
+            domains: vec![("month.invalid".into(), 2048)],
+            nodes: vec![("Test node with a very long name ".repeat(5), 2048)],
+            ..Default::default()
+        },
+    }))));
     s.receive(Event::Portrait(Arc::new(Portrait {
         since: "2026.12.01".into(),
         departures: [1, 6, 1, 0],
@@ -399,6 +419,22 @@ fn portrait_shows_ranked_arrivals_totals_and_switches() -> Result<(), String> {
     app.wait_for("起飞 8 次 · 2 个地区")?;
     app.press("label:前往个人画像")?;
     app.wait_for("晨光领航员")?;
+    for name in [
+        "流量分布",
+        "较昨日 +200%",
+        "2026 年活跃 2 天",
+        "域名排行",
+        "节点排行",
+        "today.invalid",
+    ] {
+        app.wait_for(name)?;
+    }
+    app.press("label:本月")?;
+    app.wait_for("month.invalid")?;
+    let long_name = "Test node with a very long name ".repeat(5);
+    app.wait_for(&long_name)?;
+    assert!(!app.screen().layout(&long_name)?.unwrap().clipped);
+    app.scroll("晨光领航员", px(600.))?;
     for name in [
         "8 次",
         "2 个",

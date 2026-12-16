@@ -646,7 +646,7 @@ fn settings(s: State) -> View {
             .child(login(s))
             .child(flag(s,"打开应用时自动启动","有订阅时自动运行，端口被占用时仍可选节点和测速","autoStartCore",true))
             .child(flag(s,"托盘显示速率","关闭窗口后仍订阅实时速率","traySpeed",true))
-            .child(flag(s,"流量记录","在本地保存域名、进程与流量统计，最长 31 天","enableTrafficLogger",true))
+            .child(flag(s,"流量记录","本地明细最多保留 31 天，每日分类汇总保留 366 天","enableTrafficLogger",true))
             .child(flag(s,"切换节点时关闭连接","让已有连接重新选择出口","autoCloseConnection",true))
             .child(when(move || s.config().is_some_and(|c| c.app["autoCloseConnection"] == true),
                 move || flag(s,"仅关闭对应代理组的连接","关闭此项时，切换节点会断开所有连接。","autoCloseConnectionOnlyGroup",true))))
