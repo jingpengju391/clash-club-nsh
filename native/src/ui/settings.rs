@@ -179,6 +179,20 @@ fn core(s: State) -> View {
                         false,
                     ))
                     .child(setting(
+                        "进程识别",
+                        "选择始终识别，可在连接页按应用筛选新连接。",
+                        chips(
+                            s,
+                            &[
+                                ("strict", "按规则"),
+                                ("always", "始终识别"),
+                                ("off", "关闭"),
+                            ],
+                            "find-process-mode",
+                            false,
+                        ),
+                    ))
+                    .child(setting(
                         "日志级别",
                         "日志文件保存在数据目录的 logs/core.log，静默时停止记录。",
                         chips(

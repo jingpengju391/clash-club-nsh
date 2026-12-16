@@ -118,7 +118,17 @@ fn running_state() -> State {
                         metadata: Metadata {
                             host: format!("site-{n}.invalid"),
                             destination_port: "443".into(),
-                            process: "Fixture".into(),
+                            process: match n {
+                                0 => "",
+                                1 => "Browser",
+                                2 => "Browser Helper",
+                                _ => "Fixture",
+                            }.into(),
+                            process_path: match n {
+                                1 => "/Applications/Browser.app/Contents/MacOS/Browser",
+                                2 => "/Applications/Browser.app/Contents/Frameworks/Helper.app/Contents/MacOS/Browser Helper",
+                                _ => "",
+                            }.into(),
                             ..Default::default()
                         },
                         start: format!("2026-01-01T00:00:00.{n:04}Z"),
@@ -1113,6 +1123,35 @@ fn sidebar_actions_keep_the_title_in_place() -> Result<(), String> {
     app.wait_for("保存聚合")?;
     app.press("返回")?;
     app.wait_for("添加订阅")?;
+    Ok(())
+}
+
+#[test]
+fn connection_owners_combine_with_search_and_split_helpers() -> Result<(), String> {
+    let mut app = fixture(892., 600.);
+    app.wait_for("停止内核")?;
+    app.press("连接")?;
+    app.wait_for("5000 条连接")?;
+    app.press("label:筛选 · Browser")?;
+    app.wait_for("2 条连接")?;
+    for name in ["label:筛选 · Browser", "site-2.invalid:443"] {
+        assert!(!app.screen().layout(name)?.unwrap().clipped, "{name}");
+    }
+    app.type_text("label:筛选", "site-1.")?;
+    app.wait_for("1 条连接")?;
+    app.wait_for("site-1.invalid:443")?;
+    assert!(!app.screen().layout("label:关闭连接")?.unwrap().clipped);
+    app.press("清除")?;
+    app.wait_for("2 条连接")?;
+    app.press("label:进程")?;
+    app.wait_for("5000 条连接")?;
+    app.press("label:筛选 · Browser Helper")?;
+    app.wait_for("1 条连接")?;
+    app.wait_for("site-2.invalid:443")?;
+    app.press("label:筛选 · 未知进程")?;
+    app.wait_for("site-0.invalid:443")?;
+    app.press("label:筛选 · 全部连接")?;
+    app.wait_for("5000 条连接")?;
     Ok(())
 }
 

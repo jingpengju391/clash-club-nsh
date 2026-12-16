@@ -43,12 +43,15 @@ urlencoding = "2"
 uuid = { version = "1", features = ["v4"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+file_icon_provider = "1.0.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+gio = "0.22"
 nsh-platform-linux = { version = "=0.9.0", default-features = false, features = ["svg"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nsh-platform-macos = { version = "=0.9.0", default-features = false, features = ["svg"] }
+objc2 = "0.6"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 nsh-platform-windows = { version = "=0.9.0", default-features = false, features = ["svg"] }

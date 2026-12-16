@@ -1,3 +1,4 @@
+pub(super) mod owners;
 use super::*;
 use crate::engine::{
     api::Connections,
@@ -196,17 +197,24 @@ pub(super) fn only_running(s: State, content: impl Fn() -> View + 'static) -> Vi
         }))
 }
 
-fn indices(data: &Connections, query: &str, sort: u8) -> Vec<usize> {
+fn indices(
+    data: &Connections,
+    query: &str,
+    sort: u8,
+    owner: impl Fn(&crate::engine::api::Metadata) -> bool,
+) -> Vec<usize> {
     let q = query.trim().to_lowercase();
     let mut rows: Vec<usize> = data
         .connections
         .iter()
         .enumerate()
+        .filter(|(_, c)| owner(&c.metadata))
         .filter(|(_, c)| {
             q.is_empty()
                 || [
                     c.host(),
                     &c.metadata.process,
+                    &c.metadata.process_path,
                     &c.metadata.destination_ip,
                     &c.metadata.source_ip,
                     &c.rule,
@@ -252,17 +260,17 @@ pub(super) fn connections(s: State) -> View {
         let sort = s.connection_sort;
         let rows = computed(move || {
             s.connections
-                .with(|c| indices(c, &s.filter.get(), sort.get()))
+                .with(|c| indices(c, &s.filter.get(), sort.get(), s.connection_owner.filter()))
         });
         view().flex_1().gap_3()
-            .child(toolbar(s,"搜索域名、进程、IP、节点或规则")
+            .child(toolbar(s,"搜索应用、进程、域名、IP、节点或规则")
                 .child(pause(s))
                 .child(destructive("关闭全部",move||s.confirm("关闭所有连接","将中断所有正在进行的网络请求，包括当前筛选结果之外的连接。",Action::Close(None))).disabled(move||s.connections.with(|v|v.connections.is_empty()))))
-            .child(row().child(secondary(move||format!("{} 条连接",rows.with(Vec::len)))).child(spacer())
+            .child(row().child(s.connection_owner.modes()).child(secondary(move||format!("{} 条连接",rows.with(Vec::len)))).child(spacer())
                 .children(["时间","下载","上传"].into_iter().enumerate().map(|(i,k)|chip(k,move||sort.get()==i as u8,move||sort.set(i as u8)))))
-            .child(table()
+            .child(row().items_stretch().min_h(px(0.)).flex_1().gap(px(12.)).child(owners::panel(s)).child(table().min_w(px(0.))
                 .child(table_header().child(secondary("目标与进程").flex_1()).child(secondary("代理链与规则").flex_1())
-                    .child(secondary("下载").w(px(88.))).child(secondary("上传").w(px(88.))).child(view().w(px(58.))))
+                    .child(secondary("下载").w(px(72.))).child(secondary("上传").w(px(72.))).child(view().w(px(28.))))
                 .child(list(move||rows.with(Vec::len),move|at|{
                     let conn=move||{
                         let i=rows.with(|r|r.get(at.index()).copied())?;
@@ -278,16 +286,16 @@ pub(super) fn connections(s: State) -> View {
                                     c.rule,c.rule_payload,c.chains.join("  →  "),c.start,bytes(c.download),bytes(c.upload));
                                 s.panel.set(Some(Panel::Detail(c.host().to_owned(),detail)));
                             }
-                        }).flex_row().flex_1().items_center().gap_2().h(px(54.)).hover(|h|h.bg(inset()))
-                            .child(view().flex_1().gap_1()
+                        }).flex_row().flex_1().min_w(px(0.)).items_center().gap_2().h(px(54.)).hover(|h|h.bg(inset()))
+                            .child(view().flex_1().min_w(px(0.)).gap_1()
                                 .child(label(move||conn().map(|c|format!("{}:{}",c.host(),c.metadata.destination_port)).unwrap_or_default()).truncate())
                                 .child(secondary(move||conn().map(|c|format!("{}   {}",c.metadata.network.to_uppercase(),c.metadata.process)).unwrap_or_default()).truncate()))
-                            .child(view().flex_1().gap_1().child(label(move||conn().map(|c|c.chains.join(" → ")).unwrap_or_default()).truncate())
+                            .child(view().flex_1().min_w(px(0.)).gap_1().child(label(move||conn().map(|c|c.chains.join(" → ")).unwrap_or_default()).truncate())
                                 .child(secondary(move||conn().map(|c|format!("{} {}",c.rule,c.rule_payload)).unwrap_or_default()).truncate())))
-                        .child(secondary(move||conn().map(|c|bytes(c.download)).unwrap_or_default()).w(px(88.)).text_color(good()))
-                        .child(secondary(move||conn().map(|c|bytes(c.upload)).unwrap_or_default()).w(px(88.)).text_color(accent()))
-                        .child(button("关闭",move||if let Some(c)=conn(){s.send(Action::Close(Some(c.id.clone())))}))
-                }).estimated_item_size(px(60.)).flex_1().empty(no_items(s,Page::Connections,"连接","暂无连接","发起网络请求后可在这里查看。"))))
+                        .child(secondary(move||conn().map(|c|bytes(c.download)).unwrap_or_default()).w(px(72.)).text_color(good()))
+                        .child(secondary(move||conn().map(|c|bytes(c.upload)).unwrap_or_default()).w(px(72.)).text_color(accent()))
+                        .child(icon_button("关闭连接",CLOSE_ICON,muted(),move||if let Some(c)=conn(){s.send(Action::Close(Some(c.id.clone())))}))
+                }).estimated_item_size(px(60.)).flex_1().empty(s.connection_owner.empty(s)))))
     })
 }
 
