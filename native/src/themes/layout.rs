@@ -261,6 +261,8 @@ pub struct BoxStyle {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct ServiceLayout {
     pub items: Vec<Target>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u8>,
     pub columns: u8,
     pub show_ip: bool,
     pub show_region: bool,
@@ -274,6 +276,7 @@ impl Default for ServiceLayout {
     fn default() -> Self {
         Self {
             items: Target::SERVICES[..4].to_vec(),
+            limit: None,
             columns: 2,
             show_ip: true,
             show_region: true,
@@ -286,6 +289,20 @@ impl Default for ServiceLayout {
 }
 
 impl ServiceLayout {
+    pub(crate) fn visible_count(&self) -> usize {
+        self.limit.map_or(self.items.len(), usize::from)
+    }
+
+    pub(crate) fn complete_order(items: &[Target]) -> Vec<Target> {
+        let mut order = Vec::with_capacity(Target::SERVICES.len());
+        for target in items.iter().copied().chain(Target::SERVICES) {
+            if target != Target::Exit && !order.contains(&target) {
+                order.push(target);
+            }
+        }
+        order
+    }
+
     fn validate(&self) -> Result<()> {
         let mut seen = std::collections::BTreeSet::new();
         ensure!(
@@ -295,6 +312,10 @@ impl ServiceLayout {
                     .iter()
                     .all(|t| Target::SERVICES.contains(t) && seen.insert(t)),
             "服务列表需要 1–13 个不同的内置服务"
+        );
+        ensure!(
+            (1..=self.items.len()).contains(&self.visible_count()),
+            "概览展示数量需要在 1 到服务列表长度之间"
         );
         ensure!((1..=4).contains(&self.columns), "服务卡片列数范围 1–4");
         ensure!(self.gap.is_none_or(|n| n <= 64), "服务卡片间距最多 64");

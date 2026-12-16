@@ -217,24 +217,25 @@ impl State {
             return;
         };
         let Some(pid) = status.pid else { return };
-        let mut targets = Vec::new();
-        self.themes.current(|p| {
-            if let Some(layouts) = &p.layouts {
-                for widget in layouts.at(dashboard::compact(self)) {
-                    dashboard::visible_probes(self, widget, &mut targets);
-                }
-            }
-        });
-        if targets.is_empty() {
+        let layout = dashboard::probe_layout(self);
+        if !layout.exit && layout.services.is_none() {
             return;
         }
-        if self
+        let all = self
             .panel
-            .with_untracked(|p| matches!(p, Some(Panel::Services)))
-        {
-            targets.clear();
+            .with_untracked(|p| matches!(p, Some(Panel::Services)));
+        let mut targets = Vec::new();
+        if layout.exit || all {
             targets.push(Target::Exit);
+        }
+        if all {
             targets.extend(Target::SERVICES);
+        } else if let Some(services) = layout.services {
+            targets.extend(
+                service_order(self, &services)
+                    .into_iter()
+                    .take(services.visible_count()),
+            );
         }
         let selection = self
             .routes
@@ -666,6 +667,16 @@ fn cannot_refresh(s: State) -> bool {
     s.probe_unavailable().is_some() || s.probes.with(|v| !v.pending.is_empty())
 }
 
+fn service_order(s: State, layout: &ServiceLayout) -> Vec<Target> {
+    s.themes.preferences.with(|prefs| {
+        if prefs.services.is_empty() {
+            ServiceLayout::complete_order(&layout.items)
+        } else {
+            prefs.services.clone()
+        }
+    })
+}
+
 pub(super) fn card(s: State, layout: &ServiceLayout) -> View {
     let gap = layout.gap;
     let spacing = move || gap.map_or_else(|| scaled(0.007, 7., 12.), |n| px(n as f32));
@@ -691,7 +702,9 @@ pub(super) fn card(s: State, layout: &ServiceLayout) -> View {
                     .child(icon("M9 5l7 7-7 7", 14., accent())),
             ),
     );
-    let columns = usize::from(layout.columns).min(layout.items.len());
+    let count = layout.visible_count();
+    let columns = usize::from(layout.columns).min(count);
+    let layout = layout.clone();
     block.child(
         view()
             .grid()
@@ -699,13 +712,22 @@ pub(super) fn card(s: State, layout: &ServiceLayout) -> View {
             .items_stretch()
             .flex_grow(1.)
             .gap(spacing)
-            .children(layout.items.iter().map(|&target| tile(s, target, layout))),
+            .child(dynamic(move || {
+                let order = service_order(s, &layout);
+                untracked(|| {
+                    order
+                        .into_iter()
+                        .take(count)
+                        .map(|target| tile(s, target, &layout))
+                        .collect::<Vec<_>>()
+                })
+            })),
     )
 }
 
-pub(in crate::ui) fn service_panel(s: State) -> View {
+fn service_list(s: State, order: Vec<Target>) -> View {
     let mut list = view().w_full().gap(px(4.));
-    for target in Target::SERVICES {
+    for target in order {
         let data = computed(move || Row::read(s, target));
         list = list.child(
             row()
@@ -739,62 +761,176 @@ pub(in crate::ui) fn service_panel(s: State) -> View {
                 ),
         );
     }
+    list
+}
+
+fn service_editor(s: State, order: Memo<Vec<Target>>, count: usize) -> View {
+    let len = Target::SERVICES.len();
+    view()
+        .gap(px(4.))
+        .children(order.get().into_iter().enumerate().map(|(i, target)| {
+            let name = target.name();
+            let move_to = move |index: usize| {
+                let mut next = order.get_untracked();
+                if index >= next.len() || next.get(i) != Some(&target) {
+                    return;
+                }
+                next.remove(i);
+                next.insert(index, target);
+                s.themes.change(s, |prefs| prefs.services = next);
+            };
+            let visible = i < count;
+            let mut item = row()
+                .h(px(39.))
+                .px(px(9.))
+                .gap(px(9.))
+                .rounded(px(8.))
+                .bg(if visible { tint() } else { surface() })
+                .child(secondary(format!("{:02}", i + 1)))
+                .child(service_icon(target).size(px(18.)))
+                .child(heading(name).text_size(px(14.)).flex_1());
+            if count < len {
+                let action = if visible {
+                    "移出概览"
+                } else {
+                    "移入概览"
+                };
+                item = item.child(
+                    control(format!("{action} {name}"), move || {
+                        move_to(if visible { count } else { 0 })
+                    })
+                    .px(px(9.))
+                    .h(px(30.))
+                    .justify_center()
+                    .hover(|v| v.bg(hover()))
+                    .child(label(action).text_color(if visible { muted() } else { accent() })),
+                );
+            }
+            item.child(
+                icon_button(format!("上移{name}"), "M5 15l7-7 7 7", ink(), move || {
+                    move_to(i.saturating_sub(1))
+                })
+                .disabled(i == 0),
+            )
+            .child(
+                icon_button(format!("下移{name}"), "M5 9l7 7 7-7", ink(), move || {
+                    move_to(i + 1)
+                })
+                .disabled(i + 1 == len),
+            )
+        }))
+}
+
+pub(in crate::ui) fn service_panel(s: State) -> View {
+    let editing = signal(false);
+    let layout = computed(move || dashboard::probe_layout(s).services.unwrap_or_default());
+    let order = computed(move || layout.with(|layout| service_order(s, layout)));
+    let count = move || layout.with(ServiceLayout::visible_count);
     forms::content(
         s,
         "服务状态",
-        button("重新检测全部", move || s.check_services(true)).disabled(move || cannot_refresh(s)),
-        view()
-            .flex_1()
-            .min_h(px(0.))
-            .gap(px(10.))
-            .child(dynamic_view(move || {
-                let (name, detail, risk) = exit_info(s);
-                let text = if let Some(detail) = detail {
-                    format!(
-                        "出口 IP   {} · {detail}",
-                        name.trim_start_matches(TW_PREFIX)
-                    )
-                } else {
-                    name
-                };
-                let mut line = row()
-                    .gap(px(6.))
-                    .child(secondary(text).flex_1().min_w(px(0.)).truncate());
-                if let Some(risk) = risk {
-                    line = line.child(
-                        secondary(match risk {
-                            Risk::IpPure(_) => "IPPure",
-                            Risk::Estimated(_) => "本地估算",
-                        })
-                        .flex_shrink_0(),
-                    );
-                }
-                let mut section = view().gap(px(4.)).child(with_risk(line, risk));
-                if let Some(ip) = s.probes.with(|v| v.get(Target::Exit)?.secondary_ipv6) {
-                    section =
-                        section.child(secondary(format!("IPv6   {ip}")).min_w(px(0.)).truncate());
-                }
-                section
-            }))
-            .child(
+        dynamic(move || {
+            if editing.get() {
                 row()
-                    .gap(px(6.))
-                    .px(px(9.))
-                    .h(px(24.))
-                    .child(secondary("服务").w(px(120.)))
-                    .child(secondary("状态").w(px(70.)))
-                    .child(secondary("地区").w(px(98.)))
-                    .child(secondary("出口 IP").flex_1())
-                    .child(secondary("实际节点").w(px(116.))),
-            )
-            .child(scrolled(list))
-            .child(
-                secondary(
-                    "可达仅表示公开页面可以访问。≈ 表示同节点的参考 IP，各服务的实际出口可能不同。",
-                )
-                .text_size(px(12.)),
-            ),
+                    .gap(px(8.))
+                    .child(
+                        button("恢复默认顺序", move || {
+                            s.themes.change(s, |prefs| prefs.services.clear())
+                        })
+                        .disabled(move || {
+                            pending(s) || s.themes.preferences.with(|p| p.services.is_empty())
+                        }),
+                    )
+                    .child(
+                        primary_button("完成", move || editing.set(false))
+                            .disabled(move || pending(s)),
+                    )
+            } else {
+                row()
+                    .gap(px(8.))
+                    .child(button("排序与展示", move || editing.set(true)))
+                    .child(
+                        button("重新检测全部", move || s.check_services(true))
+                            .disabled(move || cannot_refresh(s)),
+                    )
+            }
+        }),
+        dynamic(move || {
+            if editing.get() {
+                return view()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .gap(px(10.))
+                    .child(secondary(move || {
+                        format!(
+                            "前 {} 项显示在概览。移入的服务排在首位，其他服务依次后移。",
+                            count()
+                        )
+                    }))
+                    .child(
+                        scrolled(dynamic_view(move || service_editor(s, order, count())))
+                            .disabled(move || pending(s)),
+                    );
+            }
+            untracked(|| service_details(s, order))
+        }),
     )
+}
+
+fn service_details(s: State, order: Memo<Vec<Target>>) -> View {
+    view()
+        .flex_1()
+        .min_h(px(0.))
+        .gap(px(10.))
+        .child(dynamic_view(move || {
+            let (name, detail, risk) = exit_info(s);
+            let text = if let Some(detail) = detail {
+                format!(
+                    "出口 IP   {} · {detail}",
+                    name.trim_start_matches(TW_PREFIX)
+                )
+            } else {
+                name
+            };
+            let mut line = row()
+                .gap(px(6.))
+                .child(secondary(text).flex_1().min_w(px(0.)).truncate());
+            if let Some(risk) = risk {
+                line = line.child(
+                    secondary(match risk {
+                        Risk::IpPure(_) => "IPPure",
+                        Risk::Estimated(_) => "本地估算",
+                    })
+                    .flex_shrink_0(),
+                );
+            }
+            let mut section = view().gap(px(4.)).child(with_risk(line, risk));
+            if let Some(ip) = s.probes.with(|v| v.get(Target::Exit)?.secondary_ipv6) {
+                section = section.child(secondary(format!("IPv6   {ip}")).min_w(px(0.)).truncate());
+            }
+            section
+        }))
+        .child(
+            row()
+                .gap(px(6.))
+                .px(px(9.))
+                .h(px(24.))
+                .child(secondary("服务").w(px(120.)))
+                .child(secondary("状态").w(px(70.)))
+                .child(secondary("地区").w(px(98.)))
+                .child(secondary("出口 IP").flex_1())
+                .child(secondary("实际节点").w(px(116.))),
+        )
+        .child(scrolled(dynamic_view(move || {
+            let order = order.get();
+            untracked(|| service_list(s, order))
+        })))
+        .child(
+            secondary(
+                "可达仅表示公开页面可以访问。≈ 表示同节点的参考 IP，各服务的实际出口可能不同。",
+            )
+            .text_size(px(12.)),
+        )
 }
 
 #[cfg(test)]

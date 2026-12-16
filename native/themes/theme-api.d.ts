@@ -92,6 +92,7 @@ type ThemeService =
   | 'tiktok'
 interface ThemeServiceLayout {
   items?: readonly ThemeService[]
+  limit?: number
   columns?: 1 | 2 | 3 | 4
   showIp?: boolean
   showRegion?: boolean
@@ -200,6 +201,7 @@ declare function defineTheme(plugin: {
   version: string
   chart?: ThemePlot
   fullBleed?: boolean
+  dashboardScroll?: boolean
   settings?: Record<string, { label: string; default: boolean }>
   pages?: Record<
     string,

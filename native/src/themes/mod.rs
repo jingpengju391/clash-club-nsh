@@ -14,6 +14,7 @@ pub(crate) fn legacy_sunset() -> Plugin {
 pub(crate) use compiler::inspect;
 pub(crate) use presets::BUILTINS;
 
+use crate::engine::probe::Target;
 use crate::storage::{atomic_write, child, read_limited};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -166,6 +167,8 @@ pub struct Plugin {
     pub layouts: Option<Responsive<Vec<Widget>>>,
     #[serde(default)]
     pub full_bleed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dashboard_scroll: Option<bool>,
     #[serde(default)]
     pub shell: Option<Responsive<Frame>>,
     #[serde(default)]
@@ -219,6 +222,9 @@ impl Plugin {
             }
             ("example.sunset", "1.2.2") => {
                 "bff2e4333eaf8a11ab25864585ca711c73536de02910b74db8b74c92fa930851"
+            }
+            ("example.sunset", "1.3.0") => {
+                "cc443e1b4ccfbc4f0864eba99d83c0ffdd21cb531fffb12048b5b742b288e9ec"
             }
             _ => return Ok(false),
         };
@@ -331,8 +337,8 @@ impl Plugin {
         );
         self.chart.validate()?;
         ensure!(
-            !self.full_bleed || self.layouts.is_some(),
-            "fullBleed 需要提供 dashboard"
+            (!self.full_bleed && self.dashboard_scroll.is_none()) || self.layouts.is_some(),
+            "fullBleed 和 dashboardScroll 需要提供 dashboard"
         );
         if let Some(nodes) = &self.nodes {
             nodes.wide.validate()?;
@@ -389,6 +395,8 @@ impl Plugin {
 #[serde(default, deny_unknown_fields)]
 pub struct Preferences {
     pub order: Vec<Destination>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<Target>,
     pub settings: BTreeMap<String, bool>,
 }
 
@@ -404,6 +412,9 @@ impl Preferences {
     fn reconcile(&mut self, plugin: &Plugin) {
         self.settings
             .retain(|key, _| plugin.settings.contains_key(key));
+        if !self.services.is_empty() {
+            self.services = ServiceLayout::complete_order(&self.services);
+        }
         let links = plugin.navigation();
         let mut seen = HashSet::new();
         self.order

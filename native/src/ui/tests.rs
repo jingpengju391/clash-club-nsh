@@ -2176,7 +2176,8 @@ fn ServiceLayoutFixture() -> impl IntoElement {
         cssVars: { theme: { primary: '#ff924e' } },
         dashboard({ui, compact}) {
             return [ui.slot('exit'), ui.when('running', ui.slot('services', {
-                items: ['github', 'youtube', 'chatgpt', compact ? 'spotify' : 'claude', 'netflix'],
+                items: ['github', 'youtube', 'chatgpt', compact ? 'spotify' : 'claude', 'netflix', 'google'],
+                limit: 5,
                 columns: compact ? 2 : 4, showIp: !compact, showRegion: compact,
                 showIcon: !compact, gap: 10, iconSize: 18, fontSize: 13
             }), ui.spacer())]
@@ -2192,9 +2193,15 @@ fn ServiceLayoutFixture() -> impl IntoElement {
     let handle = spawn(async move {
         use Target::*;
         let mut batch = 0;
-        while let Some((action, _)) = actions.recv().await {
-            let Action::Probe(request) = action else {
-                continue;
+        while let Some((action, ticket)) = actions.recv().await {
+            let request = match action {
+                Action::Probe(request) => request,
+                Action::SaveThemes(store) => {
+                    s.receive(Event::Themes(store));
+                    s.receive(Event::Completed(ticket.unwrap(), Ok(())));
+                    continue;
+                }
+                _ => continue,
             };
             batch += 1;
             match batch {
@@ -2207,6 +2214,10 @@ fn ServiceLayoutFixture() -> impl IntoElement {
                     request.targets,
                     [Discord, Bilibili, Google, Gemini, Disney, Prime, TikTok]
                 ),
+                4 => assert_eq!(
+                    request.targets,
+                    [Exit, Google, GitHub, YouTube, ChatGpt, Spotify]
+                ),
                 _ => panic!("redundant probes"),
             }
             for t in request.targets {
@@ -2215,7 +2226,7 @@ fn ServiceLayoutFixture() -> impl IntoElement {
                     support: Support::Reachable,
                     country: Some(if tw { "TW" } else { "JP" }.into()),
                     ip: Some(if tw { "192.0.2.1" } else { "192.0.2.2" }.parse().unwrap()),
-                    risk: (t == Exit).then_some(Risk::Estimated(0)),
+                    risk: (t == Exit).then_some(Risk::Estimated(if batch == 4 { 1 } else { 0 })),
                     ..Default::default()
                 };
                 s.receive(Event::Probe(request.id, t, report));
@@ -2250,6 +2261,13 @@ fn service_layout_follows_visible_cards_and_reuses_cached_probes() -> Result<(),
             .unwrap()
             .bounds
     };
+    assert!(!app.shows("label:查看 Google 服务状态"));
+    assert!(
+        app.screen()
+            .layout_nodes()
+            .iter()
+            .any(|node| node.scroll.is_some())
+    );
     let first = bounds(&app, "GitHub");
     let fourth = bounds(&app, "Claude");
     let last = bounds(&app, "Netflix");
@@ -2270,5 +2288,78 @@ fn service_layout_follows_visible_cards_and_reuses_cached_probes() -> Result<(),
     app.wait_for_gone("检测中", Duration::from_secs(2))?;
     app.wait_for(flag)?;
     assert!(!app.shows("🇹🇼 台湾"));
+    app.press("排序与展示")?;
+    let y = |query| app.screen().layout(query).unwrap().unwrap().bounds.origin.y;
+    assert!(
+        y("label:上移Netflix") < y("label:上移Google")
+            && y("label:上移Google") < y("label:上移Claude")
+    );
+    app.press("label:移入概览 Google")?;
+    app.wait_for("label:移出概览 Google")?;
+    app.press("完成")?;
+    app.press_key("Escape")?;
+    app.wait_for("label:查看 Google 服务状态")?;
+    assert!(!app.shows("label:查看 Netflix 服务状态"));
+    app.press("label:重新检测服务")?;
+    app.wait_for("1% 极度纯净")?;
+    Ok(())
+}
+
+#[test]
+fn sunset_service_order_updates_the_fixed_dashboard_and_survives_reopening() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<ThemePagesFixture>(),
+        nsh_core::platform::Os::MacOs,
+        892.,
+        600.,
+    );
+    let first = "label:查看 ChatGPT 服务状态";
+    let last = "label:查看 Bilibili 服务状态";
+    let added = "label:查看 GitHub 服务状态";
+    app.wait_for(first)?;
+    app.set_viewport(size(px(892.), px(600.)))?;
+    assert!(
+        !app.screen()
+            .layout_nodes()
+            .iter()
+            .any(|node| node.scroll.is_some())
+    );
+    let before = app.screen().layout(first)?.unwrap().bounds;
+    app.wheel(first, point(px(0.), px(200.)))?;
+    assert_eq!(app.screen().layout(first)?.unwrap().bounds, before);
+    app.press("label:查看全部服务")?;
+    app.press("排序与展示")?;
+    app.wait_for("label:移入概览 GitHub")?;
+    assert!(!app.screen().enabled("label:上移ChatGPT")?);
+    assert!(!app.screen().enabled("恢复默认顺序")?);
+    app.press("label:移入概览 GitHub")?;
+    app.wait_for("label:移出概览 GitHub")?;
+    app.press("label:下移GitHub")?;
+    app.wait_for("label:移入概览 Bilibili")?;
+    app.press("完成")?;
+    app.wait_for("重新检测全部")?;
+    app.press_key("Escape")?;
+    app.wait_for(added)?;
+    assert!(!app.shows(last));
+    let github = app.screen().layout(added)?.unwrap().bounds;
+    assert_eq!(github.origin.y, before.origin.y);
+    assert!(github.origin.x > before.origin.x);
+    app.press(added)?;
+    app.press("排序与展示")?;
+    let y = |query| app.screen().layout(query).unwrap().unwrap().bounds.origin.y;
+    assert!(
+        y("label:上移ChatGPT") < y("label:上移GitHub")
+            && y("label:上移GitHub") < y("label:上移Claude")
+    );
+    app.press("label:移出概览 GitHub")?;
+    app.wait_for("label:移入概览 GitHub")?;
+    app.scroll("label:下移Claude", px(250.))?;
+    let end = app.screen().layout("label:下移TikTok")?.unwrap();
+    assert!(!end.hidden && !end.clipped && !app.screen().enabled("label:下移TikTok")?);
+    app.press("恢复默认顺序")?;
+    app.press("完成")?;
+    app.press_key("Escape")?;
+    app.wait_for(last)?;
+    assert!(!app.shows(added));
     Ok(())
 }

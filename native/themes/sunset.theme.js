@@ -4,9 +4,10 @@ defineTheme({
   apiVersion: 1,
   id: 'example.sunset',
   name: '日落橘猫',
-  version: '1.3.0',
+  version: '1.4.0',
   author: 'Clash Party',
   fullBleed: true,
+  dashboardScroll: false,
   chart: 'area',
   cssVars: {
     theme: { radius: '15px' },

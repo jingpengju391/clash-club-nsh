@@ -2,9 +2,15 @@ use super::*;
 
 const TIDE: &str = include_str!("../../themes/tidal.theme.js");
 
-fn sunset_122() -> String {
+fn sunset_130() -> String {
     Example::Sunset
         .source()
+        .replace("'1.4.0'", "'1.3.0'")
+        .replace("  dashboardScroll: false,\n", "")
+}
+
+fn sunset_122() -> String {
+    sunset_130()
         .replace("'1.3.0'", "'1.2.2'")
         .replace("            ['portrait', ui.preview('portrait')],\n", "")
 }
@@ -271,6 +277,10 @@ fn only_unmodified_sunset_gets_the_new_pages() -> Result<()> {
     let tidal = compiler::compile(TIDE)?;
     assert!(has_logs(&tidal.shell.as_ref().unwrap().wide));
     let base = Store::default().select(&tidal);
+    let previous_sunset = compiler::compile(&sunset_130())?;
+    assert!(previous_sunset.dashboard_scroll.is_none());
+    base.select(&previous_sunset).save(dir.path())?;
+    assert_eq!(Store::load(dir.path())?, base.select(&current));
     let before_portrait = compiler::compile(&sunset_122())?;
     base.select(&before_portrait).save(dir.path())?;
     assert_eq!(Store::load(dir.path())?, base.select(&current));
@@ -306,6 +316,7 @@ fn sunset_upgrade_keeps_the_navigation_and_removes_only_its_retired_option() -> 
     let mut prefs = Preferences {
         order,
         settings: BTreeMap::from([("details".into(), false)]),
+        ..Default::default()
     };
     let original = Store::default().with_preferences(&old, prefs.clone());
     original.save(dir.path())?;
@@ -326,6 +337,7 @@ fn sunset_round_trips_and_validates_layout_extensions() -> Result<()> {
     let source = include_str!("../../themes/sunset.theme.js");
     let plugin = compiler::compile(source)?;
     assert!(plugin.full_bleed);
+    assert_eq!(plugin.dashboard_scroll, Some(false));
     let layout = plugin.layouts.as_ref().unwrap();
     for items in [&layout.compact, &layout.wide] {
         assert!(matches!(
@@ -343,6 +355,7 @@ fn sunset_round_trips_and_validates_layout_extensions() -> Result<()> {
     assert_eq!(Store::load(dir.path())?, store);
     for (from, to) in [
         ("'sunset',", "'file:///tmp/background.jpg',"),
+        ("dashboardScroll: false", "dashboardScroll: 0"),
         ("widthPercent: 40", "widthPercent: 101"),
         ("widthPercent: 30", "widthPercent: 30, width: 5"),
         ("ui.slot('brand')", "ui.slot('routes')"),
@@ -484,6 +497,7 @@ fn theme_preferences_follow_stable_ids_and_are_removed_with_the_plugin() -> Resu
     let prefs = Preferences {
         order,
         settings: BTreeMap::from([("details".into(), false)]),
+        ..Default::default()
     };
     let saved = Store::default().with_preferences(&original, prefs.clone());
     let mut fork = original.clone();
@@ -543,6 +557,8 @@ fn service_layout_round_trips_and_only_accepts_builtin_services() -> Result<()> 
     assert_eq!(Store::load(dir.path())?, store);
     for invalid in [
         "{items: []}",
+        "{items: ['github'], limit: 0}",
+        "{items: ['github'], limit: 2}",
         "{items: ['github', 'github']}",
         "{items: ['exit']}",
         "{items: ['https://example.org']}",

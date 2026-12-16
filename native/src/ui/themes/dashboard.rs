@@ -1,5 +1,5 @@
 use super::*;
-use crate::engine::probe::Target;
+use crate::themes::ServiceLayout;
 use crate::themes::{Align as Cross, BoxStyle, Condition, Justify, Reading, Slot, Tone, Widget};
 
 fn condition_met(s: State, condition: &Condition) -> bool {
@@ -15,37 +15,49 @@ fn condition_met(s: State, condition: &Condition) -> bool {
 
 // Network requests must follow the same responsive layout and conditional
 // branch as the dashboard, including switches defined by a third-party theme.
-pub(super) fn visible_probes(s: State, w: &Widget, targets: &mut Vec<Target>) {
-    match w {
-        Widget::Slot {
-            name: Slot::Exit, ..
-        } => targets.push(Target::Exit),
-        Widget::Slot {
-            name: Slot::Services,
-            options,
-        } => {
-            targets.extend_from_slice(
-                &options
-                    .as_deref()
-                    .unwrap_or(&services::DEFAULT_LAYOUT)
-                    .items,
-            );
+#[derive(Default)]
+pub(super) struct ProbeLayout {
+    pub exit: bool,
+    pub services: Option<ServiceLayout>,
+}
+
+pub(super) fn probe_layout(s: State) -> ProbeLayout {
+    fn visit(s: State, w: &Widget, layout: &mut ProbeLayout) {
+        match w {
+            Widget::Slot {
+                name: Slot::Exit, ..
+            } => layout.exit = true,
+            Widget::Slot {
+                name: Slot::Services,
+                options,
+            } => {
+                layout.services = Some(options.as_deref().cloned().unwrap_or_default());
+            }
+            Widget::Row { children, .. }
+            | Widget::Stack { children, .. }
+            | Widget::Card { children, .. } => {
+                for child in children {
+                    visit(s, child, layout);
+                }
+            }
+            Widget::Banner { content, .. } => visit(s, content, layout),
+            Widget::When { condition, yes, no } => visit(
+                s,
+                if condition_met(s, condition) { yes } else { no },
+                layout,
+            ),
+            _ => {}
         }
-        Widget::Row { children, .. }
-        | Widget::Stack { children, .. }
-        | Widget::Card { children, .. } => {
-            for child in children {
-                visible_probes(s, child, targets);
+    }
+    let mut layout = ProbeLayout::default();
+    s.themes.current(|p| {
+        if let Some(layouts) = &p.layouts {
+            for widget in layouts.at(compact(s)) {
+                visit(s, widget, &mut layout);
             }
         }
-        Widget::Banner { content, .. } => visible_probes(s, content, targets),
-        Widget::When { condition, yes, no } => visible_probes(
-            s,
-            if condition_met(s, condition) { yes } else { no },
-            targets,
-        ),
-        _ => {}
-    }
+    });
+    layout
 }
 
 fn tone(key: Tone) -> AdaptiveColor {
@@ -298,19 +310,25 @@ pub(in crate::ui) fn overview(s: State) -> View {
     let layouts = s.themes.current(|p| p.layouts.clone());
     if let Some(layouts) = layouts {
         let edge = s.themes.full_bleed();
+        let scroll = s.themes.current(|p| p.dashboard_scroll.unwrap_or(true));
         let height = s.themes.dashboard_height;
         let stages = [0, 1, 2, 3].map(Entrance::stage);
         // Meter slots nested in responsive widgets share the page clock.
         provide_context(stages[3]);
         let compact = computed(move || compact(s));
-        scrolled(view().child(dynamic(move || {
+        let content = dynamic(move || {
             let layout = layouts.at(compact.get());
             untracked(|| {
-                let area = if edge {
-                    view().w_full().min_h(move || px(height.get()))
+                let mut area = if edge {
+                    view().w_full()
                 } else {
                     stack().pt(px(16.))
                 };
+                if !scroll {
+                    area = area.flex_1().min_h(px(0.));
+                } else if edge {
+                    area = area.min_h(move || px(height.get()));
+                }
                 let banner = matches!(layout.first(), Some(Widget::Banner { .. }));
                 area.children(layout.iter().enumerate().map(|(i, item)| {
                     if let Widget::Banner { artwork, content } = item {
@@ -321,8 +339,17 @@ pub(in crate::ui) fn overview(s: State) -> View {
                     }
                 }))
             })
-        })))
-        .on_layout(move |bounds: &Bounds<Points>| {
+        });
+        let viewport = if scroll {
+            scrolled(view().child(content))
+        } else {
+            view()
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_hidden()
+                .child(content)
+        };
+        viewport.on_layout(move |bounds: &Bounds<Points>| {
             height.set(bounds.size.height.0);
         })
     } else {
