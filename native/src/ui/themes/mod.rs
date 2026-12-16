@@ -1,22 +1,27 @@
 mod dashboard;
 mod displays;
 mod frame;
+mod pages;
 mod palette;
 mod plot;
+mod previews;
 mod routes;
 mod thumbnail;
 use super::*;
-use crate::themes::{BUILTINS, EXAMPLES, Example, Plot, Plugin, Store};
+use crate::themes::{BUILTINS, Destination, EXAMPLES, Example, Plot, Plugin, Preferences, Store};
 use nsh_core::file_dialog::{FileFilter, OpenDialog, SaveDialog};
 use std::sync::Arc;
 
 pub(super) use dashboard::overview;
 pub(super) use frame::workspace;
+pub(super) use pages::custom_page;
 pub(super) use plot::chart;
 
 #[derive(Clone, Copy)]
 pub(super) struct Selection {
     library: Signal<Arc<Store>>,
+    active: Signal<Arc<Plugin>>,
+    preferences: Signal<Preferences>,
     dashboard_height: Signal<f32>,
     preview: Signal<Option<Arc<Plugin>>>,
 }
@@ -25,6 +30,8 @@ impl Selection {
     pub fn new() -> Self {
         Self {
             library: signal(Arc::default()),
+            active: signal(Arc::new(BUILTINS[0].clone())),
+            preferences: signal(Preferences::default()),
             dashboard_height: signal(0.),
             preview: signal(None),
         }
@@ -34,7 +41,7 @@ impl Selection {
         if let Some(p) = self.preview.get() {
             f(&p)
         } else {
-            self.library.with(|s| f(s.active()))
+            self.active.with(|p| f(p))
         }
     }
 
@@ -63,16 +70,65 @@ impl Selection {
     }
 
     pub fn saved(self, store: Arc<Store>) {
+        let plugin = store.active();
+        if self.active.with_untracked(|p| **p != *plugin) {
+            self.active.set(Arc::new(plugin.clone()));
+        }
+        self.preferences.set(store.preferences(plugin));
         self.library.set(store);
-        self.preview.set(None);
+        if self.preview.with_untracked(Option::is_some) {
+            self.preview.set(None);
+        }
     }
 
     pub fn try_plugin(self, plugin: Arc<Plugin>) {
+        self.preferences.set(
+            self.library
+                .with_untracked(|store| store.preferences(&plugin)),
+        );
         self.preview.set(Some(plugin));
     }
 
-    fn cancel(self) {
+    fn cancel(self, s: State) {
+        s.leave_theme_pages();
+        self.preferences.set(
+            self.library
+                .with_untracked(|store| store.preferences(store.active())),
+        );
         self.preview.set(None);
+    }
+
+    fn change(self, s: State, update: impl FnOnce(&mut Preferences)) {
+        if pending(s) {
+            return;
+        }
+        let mut prefs = self.preferences.get_untracked();
+        update(&mut prefs);
+        if self.preview.with_untracked(Option::is_some) {
+            self.preferences.set(prefs);
+        } else {
+            let store = self.library.get_untracked();
+            s.send(Action::SaveThemes(Arc::new(
+                store.with_preferences(store.active(), prefs),
+            )));
+        }
+    }
+
+    fn resolve(self, destination: &Destination) -> Option<Page> {
+        self.current(|plugin| destination.resolve(plugin))
+    }
+
+    fn setting(self, key: &str) -> bool {
+        self.current(|p| self.preferences.with(|prefs| prefs.setting(p, key)))
+    }
+
+    fn order(self) -> Vec<Destination> {
+        let order = self.preferences.with(|prefs| prefs.order.clone());
+        if order.is_empty() {
+            self.current(Plugin::navigation)
+        } else {
+            order
+        }
     }
 }
 
@@ -145,7 +201,7 @@ pub(super) fn preview_bar(s: State) -> impl IntoElement {
         };
         on_key("escape", move |_| {
             if !s.palette.get_untracked() && !pending(s) {
-                s.themes.cancel();
+                s.themes.cancel(s);
             }
         });
         transitions::appear(
@@ -175,10 +231,12 @@ pub(super) fn preview_bar(s: State) -> impl IntoElement {
                     )
                     .otherwise(move || button("返回商店", move || s.goto(Page::Themes))),
                 )
-                .child(button("取消预览", move || s.themes.cancel()).disabled(move || pending(s)))
+                .child(button("取消预览", move || s.themes.cancel(s)).disabled(move || pending(s)))
                 .child(
                     primary_button(action, move || {
-                        s.send(Action::SaveThemes(Arc::new(library.select(&plugin))));
+                        let prefs = s.themes.preferences.get_untracked();
+                        let next = library.with_preferences(&plugin, prefs);
+                        s.send(Action::SaveThemes(Arc::new(next)));
                     })
                     .disabled(move || pending(s)),
                 ),
@@ -187,7 +245,9 @@ pub(super) fn preview_bar(s: State) -> impl IntoElement {
 }
 
 pub(super) fn preview(s: State, plugin: Arc<Plugin>) {
-    let page = if plugin.nodes.is_some() && plugin.layouts.is_none() && plugin.shell.is_none() {
+    let page = if !plugin.pages.is_empty() && plugin.shell.is_none() && plugin.layouts.is_none() {
+        Page::Custom(0)
+    } else if plugin.nodes.is_some() && plugin.layouts.is_none() && plugin.shell.is_none() {
         Page::Proxies
     } else if plugin.shell.is_some() || plugin.layouts.is_some() {
         Page::Overview
@@ -207,7 +267,7 @@ fn tile(s: State, plugin: &Plugin, library: &Store, example: Option<Example>) ->
     let installed = !builtin && library.plugins.contains(plugin);
     let byline = if let Some(example) = example {
         match example {
-            Example::Sunset => "全景概览 · 快捷切换线路",
+            Example::Sunset => "全景概览 · 功能卡片 · 导航排序",
             Example::Tidal => "顶部导航 · 分栏概览",
             Example::Pulse => "图标侧栏 · 右侧控制台",
         }

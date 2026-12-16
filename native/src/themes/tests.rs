@@ -2,6 +2,30 @@ use super::*;
 
 const TIDE: &str = include_str!("../../themes/tidal.theme.js");
 
+// Recreate the published 1.1.0 layouts only in tests, including both settings
+// branches. The user-chosen order and switch value live outside the plugin.
+fn sunset_110() -> String {
+    Example::Sunset.source()
+        .replace("'1.1.1'", "'1.1.0'")
+        .replace("  pages: {", "  settings: { details: { label: '显示卡片预览', default: true } }, pages: {")
+        .replace("const rows =", r#"const captions = {
+            rules: '查看分流条件与目标策略', traffic: '按时间和进程查看用量', overrides: '管理全局和订阅覆写',
+            dns: '设置上游服务器与解析策略', sniffer: '识别连接中的目标域名', core: '切换内核与配置端口',
+            proxy: '设置代理方式与绕过列表', tun: '配置协议栈和路由', 'custom:preferences': '调整顶部栏与卡片预览'
+        }; const rows ="#)
+        .replace("...cards.map(", r#"...cards.map(([to, preview]) => [to,
+            ui.when('setting:details', preview, ui.text(captions[to], 'muted', 13))
+        ]).map("#)
+        .replace("return [ui.card(ui.navOrder())]", r#"return [ui.row(
+            { gap: 16, align: 'start' }, ui.card({ grow: true }, ui.navOrder()),
+            ui.stack({ widthPercent: 40, gap: 14 },
+                ui.card(ui.text('「更多」页的卡片', 'ink', 16, true), ui.setting('details'),
+                    ui.text('关闭后显示功能简介，下方以规则卡为例。', 'muted', 13)),
+                ui.card({ to: 'rules' }, ui.when('setting:details', ui.preview('rules'),
+                    ui.text('查看分流条件与目标策略', 'muted', 13)))
+            ))]"#)
+}
+
 #[test]
 fn author_code_is_compiled_once_and_only_data_is_installed() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -137,12 +161,20 @@ fn invalid_window_and_node_templates_fail_before_preview() {
 }
 
 #[test]
-fn only_unmodified_sunset_loses_the_log_tab() -> Result<()> {
+fn only_unmodified_sunset_gets_the_new_pages() -> Result<()> {
     use crate::engine::events::Page;
     let dir = tempfile::tempdir()?;
     let source = Example::Sunset.source();
     let current = compiler::compile(source)?;
-    let mut old = compiler::compile(&source.replace("'1.0.1'", "'1.0.0'").replace(
+    let previous = source
+        .replace("'1.1.1'", "'1.0.1'")
+        .replace("        ui.nav('custom:more', 'pill'),\n", "");
+    let previous = format!(
+        "{}{}",
+        previous.split_once("  pages: {").unwrap().0,
+        &previous[previous.find("  dashboard({").unwrap()..]
+    );
+    let mut old = compiler::compile(&previous.replace("'1.0.1'", "'1.0.0'").replace(
         "'connections', 'settings'",
         "'connections', 'logs', 'settings'",
     ))?;
@@ -151,7 +183,7 @@ fn only_unmodified_sunset_loses_the_log_tab() -> Result<()> {
             matches!(
                 w,
                 Widget::Link {
-                    page: Page::Logs,
+                    page: Destination::Builtin(Page::Logs),
                     ..
                 }
             )
@@ -164,12 +196,41 @@ fn only_unmodified_sunset_loses_the_log_tab() -> Result<()> {
     let tidal = compiler::compile(TIDE)?;
     assert!(has_logs(&tidal.shell.as_ref().unwrap().wide));
     let base = Store::default().select(&tidal);
+    let recent = compiler::compile(&previous)?;
+    assert!(recent.pages.is_empty());
+    base.select(&recent).save(dir.path())?;
+    assert_eq!(Store::load(dir.path())?, base.select(&current));
     base.select(&old).save(dir.path())?;
     assert_eq!(Store::load(dir.path())?, base.select(&current));
     old.name = "我的日落".into();
     let custom = base.select(&old);
     custom.save(dir.path())?;
     assert_eq!(Store::load(dir.path())?, custom);
+    Ok(())
+}
+
+#[test]
+fn sunset_upgrade_keeps_the_navigation_and_removes_only_its_retired_option() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut old = compiler::compile(&sunset_110())?;
+    let current = compiler::compile(Example::Sunset.source())?;
+    let mut order = old.navigation();
+    order.rotate_right(1);
+    let mut prefs = Preferences {
+        order,
+        settings: BTreeMap::from([("details".into(), false)]),
+    };
+    let original = Store::default().with_preferences(&old, prefs.clone());
+    original.save(dir.path())?;
+    let upgraded = Store::load(dir.path())?;
+    prefs.settings.clear();
+    assert_eq!(upgraded, Store::default().with_preferences(&current, prefs));
+    upgraded.save(dir.path())?;
+    assert_eq!(Store::load(dir.path())?, upgraded);
+    old.pages.get_mut("preferences").unwrap().title = "我的布局".into();
+    let fork = original.select(&old);
+    fork.save(dir.path())?;
+    assert_eq!(Store::load(dir.path())?, fork);
     Ok(())
 }
 
@@ -229,5 +290,143 @@ fn author_guide_examples_compile_with_the_import_runtime() -> Result<()> {
         compiler::compile(&format!("{graph}\n{with_chart}"))?.chart,
         Plot::Custom(_)
     ));
+    let pages = compiler::compile(scripts.next().unwrap())?;
+    assert_eq!(pages.pages["more"].title, "更多");
+    assert!(pages.settings["details"].default);
+    assert_eq!(pages.navigation().len(), 2);
+    assert!(scripts.next().is_none());
+    Ok(())
+}
+
+#[test]
+fn custom_pages_only_subscribe_to_connection_totals_when_used() -> Result<()> {
+    let source = Example::Sunset.source();
+    let theme = compiler::compile(source)?;
+    assert!(!theme.needs_summary(0) && !theme.needs_summary(1));
+    let totals = compiler::compile(&source.replace(
+        "ui.preview('dns')",
+        "compact ? ui.value('connections') : ui.preview('dns')",
+    ))?;
+    assert!(totals.needs_summary(0));
+    assert!(!totals.needs_summary(1));
+    let shared = compiler::compile(&source.replace("ui.slot('brand')", "ui.metric('memory')"))?;
+    assert!(shared.needs_summary(0) && shared.needs_summary(1));
+    Ok(())
+}
+
+#[test]
+fn custom_pages_validate_references_and_actions_in_both_layouts() {
+    let source = sunset_110();
+    for (before, after) in [
+        ("'custom:more'", "'custom:unknown'"),
+        ("'custom:preferences'", "'preferences'"),
+        ("title: '主题设置'", "title: '更多'"),
+        ("preferences: {", "'bad id': {"),
+        ("icon: 'grid'", "icon: 'unavailable'"),
+        ("ui.setting('details')", "ui.setting('unknown')"),
+        ("'setting:details'", "'setting:unknown'"),
+        (
+            "ui.setting('details')",
+            "ui.setting('details'), ui.setting('details')",
+        ),
+        ("ui.navOrder()", "ui.navOrder(), ui.navOrder()"),
+        ("'connections', 'settings'", "'connections', 'connections'"),
+        ("ui.slot('brand')", "ui.navOrder()"),
+        ("ui.navOrder()", "ui.page()"),
+        ("to: 'rules'", "to: null"),
+        (
+            "ui.preview('dns')",
+            "ui.when('dark', ui.text('OK'), ui.nav('dns'))",
+        ),
+        (
+            "ui.preview('dns')",
+            "ui.card({ to: 'dns' }, ui.text('DNS'))",
+        ),
+        ("ui.preview('dns')", "ui.slot('power')"),
+        ("ui.preview('dns')", "ui.setting('details')"),
+        (
+            "ui.preview('dns')",
+            "compact ? ui.preview('dns') : ui.page()",
+        ),
+        (
+            "ui.preview('dns')",
+            "compact ? ui.nav('rules') : ui.preview('dns')",
+        ),
+    ] {
+        let invalid = source.replace(before, after);
+        assert_ne!(invalid, source, "fixture missing {before}");
+        assert!(compiler::compile(&invalid).is_err(), "accepted {after}");
+    }
+}
+
+#[test]
+fn custom_pages_limit_settings_and_pages() -> Result<()> {
+    let mut theme = compiler::compile(&sunset_110())?;
+    let option = theme.settings["details"].clone();
+    for n in 1..=16 {
+        theme.settings.insert(format!("opt{n}"), option.clone());
+    }
+    assert!(theme.validate().is_err());
+    theme.settings.remove("opt16");
+    let mut page = theme.pages["preferences"].clone();
+    for n in 1..=10 {
+        page.title = format!("项目 {n}");
+        theme.pages.insert(format!("page{n}"), page.clone());
+    }
+    theme.validate()?;
+    page.title = "额外页面".to_owned();
+    theme.pages.insert("another".into(), page);
+    assert!(theme.validate().is_err());
+    Ok(())
+}
+
+#[test]
+fn theme_preferences_follow_stable_ids_and_are_removed_with_the_plugin() -> Result<()> {
+    use crate::engine::events::Page;
+    let root = tempfile::tempdir()?;
+    let original = compiler::compile(&sunset_110())?;
+    let more = Destination::Custom("custom:more".into());
+    let mut order = original.navigation();
+    order.rotate_right(1);
+    assert_eq!(order[0], more);
+    let prefs = Preferences {
+        order,
+        settings: BTreeMap::from([("details".into(), false)]),
+    };
+    let saved = Store::default().with_preferences(&original, prefs.clone());
+    let mut fork = original.clone();
+    fork.id = "local.fork".into();
+    let other = saved.select(&fork);
+    assert!(other.preferences(&fork).setting(&fork, "details"));
+    assert!(other.preferences(&fork).order.is_empty());
+    assert_eq!(other.select(&original).preferences(&original), prefs);
+
+    let mut newer = compiler::compile(
+        &sunset_110()
+            .replace("'connections', 'settings'", "'traffic', 'settings'")
+            .replace("details", "panels"),
+    )?;
+    let mut page = newer.pages["preferences"].clone();
+    page.title = "新增页面".into();
+    newer.pages.insert("another".into(), page);
+    assert_ne!(more.resolve(&original), more.resolve(&newer));
+    other.select(&newer).save(root.path())?;
+    let loaded = Store::load(root.path())?;
+    let prefs = loaded.preferences(loaded.active());
+    assert!(prefs.settings.is_empty());
+    assert_eq!(prefs.order[0], more);
+    assert_eq!(
+        prefs.order.last(),
+        Some(&Destination::Builtin(Page::Traffic))
+    );
+    assert!(
+        !prefs
+            .order
+            .contains(&Destination::Builtin(Page::Connections))
+    );
+    let removed = loaded.remove(&original.id);
+    removed.save(root.path())?;
+    assert_eq!(removed.preferences(&original), Preferences::default());
+    assert_eq!(removed.plugins, [fork]);
     Ok(())
 }

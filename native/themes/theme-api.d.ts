@@ -15,6 +15,11 @@ type ThemePage =
   | 'sniffer'
   | 'settings'
   | 'themes'
+type ThemeDestination = ThemePage | `custom:${string}`
+type ThemeCondition =
+  'running' | 'configured' | 'dark' | 'systemProxy' | 'tun' | `setting:${string}`
+type ThemePreview =
+  'rules' | 'dns' | 'overrides' | 'proxy' | 'tun' | 'core' | 'sniffer' | 'navigation'
 type ThemeTone =
   | 'ink'
   | 'muted'
@@ -127,27 +132,26 @@ interface ThemeBox {
   align?: 'start' | 'center' | 'end' | 'stretch'
   justify?: 'start' | 'center' | 'end' | 'between'
 }
-interface ThemeGroup {
+interface ThemeGroup<Style extends ThemeBox = ThemeBox> {
   (...children: ThemeWidget[]): ThemeWidget
-  (style: ThemeBox, ...children: ThemeWidget[]): ThemeWidget
+  (style: Style, ...children: ThemeWidget[]): ThemeWidget
 }
 interface ThemeUI {
   row: ThemeGroup
   stack: ThemeGroup
-  card: ThemeGroup
+  card: ThemeGroup<ThemeBox & { to?: ThemeDestination }>
+  preview(kind: ThemePreview): ThemeWidget
+  setting(key: string): ThemeWidget
+  navOrder(): ThemeWidget
   banner(artwork: 'sunset', content: ThemeWidget): ThemeWidget
   counter(key: 'download' | 'upload' | 'connections'): ThemeWidget
   text(text: string, tone?: ThemeTone, size?: number, bold?: boolean): ThemeWidget
   value(key: ThemeMetric, tone?: ThemeTone, size?: number, bold?: boolean): ThemeWidget
   metric(key: ThemeMetric): ThemeWidget
   chart(style?: ThemePlot, height?: number, stretch?: boolean): ThemeWidget
-  nav(page: ThemePage, style?: 'icon' | 'tab' | 'tile' | 'button' | 'pill'): ThemeWidget
+  nav(page: ThemeDestination, style?: 'icon' | 'tab' | 'tile' | 'button' | 'pill'): ThemeWidget
   slot(name: ThemeSlot): ThemeWidget
-  when(
-    condition: 'running' | 'configured' | 'dark' | 'systemProxy' | 'tun',
-    yes: ThemeWidget,
-    no: ThemeWidget
-  ): ThemeWidget
+  when(condition: ThemeCondition, yes: ThemeWidget, no: ThemeWidget): ThemeWidget
   spacer(): ThemeWidget
   page(): ThemeWidget
 }
@@ -164,6 +168,15 @@ declare function defineTheme(plugin: {
   version: string
   chart?: ThemePlot
   fullBleed?: boolean
+  settings?: Record<string, { label: string; default: boolean }>
+  pages?: Record<
+    string,
+    {
+      title: string
+      icon?: 'grid' | 'sliders' | 'bookmark' | 'layers'
+      render(context: ThemeContext): ThemeWidget[]
+    }
+  >
   cssVars: { theme?: ThemeColors & { radius?: string }; light?: ThemeColors; dark?: ThemeColors }
   nodes?(context: ThemeContext): {
     columns: 1 | 2 | 3 | 4 | 5

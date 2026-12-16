@@ -12,6 +12,7 @@ pub(in crate::ui) fn workspace(s: State) -> Option<View> {
     let small = computed(compact);
     let frames = Arc::new(shell);
     let nav = frames.clone();
+    let order = computed(move || s.themes.preferences.with(|p| p.order.clone()));
     // The app keeps its own drag region, command palette, and escape
     // route back to the store even if a plugin mis-sizes its body.
     let top = row()
@@ -29,7 +30,8 @@ pub(in crate::ui) fn workspace(s: State) -> Option<View> {
         .border_color(border())
         .child(dynamic(move || {
             let frame = nav.at(small.get());
-            untracked(|| top_items(s, &frame.top))
+            let order = order.get();
+            untracked(|| top_items(s, &frame.top, &order))
         }))
         .child(
             icon_button("命令面板", SEARCH_ICON, muted(), move || {
@@ -70,23 +72,50 @@ pub(in crate::ui) fn workspace(s: State) -> Option<View> {
     Some(view().size_full().child(top).child(body).child(notices(s)))
 }
 
-fn top_items(s: State, items: &[Widget]) -> View {
+fn ordered<'a>(items: &'a [Widget], order: &[Destination]) -> Vec<&'a Widget> {
+    let mut result = items.iter().collect::<Vec<_>>();
+    if order.is_empty() {
+        return result;
+    }
+    let mut links = items
+        .iter()
+        .filter_map(|item| match item {
+            Widget::Link { page, .. } => Some((
+                order.iter().position(|x| x == page).unwrap_or(usize::MAX),
+                item,
+            )),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    links.sort_by_key(|(rank, _)| *rank);
+    for (slot, (_, link)) in result
+        .iter_mut()
+        .filter(|item| matches!(item, Widget::Link { .. }))
+        .zip(links)
+    {
+        *slot = link;
+    }
+    result
+}
+
+fn top_items(s: State, items: &[Widget], order: &[Destination]) -> View {
     let highlight = Indicator::new();
     let mut pages = Vec::new();
     let mut targets = Vec::new();
-    let links = items
-        .iter()
+    let links = ordered(items, order)
+        .into_iter()
         .map(|item| {
             if let Widget::Link {
                 page,
                 style: Nav::Pill,
             } = item
+                && let Some(page) = s.themes.resolve(page)
             {
                 let target = element_ref();
                 let i = pages.len();
-                pages.push(*page);
+                pages.push(page);
                 targets.push(target);
-                link(s, *page, Nav::Pill, Some((highlight, i))).element_ref(&target)
+                link(s, page, Nav::Pill, Some((highlight, i))).element_ref(&target)
             } else {
                 dashboard::widget(s, item)
             }
@@ -111,7 +140,7 @@ fn top_items(s: State, items: &[Widget]) -> View {
 
 pub(super) fn navigation(s: State, page: Page, style: Nav) -> View {
     if style == Nav::Button {
-        return button(page.title(), move || s.goto(page));
+        return button(s.themes.title(page), move || s.goto(page));
     }
     link(s, page, style, None).bg(move || {
         if s.page.get() == page {
@@ -124,9 +153,49 @@ pub(super) fn navigation(s: State, page: Page, style: Nav) -> View {
     })
 }
 
+fn link_path(s: State, page: Page, pill: bool) -> &'static str {
+    match (pill, page) {
+        (true, Page::Overview) => "M2 10l10-8 10 8M4 9v12h16V9M10 21v-8h4v8",
+        (true, Page::Profiles) => "M6 3h12a1 1 0 0 1 1 1v17l-7-5-7 5V4a1 1 0 0 1 1-1z",
+        (true, Page::Proxies) => Page::Providers.path(),
+        _ => s.themes.icon(page),
+    }
+}
+
+fn pill_title(page: Page, title: String) -> String {
+    match page {
+        Page::Overview => "概览".into(),
+        Page::Profiles => "订阅".into(),
+        Page::Settings => "设置".into(),
+        _ => title,
+    }
+}
+
+pub(super) fn top_link(s: State, key: &Destination) -> Option<(&'static str, String)> {
+    let page = s.themes.resolve(key)?;
+    let pill = s.themes.current(|theme| {
+        let shell = theme.shell.as_ref()?;
+        let small = compact();
+        shell
+            .at(small)
+            .top
+            .iter()
+            .chain(&shell.at(!small).top)
+            .find_map(|item| match item {
+                Widget::Link { page, style } if page == key => Some(*style == Nav::Pill),
+                _ => None,
+            })
+    })?;
+    let title = s.themes.title(page);
+    Some((
+        link_path(s, page, pill),
+        if pill { pill_title(page, title) } else { title },
+    ))
+}
+
 fn link(s: State, page: Page, style: Nav, highlight: Option<(Indicator, usize)>) -> View {
     let current = move || s.page.get() == page;
-    let label_text = page.title();
+    let label_text = s.themes.title(page);
     let pill = style == Nav::Pill;
     let rail_item = matches!(style, Nav::Tile | Nav::Icon);
     let color = move || match (current(), rail_item) {
@@ -135,14 +204,9 @@ fn link(s: State, page: Page, style: Nav, highlight: Option<(Indicator, usize)>)
         (false, false) if pill => ink(),
         (false, false) => muted(),
     };
-    let path = match (pill, page) {
-        (true, Page::Overview) => "M2 10l10-8 10 8M4 9v12h16V9M10 21v-8h4v8",
-        (true, Page::Profiles) => "M6 3h12a1 1 0 0 1 1 1v17l-7-5-7 5V4a1 1 0 0 1 1-1z",
-        (true, Page::Proxies) => Page::Providers.path(),
-        _ => page.path(),
-    };
-    let link = control(label_text, move || s.goto(page))
-        .tooltip(hint(label_text))
+    let path = link_path(s, page, pill);
+    let link = control(label_text.clone(), move || s.goto(page))
+        .tooltip(hint(label_text.clone()))
         .accessibility_state(move || selected_state(current()))
         .items_center()
         .justify_center()
@@ -162,15 +226,12 @@ fn link(s: State, page: Page, style: Nav, highlight: Option<(Indicator, usize)>)
     };
     match style {
         Nav::Pill => {
-            let mut title = label(match page {
-                Page::Overview => "概览",
-                Page::Profiles => "订阅",
-                Page::Settings => "设置",
-                _ => label_text,
-            })
-            .text_color(color)
-            .text_size(px(if compact() { 13. } else { 15. }))
-            .font_weight(FontWeight::SEMIBOLD);
+            let mut title = label(pill_title(page, label_text))
+                .max_w(px(if compact() { 80. } else { 132. }))
+                .truncate()
+                .text_color(color)
+                .text_size(px(if compact() { 13. } else { 15. }))
+                .font_weight(FontWeight::SEMIBOLD);
             if let Some((bar, i)) = highlight {
                 title = title.bind_color(&bar.color(i as f32 + 0.13, ink(), on_primary()));
             }
@@ -184,12 +245,16 @@ fn link(s: State, page: Page, style: Nav, highlight: Option<(Indicator, usize)>)
         Nav::Icon => link.size(px(38.)),
         Nav::Tile => link.w(px(66.)).h(px(54.)).gap(px(4.)).child(
             label(label_text)
+                .max_w(px(62.))
+                .truncate()
                 .text_size(px(11.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(color),
         ),
         _ => link.flex_row().px(px(10.)).h(px(35.)).gap(px(6.)).child(
             label(label_text)
+                .max_w(px(132.))
+                .truncate()
                 .text_color(color)
                 .font_weight(FontWeight::SEMIBOLD),
         ),
@@ -255,7 +320,9 @@ pub(super) fn slot(s: State, name: Slot) -> View {
                 ),
             ),
         Slot::Status => sidebar::status_bar(s),
-        Slot::Title => view().child(heading(move || s.page.get().title()).text_size(px(19.))),
+        Slot::Title => {
+            view().child(heading(move || s.themes.title(s.page.get())).text_size(px(19.)))
+        }
         Slot::Commands => commands::trigger(s),
         Slot::Pin => pin(s),
         Slot::Sidebar => sidebar::rail_view(s),

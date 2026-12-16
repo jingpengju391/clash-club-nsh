@@ -13,7 +13,10 @@ use crate::storage::{atomic_write, child, read_limited};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::Path,
+};
 
 const STORE: &str = "themes.json";
 const STORE_LIMIT: u64 = 2 * 1024 * 1024;
@@ -161,47 +164,59 @@ pub struct Plugin {
     pub shell: Option<Responsive<Frame>>,
     #[serde(default)]
     pub nodes: Option<Responsive<NodeRow>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pages: BTreeMap<String, CustomPage>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, Setting>,
 }
 
 impl Plugin {
-    // Installed themes contain compiled layouts. Only replace the exact bundled
-    // 1.0.0 layout, even if a customized theme kept the same ID and version.
-    fn upgrade_sunset(&mut self) {
-        use crate::engine::events::Page;
-        if self.id != "example.sunset" || self.version != "1.0.0" {
-            return;
+    pub(crate) fn page(&self, index: u8) -> Option<&CustomPage> {
+        self.pages.values().nth(index as usize)
+    }
+
+    // Keep layout-only elements in place. Compact layouts can omit some links.
+    pub(crate) fn navigation(&self) -> Vec<Destination> {
+        let mut links = Vec::new();
+        if let Some(shell) = &self.shell {
+            for target in shell.wide.links().chain(shell.compact.links()) {
+                if !links.contains(target) {
+                    links.push(target.clone());
+                }
+            }
+        }
+        links
+    }
+
+    // SHA-256 of the serialized, compiled examples (without user preferences).
+    // Matching only the ID and version would replace user-edited forks too.
+    fn upgrade_sunset(&mut self) -> Result<bool> {
+        use ring::digest::{SHA256, digest};
+        let expected = match (self.id.as_str(), self.version.as_str()) {
+            ("example.sunset", "1.0.0") => {
+                "2dfc2fdc677a269bba7ad5367f42ee2e3181bf1279c7987a1a94f1bf7d4ae952"
+            }
+            ("example.sunset", "1.0.1") => {
+                "cbb294fc891f7b07aee8f566cd3f1708479434f336f97371a96fc9bdc4ac504c"
+            }
+            ("example.sunset", "1.1.0") => {
+                "b2b408addbe847033a38322688e3904ae5831299c6a010a80ab12a1aeaa51b9a"
+            }
+            _ => return Ok(false),
+        };
+        let hash: String = digest(&SHA256, &serde_json::to_vec(self)?)
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if hash != expected {
+            return Ok(false);
         }
         let Some((_, current)) = EXAMPLES.iter().find(|(e, _)| matches!(e, Example::Sunset)) else {
-            return;
+            return Ok(false);
         };
-        let mut previous = current.clone();
-        previous.version.clone_from(&self.version);
-        let Some(shell) = &mut previous.shell else {
-            return;
-        };
-        for frame in [&mut shell.compact, &mut shell.wide] {
-            let Some(index) = frame.top.iter().position(|w| {
-                matches!(
-                    w,
-                    Widget::Link {
-                        page: Page::Settings,
-                        ..
-                    }
-                )
-            }) else {
-                return;
-            };
-            frame.top.insert(
-                index,
-                Widget::Link {
-                    page: Page::Logs,
-                    style: Nav::Pill,
-                },
-            );
-        }
-        if *self == previous {
-            self.clone_from(current);
-        }
+        self.clone_from(current);
+        Ok(true)
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
@@ -305,14 +320,39 @@ impl Plugin {
             nodes.wide.validate()?;
             nodes.compact.validate()?;
         }
+        let valid_key = |key: &str| {
+            (1..=40).contains(&key.len())
+                && key
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        };
+        ensure!(
+            self.settings.len() <= 16
+                && self
+                    .settings
+                    .iter()
+                    .all(|(k, v)| valid_key(k) && valid_label(&v.label, 40)),
+            "最多 16 项主题设置，请检查设置 ID 和名称"
+        );
+        ensure!(self.pages.len() <= 12, "最多 12 个自定义页面");
+        let mut titles = HashSet::new();
+        for (id, page) in &self.pages {
+            ensure!(
+                valid_key(id) && valid_label(&page.title, 20) && titles.insert(page.title.trim()),
+                "请检查页面 ID 和标题，同一主题中的页面标题不能重复"
+            );
+            for layout in [&page.layouts.compact, &page.layouts.wide] {
+                layout::validate_content(self, layout, true)?;
+            }
+        }
         if let Some(layouts) = &self.layouts {
             for layout in [&layouts.compact, &layouts.wide] {
-                layout::validate_dashboard(layout)?;
+                layout::validate_content(self, layout, false)?;
             }
         }
         if let Some(shell) = &self.shell {
             for frame in [&shell.compact, &shell.wide] {
-                frame.validate()?;
+                frame.validate(self)?;
             }
         }
         Ok(())
@@ -327,11 +367,43 @@ impl Plugin {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Preferences {
+    pub order: Vec<Destination>,
+    pub settings: BTreeMap<String, bool>,
+}
+
+impl Preferences {
+    pub(crate) fn setting(&self, plugin: &Plugin, key: &str) -> bool {
+        self.settings
+            .get(key)
+            .copied()
+            .unwrap_or_else(|| plugin.settings.get(key).is_some_and(|s| s.default))
+    }
+
+    // Updates preserve the user's relative order, then append newly added pages.
+    fn reconcile(&mut self, plugin: &Plugin) {
+        self.settings
+            .retain(|key, _| plugin.settings.contains_key(key));
+        let links = plugin.navigation();
+        let mut seen = HashSet::new();
+        self.order
+            .retain(|key| links.contains(key) && seen.insert(key.clone()));
+        if !self.order.is_empty() {
+            self.order
+                .extend(links.into_iter().filter(|key| !seen.contains(key)));
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Store {
     pub active: String,
     pub plugins: Vec<Plugin>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    preferences: BTreeMap<String, Preferences>,
 }
 
 impl Store {
@@ -347,17 +419,45 @@ impl Store {
         let mut next = self.clone();
         if !plugin.builtin() {
             match next.plugins.iter_mut().find(|p| p.id == plugin.id) {
-                Some(p) => *p = plugin.clone(),
+                Some(p) if p != plugin => *p = plugin.clone(),
+                Some(_) => (),
                 None => next.plugins.push(plugin.clone()),
+            }
+            if let Some(prefs) = next.preferences.get_mut(&plugin.id) {
+                prefs.reconcile(plugin);
             }
         }
         next.active.clone_from(&plugin.id);
         next
     }
 
+    pub(crate) fn preferences(&self, plugin: &Plugin) -> Preferences {
+        let mut prefs = self
+            .preferences
+            .get(&plugin.id)
+            .cloned()
+            .unwrap_or_default();
+        prefs.reconcile(plugin);
+        prefs
+    }
+
+    pub(crate) fn with_preferences(&self, plugin: &Plugin, mut prefs: Preferences) -> Self {
+        let mut next = self.select(plugin);
+        if !plugin.builtin() {
+            prefs.reconcile(plugin);
+            if prefs == Preferences::default() {
+                next.preferences.remove(&plugin.id);
+            } else {
+                next.preferences.insert(plugin.id.clone(), prefs);
+            }
+        }
+        next
+    }
+
     pub(crate) fn remove(&self, id: &str) -> Self {
         let mut next = self.clone();
         next.plugins.retain(|p| p.id != id);
+        next.preferences.remove(id);
         if next.active == id {
             next.active.clear();
         }
@@ -373,7 +473,17 @@ impl Store {
         for plugin in &self.plugins {
             plugin.validate()?;
             ensure!(ids.insert(&plugin.id), "已安装的主题 ID 重复");
+            if let Some(prefs) = self.preferences.get(&plugin.id) {
+                ensure!(
+                    prefs.order.len() <= 32 && *prefs == self.preferences(plugin),
+                    "主题偏好设置无效"
+                );
+            }
         }
+        ensure!(
+            self.preferences.keys().all(|id| ids.contains(id)),
+            "主题偏好缺少对应的主题"
+        );
         Ok(())
     }
 
@@ -385,7 +495,14 @@ impl Store {
         let mut store: Self = serde_json::from_slice(&read_limited(&path, STORE_LIMIT)?)?;
         store.validate()?;
         for plugin in &mut store.plugins {
-            plugin.upgrade_sunset();
+            if plugin.upgrade_sunset()?
+                && let Some(prefs) = store.preferences.get_mut(&plugin.id)
+            {
+                prefs.reconcile(plugin);
+                if *prefs == Preferences::default() {
+                    store.preferences.remove(&plugin.id);
+                }
+            }
         }
         Ok(store)
     }

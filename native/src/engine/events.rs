@@ -38,11 +38,15 @@ pub enum Page {
     Sniffer,
     Themes,
     Settings,
+    // Only the active theme can resolve a page index. Saved layouts use stable IDs.
+    #[serde(skip)]
+    Custom(u8),
 }
 
 #[derive(Clone)]
 pub struct Status {
     pub config: Arc<Catalog>,
+    pub rule_preview: Arc<[Rule]>,
     pub installed: Vec<Core>,
     pub installing: Option<Core>,
     pub version: Option<String>,

@@ -151,10 +151,20 @@ pub(super) fn widget(s: State, item: &Widget) -> View {
     match item {
         Widget::Banner { artwork, content } => displays::banner(s, *artwork, widget(s, content)),
         Widget::Counter { key } => displays::counter(s, *key),
-        Widget::Card { children, style }
+        Widget::Card {
+            children, style, ..
+        }
         | Widget::Stack { children, style }
         | Widget::Row { children, style } => {
             let v = match item {
+                Widget::Card {
+                    to: Some(target), ..
+                } => {
+                    let Some(page) = s.themes.resolve(target) else {
+                        return view();
+                    };
+                    pages::link_card(s, page)
+                }
                 Widget::Card { .. } => card(),
                 Widget::Row { .. } => row(),
                 _ => view().gap(px(10.)),
@@ -190,10 +200,16 @@ pub(super) fn widget(s: State, item: &Widget) -> View {
             let key = *key;
             typography(move || reading(s, key), *tone, *size, *bold)
         }
-        Widget::Link { page, style } => frame::navigation(s, *page, *style),
+        Widget::Link { page, style } => s
+            .themes
+            .resolve(page)
+            .map_or_else(view, |p| frame::navigation(s, p, *style)),
+        Widget::Preview { kind } => previews::preview(s, *kind),
+        Widget::NavOrder => pages::nav_order(s),
+        Widget::Setting { key } => pages::setting(s, key),
         Widget::Slot { name } => frame::slot(s, *name),
         Widget::When { condition, yes, no } => {
-            let condition = *condition;
+            let condition = condition.clone();
             let growth = |w: &Widget| match w {
                 Widget::Chart { stretch: true, .. } => 1_f32,
                 Widget::Row { style, .. }
@@ -207,12 +223,13 @@ pub(super) fn widget(s: State, item: &Widget) -> View {
             };
             let grows = (growth(yes), growth(no));
             let (yes, no) = (yes.clone(), no.clone());
-            let matches = computed(move || match condition {
+            let matches = computed(move || match &condition {
                 Condition::Running => s.running(),
                 Condition::Configured => s.config().is_some_and(|c| c.has_profile()),
                 Condition::SystemProxy => s.system_proxy(),
                 Condition::Tun => s.tun(),
                 Condition::Dark => dark(),
+                Condition::Setting(key) => s.themes.setting(key),
             });
             dynamic_view(move || {
                 let branch = if matches.get() { &yes } else { &no };

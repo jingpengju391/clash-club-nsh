@@ -33,6 +33,7 @@ pub(super) enum Panel {
 pub(crate) struct State {
     pub client: Stored<Option<Client>>,
     pub page: Signal<Page>,
+    pub(super) card_path: Stored<Vec<Page>>,
     pub open: Signal<bool>,
     pub minimized: Signal<bool>,
     pub focus: Signal<bool>,
@@ -89,6 +90,7 @@ impl State {
         Self {
             client: stored(None),
             page: signal(Page::Overview),
+            card_path: stored(Vec::new()),
             open: signal(true),
             minimized: signal(false),
             focus: signal(false),
@@ -168,10 +170,32 @@ impl State {
         self.open.set(true);
     }
     pub fn goto(self, page: Page) {
-        let old = self.page.get_untracked();
-        if page == old {
+        if self.page.get_untracked() == page {
             return;
         }
+        self.card_path.with(Vec::clear);
+        self.show_page(page);
+    }
+
+    pub(super) fn follow_card(self, page: Page) {
+        let current = self.page.get_untracked();
+        if current == page {
+            return;
+        }
+        self.card_path.with(|path| {
+            if let Some(i) = path.iter().position(|p| *p == page) {
+                path.truncate(i);
+            } else if matches!(current, Page::Custom(_)) {
+                path.push(current);
+            } else {
+                path.clear();
+            }
+        });
+        self.show_page(page);
+    }
+
+    fn show_page(self, page: Page) {
+        let old = self.page.get_untracked();
         let current = self.filter.get_untracked();
         self.filters.with(|filters| {
             filters.insert(old, current);
@@ -187,6 +211,18 @@ impl State {
 
     pub fn needs_routes(self) -> bool {
         self.themes.needs_routes()
+    }
+
+    // The plain overview feed provides totals and counts without fetching routes.
+    // Speed charts alone only need the lightweight traffic stream.
+    pub fn view_subscription(self, page: Option<Page>) -> Action {
+        match page {
+            Some(Page::Overview) if self.needs_routes() => Action::ViewRoutes,
+            Some(Page::Custom(index)) if self.themes.current(|p| p.needs_summary(index)) => {
+                Action::View(Some(Page::Overview))
+            }
+            _ => Action::View(page),
+        }
     }
 
     pub fn discard_page_data(self) {
@@ -390,7 +426,12 @@ impl State {
             }
         }
         match event {
-            Event::Themes(store) => self.themes.saved(store),
+            Event::Themes(store) => {
+                if self.themes.current(|p| p != store.active()) {
+                    self.leave_theme_pages();
+                }
+                self.themes.saved(store);
+            }
             Event::ThemePreview(plugin) => themes::preview(self, plugin),
             Event::AppUpdate(state) => {
                 if let UpdateState::Available { tag, .. } | UpdateState::Manual { tag, .. } = &state
@@ -568,6 +609,13 @@ impl State {
                     self.busy.set(false);
                 }
             }
+        }
+    }
+
+    pub(super) fn leave_theme_pages(self) {
+        self.card_path.with(Vec::clear);
+        if matches!(self.page.get_untracked(), Page::Custom(_)) {
+            self.show_page(Page::Overview);
         }
     }
 }

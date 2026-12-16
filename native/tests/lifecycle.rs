@@ -170,12 +170,15 @@ async fn lifecycle() -> Result<()> {
     drop(ws);
     let (client, mut rx) = Client::start(root.into(), root.into())?;
     let initial = result(&mut rx).await?;
+    assert!(initial.rule_preview.is_empty());
     assert_eq!(initial.config.core(), "mihomo-smart");
     assert_eq!(initial.installed, [Core::Smart, Core::Alpha]);
     client.send(Action::View(None))?;
     assert_eq!(initial.config.app["autoStartCore"], true);
     let state = result(&mut rx).await?;
     assert_eq!(state.version.as_deref(), Some("offline-fixture"));
+    assert_eq!(state.rule_preview[0].proxy, "DIRECT");
+    client.send(Action::View(Some(Page::Custom(0))))?;
     // Only a visible dashboard requesting route widgets reads the selector.
     client.send(Action::View(Some(Page::Overview)))?;
     client.send(Action::Refresh)?;
@@ -242,7 +245,9 @@ async fn lifecycle() -> Result<()> {
     let edit = |tag: &str| {
         Action::Change(Change::Write(Editor {
             document: Document::Profile(id.clone()),
-            text: format!("test: {tag}\n{original}"),
+            text: format!(
+                "test: {tag}\nrules: ['DOMAIN-SUFFIX,example.org,REJECT', 'MATCH,DIRECT']\n"
+            ),
             revision: state.revision,
         }))
     };
@@ -259,11 +264,16 @@ async fn lifecycle() -> Result<()> {
         }
         assert_eq!(fs::read_to_string(&file)?, original);
         assert_eq!(fs::read(&runtime)?, active);
+        client.send(Action::View(Some(Page::Core)))?;
+        assert_eq!(result(&mut rx).await?.rule_preview[0].proxy, "DIRECT");
+        client.send(Action::View(None))?;
         assert!(!root.join(".pending").exists());
     }
     assert_eq!(fs::read(root.join("work/last-accepted.yaml"))?, active);
     client.send(edit("accepted"))?;
     let changed = result(&mut rx).await?;
+    assert_eq!(changed.rule_preview[0].payload, "example.org");
+    assert_eq!(changed.rule_preview[0].proxy, "REJECT");
     assert_eq!(fs::read_to_string(root.join("work/proxy-reads"))?, "2");
     assert_eq!(changed.pid, state.pid);
     assert_eq!(changed.revision, state.revision + 1);
@@ -281,6 +291,7 @@ async fn lifecycle() -> Result<()> {
         json!({"core":"mihomo-alpha"}),
     )))?;
     let restored = result(&mut rx).await?;
+    assert_eq!(restored.rule_preview[0].proxy, "REJECT");
     assert_eq!(restored.config.core(), "mihomo-smart");
     assert_ne!(restored.pid, changed.pid);
     assert!(result(&mut rx).await.is_err());
@@ -456,7 +467,8 @@ async fn lifecycle() -> Result<()> {
     client.send(Action::Start)?;
     assert!(result(&mut rx).await?.pid.is_some());
     client.send(Action::Stop)?;
-    assert!(result(&mut rx).await?.pid.is_none());
+    let stopped = result(&mut rx).await?;
+    assert!(stopped.pid.is_none() && stopped.rule_preview.is_empty());
     client.send(Action::View(Some(Page::Core)))?;
     assert!(result(&mut rx).await?.pid.is_none());
     timeout(Duration::from_secs(3), client.shutdown()).await?;

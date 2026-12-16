@@ -52,6 +52,7 @@ impl Page {
             Self::Sniffer => "域名嗅探",
             Self::Themes => "主题商店",
             Self::Settings => "应用设置",
+            Self::Custom(_) => "主题页面",
         }
     }
 
@@ -79,6 +80,7 @@ impl Page {
             Self::Tun => "M3 4h18v12H3zM12 16v4M8 20h8M7 10h3l2-3 2 6 2-3h2",
             Self::Dns => "M4 4h16v6H4zM4 14h16v6H4zM7 7h1M7 17h1",
             Self::Sniffer => "M3 10a7 7 0 1 0 14 0 7 7 0 1 0-14 0M15 15l6 6M7 10h2l1-2 2 4 1-2",
+            Self::Custom(_) => "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
             Self::Themes => {
                 "M12 3a9 9 0 1 0 0 18c5 0-1-6 4-6h1a4 4 0 0 0 4-4c0-4-4-8-9-8ZM7 12h.2M9 8h.2M14 7h.2M17 10h.2"
             }
@@ -100,6 +102,7 @@ impl Page {
             Self::Rules => activity::rules(s),
             Self::Providers => activity::providers(s),
             Self::Traffic => activity::usage(s),
+            Self::Custom(index) => themes::custom_page(s, index),
             other => settings::page(s, other),
         }
     }
@@ -271,20 +274,28 @@ fn mode_strip(s: State, solid: bool) -> View {
 
 fn page_header(s: State, page: Page) -> View {
     let title = if page == Page::Proxies {
-        "代理组与节点"
+        "代理组与节点".to_owned()
     } else {
-        page.title()
+        s.themes.title(page)
     };
-    let line = row()
+    let mut line = row()
         .flex_shrink_0()
         .h(|| px(if window().height.0 < 670. { 53. } else { 65. }))
         .px(gutter)
-        .gap(px(12.))
-        .child(
-            heading(title)
-                .text_size(px(21.))
-                .font_weight(FontWeight::BOLD),
-        );
+        .gap(px(12.));
+    if let Some(previous) = s.card_path.with(|path| path.last().copied()) {
+        line = line.child(icon_button(
+            format!("返回{}", s.themes.title(previous)),
+            "M20 12H4m7-7-7 7 7 7",
+            ink(),
+            move || s.follow_card(previous),
+        ));
+    }
+    let line = line.child(
+        heading(title)
+            .text_size(px(21.))
+            .font_weight(FontWeight::BOLD),
+    );
     if page == Page::Proxies {
         return line
             .child(when(

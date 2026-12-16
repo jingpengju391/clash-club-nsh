@@ -1,4 +1,4 @@
-use super::{Plot, valid_label};
+use super::{Plot, Plugin, valid_label};
 use crate::engine::events::Page;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -93,7 +93,7 @@ pub enum Reading {
     UploadTotal,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Condition {
     Running,
@@ -101,6 +101,67 @@ pub enum Condition {
     Dark,
     SystemProxy,
     Tun,
+    Setting(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Destination {
+    Builtin(Page),
+    Custom(String),
+}
+
+impl Destination {
+    pub(crate) fn resolve(&self, theme: &Plugin) -> Option<Page> {
+        match self {
+            Self::Builtin(Page::Custom(_)) => None,
+            Self::Builtin(page) => Some(*page),
+            Self::Custom(key) => {
+                let id = key.strip_prefix("custom:")?;
+                let index = theme.pages.keys().position(|k| k == id)?;
+                Some(Page::Custom(index as u8))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PageIcon {
+    #[default]
+    Grid,
+    Sliders,
+    Bookmark,
+    Layers,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomPage {
+    pub title: String,
+    #[serde(default)]
+    pub icon: PageIcon,
+    pub layouts: Responsive<Vec<Widget>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Setting {
+    pub label: String,
+    pub default: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Preview {
+    Rules,
+    Dns,
+    Overrides,
+    Proxy,
+    Tun,
+    Core,
+    Sniffer,
+    Navigation,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -201,6 +262,8 @@ pub enum Widget {
         children: Vec<Widget>,
     },
     Card {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<Destination>,
         style: BoxStyle,
         children: Vec<Widget>,
     },
@@ -233,8 +296,15 @@ pub enum Widget {
         stretch: bool,
     },
     Link {
-        page: Page,
+        page: Destination,
         style: Nav,
+    },
+    Preview {
+        kind: Preview,
+    },
+    NavOrder,
+    Setting {
+        key: String,
     },
     Slot {
         name: Slot,
@@ -249,24 +319,71 @@ pub enum Widget {
 }
 
 impl Widget {
+    fn any(&self, test: fn(&Widget) -> bool) -> bool {
+        test(self)
+            || match self {
+                Self::Row { children, .. }
+                | Self::Stack { children, .. }
+                | Self::Card { children, .. } => children.iter().any(|w| w.any(test)),
+                Self::Banner { content, .. } => content.any(test),
+                Self::When { yes, no, .. } => yes.any(test) || no.any(test),
+                _ => false,
+            }
+    }
+
     pub(crate) fn needs_routes(&self) -> bool {
-        match self {
-            Self::Slot {
-                name: Slot::Routes | Slot::CurrentRoute,
+        self.any(|w| {
+            matches!(
+                w,
+                Self::Slot {
+                    name: Slot::Routes | Slot::CurrentRoute
+                }
+            )
+        })
+    }
+
+    fn needs_summary(&self) -> bool {
+        self.any(|w| match w {
+            Self::Metric { key } | Self::Value { key, .. } => matches!(
+                key,
+                Reading::Connections
+                    | Reading::Memory
+                    | Reading::DownloadTotal
+                    | Reading::UploadTotal
+            ),
+            Self::Counter {
+                key: Counter::Connections,
+            }
+            | Self::Slot {
+                name: Slot::Traffic | Slot::Status,
             } => true,
-            Self::Row { children, .. }
-            | Self::Stack { children, .. }
-            | Self::Card { children, .. } => children.iter().any(Self::needs_routes),
-            Self::Banner { content, .. } => content.needs_routes(),
-            Self::When { yes, no, .. } => yes.needs_routes() || no.needs_routes(),
             _ => false,
-        }
+        })
+    }
+}
+
+impl Plugin {
+    pub(crate) fn needs_summary(&self, index: u8) -> bool {
+        let Some(page) = self.page(index) else {
+            return false;
+        };
+        [false, true].into_iter().any(|compact| {
+            page.layouts.at(compact).iter().any(Widget::needs_summary)
+                || self.shell.as_ref().is_some_and(|shell| {
+                    let frame = shell.at(compact);
+                    frame.body.needs_summary() || frame.top.iter().any(Widget::needs_summary)
+                })
+        })
     }
 }
 
 #[derive(Default)]
 struct Check {
     dashboard: bool,
+    custom: bool,
+    linked: bool,
+    order: bool,
+    settings: HashSet<String>,
     banner: bool,
     nodes: usize,
     charts: usize,
@@ -275,18 +392,46 @@ struct Check {
 }
 
 impl Check {
-    fn widget(&mut self, widget: &Widget, depth: usize) -> Result<()> {
+    fn widget(&mut self, theme: &Plugin, widget: &Widget, depth: usize) -> Result<()> {
         self.nodes += 1;
         ensure!(depth <= 8 && self.nodes <= 96, "布局最多 8 层、96 个组件");
+        if self.linked {
+            ensure!(
+                !matches!(
+                    widget,
+                    Widget::Link { .. }
+                        | Widget::Card { to: Some(_), .. }
+                        | Widget::Counter { .. }
+                        | Widget::Slot { .. }
+                        | Widget::Page
+                        | Widget::Banner { .. }
+                        | Widget::Setting { .. }
+                        | Widget::NavOrder
+                ),
+                "跳转卡片内只能放置展示组件"
+            );
+        }
+        if let Widget::Card {
+            to: Some(target), ..
+        }
+        | Widget::Link { page: target, .. } = widget
+        {
+            ensure!(
+                target.resolve(theme).is_some(),
+                "页面目标不存在，请检查内置页名或 custom:页面ID"
+            );
+        }
         match widget {
             Widget::Banner { content, .. } => {
                 ensure!(self.dashboard && !self.banner, "仅概览可使用一个横幅");
                 self.banner = true;
-                self.widget(content, depth + 1)?;
+                self.widget(theme, content, depth + 1)?;
             }
             Widget::Row { children, style }
             | Widget::Stack { children, style }
-            | Widget::Card { children, style } => {
+            | Widget::Card {
+                children, style, ..
+            } => {
                 ensure!(
                     !children.is_empty() && children.len() <= 24,
                     "每个容器需要 1–24 个子组件"
@@ -305,9 +450,12 @@ impl Check {
                         && style.height.is_none_or(|n| (1..=480).contains(&n)),
                     "间距与圆角最多 64，固定宽度 1–640，高度 1–480"
                 );
+                let parent_linked = self.linked;
+                self.linked |= matches!(widget, Widget::Card { to: Some(_), .. });
                 for child in children {
-                    self.widget(child, depth + 1)?;
+                    self.widget(theme, child, depth + 1)?;
                 }
+                self.linked = parent_linked;
             }
             Widget::Text { text, size, .. } => ensure!(
                 valid_label(text, 120) && (10..=96).contains(size),
@@ -331,14 +479,51 @@ impl Check {
                 );
                 ensure!(self.slots.insert(*name), "同一布局内不能重复放置原生区域")
             }
-            Widget::When { yes, no, .. } => {
+            Widget::NavOrder => {
+                ensure!(
+                    self.custom && !self.order,
+                    "自定义页面中只能放置一个顶部栏排序控件"
+                );
+                self.order = true;
+                ensure!(
+                    theme.navigation().len() >= 2,
+                    "排序需要至少两个顶部栏导航项"
+                );
+                if let Some(shell) = &theme.shell {
+                    for frame in [&shell.wide, &shell.compact] {
+                        let mut seen = HashSet::new();
+                        ensure!(
+                            frame.links().all(|k| seen.insert(k)),
+                            "排序时顶部栏导航项不能重复"
+                        );
+                    }
+                }
+            }
+            Widget::Setting { key } => {
+                ensure!(
+                    self.custom && theme.settings.contains_key(key),
+                    "自定义页面只能使用已声明的主题设置"
+                );
+                ensure!(
+                    self.settings.insert(key.clone()),
+                    "同一页面内不能重复放置主题设置"
+                );
+            }
+            Widget::When { condition, yes, no } => {
+                if let Condition::Setting(key) = condition {
+                    ensure!(
+                        theme.settings.contains_key(key),
+                        "条件引用了未声明的主题设置"
+                    );
+                }
                 let pages = self.pages;
-                self.widget(yes, depth + 1)?;
-                self.widget(no, depth + 1)?;
+                self.widget(theme, yes, depth + 1)?;
+                self.widget(theme, no, depth + 1)?;
                 ensure!(self.pages == pages, "ui.page() 不能放在条件分支中");
             }
             Widget::Page => self.pages += 1,
             Widget::Metric { .. }
+            | Widget::Preview { .. }
             | Widget::Counter { .. }
             | Widget::Link { .. }
             | Widget::Spacer => {}
@@ -347,21 +532,29 @@ impl Check {
     }
 }
 
-pub(super) fn validate_dashboard(layout: &[Widget]) -> Result<()> {
-    ensure!(!layout.is_empty(), "dashboard 需要返回至少一个组件");
+pub(super) fn validate_content(theme: &Plugin, layout: &[Widget], custom: bool) -> Result<()> {
+    ensure!(!layout.is_empty(), "页面需要返回至少一个组件");
     let mut check = Check {
-        dashboard: true,
+        dashboard: !custom,
+        custom,
         ..Check::default()
     };
     for widget in layout {
-        check.widget(widget, 1)?;
+        check.widget(theme, widget, 1)?;
     }
-    ensure!(check.pages == 0, "dashboard 中不能放置 ui.page()");
+    ensure!(check.pages == 0, "概览或自定义页面中不能放置 ui.page()");
     Ok(())
 }
 
 impl Frame {
-    pub(super) fn validate(&self) -> Result<()> {
+    pub(super) fn links(&self) -> impl Iterator<Item = &Destination> {
+        self.top.iter().filter_map(|item| match item {
+            Widget::Link { page, .. } => Some(page),
+            _ => None,
+        })
+    }
+
+    pub(super) fn validate(&self, theme: &Plugin) -> Result<()> {
         ensure!(
             !self.pages.contains_key(&Page::Themes),
             "主题商店由应用保留"
@@ -369,7 +562,7 @@ impl Frame {
         ensure!(self.top.len() <= 16, "标题栏最多 16 个组件");
         let mut bar = Check::default();
         for item in &self.top {
-            bar.widget(item, 1)?;
+            bar.widget(theme, item, 1)?;
         }
         ensure!(
             bar.pages == 0 && bar.charts == 0,
@@ -377,7 +570,7 @@ impl Frame {
         );
         for body in std::iter::once(&self.body).chain(self.pages.values()) {
             let mut check = Check::default();
-            check.widget(body, 1)?;
+            check.widget(theme, body, 1)?;
             ensure!(
                 check.pages == 1,
                 "每个窗口布局必须包含且仅包含一个 ui.page()"

@@ -4,7 +4,7 @@ defineTheme({
   apiVersion: 1,
   id: 'example.sunset',
   name: '日落橘猫',
-  version: '1.0.1',
+  version: '1.1.1',
   author: 'Clash Party',
   fullBleed: true,
   chart: 'area',
@@ -55,6 +55,7 @@ defineTheme({
         ui.slot('brand'),
         ui.spacer(),
         ...pages.map((page) => ui.nav(page, 'pill')),
+        ui.nav('custom:more', 'pill'),
         ui.spacer()
       ],
       body: ui.page()
@@ -62,6 +63,65 @@ defineTheme({
   },
   nodes({ compact }) {
     return { columns: compact ? 2 : 3, fields: ['state', 'name', 'protocol'] }
+  },
+  pages: {
+    more: {
+      title: '更多',
+      icon: 'grid',
+      render({ ui, compact }) {
+        const traffic = ui.stack(
+          { gap: 4 },
+          ui.row(
+            { gap: 6 },
+            ui.text('↓', 'download'),
+            ui.value('download', 'download', 14),
+            ui.spacer(),
+            ui.text('↑', 'upload'),
+            ui.value('upload', 'upload', 14)
+          ),
+          ui.chart('area', 38)
+        )
+        /** @type {[to: ThemeDestination, preview: ThemeWidget][][]} */
+        const rows = [
+          [
+            ['rules', ui.preview('rules')],
+            [
+              'traffic',
+              ui.when('running', traffic, ui.text('按时间、域名和进程查看历史用量', 'muted', 13))
+            ],
+            ['overrides', ui.preview('overrides')]
+          ],
+          [
+            ['dns', ui.preview('dns')],
+            ['sniffer', ui.preview('sniffer')],
+            ['core', ui.preview('core')]
+          ],
+          [
+            ['proxy', ui.preview('proxy')],
+            ['tun', ui.preview('tun')],
+            ['custom:preferences', ui.preview('navigation')]
+          ]
+        ]
+        return rows.map((cards) =>
+          ui.row(
+            { gap: compact ? 10 : 14, align: 'stretch' },
+            ...cards.map(([to, preview]) =>
+              ui.card(
+                { to, grow: true, padding: compact ? 12 : 17, gap: compact ? 9 : 14 },
+                preview
+              )
+            )
+          )
+        )
+      }
+    },
+    preferences: {
+      title: '主题设置',
+      icon: 'sliders',
+      render({ ui }) {
+        return [ui.card(ui.navOrder())]
+      }
+    }
   },
   dashboard({ ui, compact }) {
     const hero = ui.banner(

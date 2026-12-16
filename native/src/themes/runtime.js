@@ -7,6 +7,11 @@ globalThis.compileTheme = function (source) {
       (type) =>
       (...items) => {
         const style = items[0]?.type || Array.isArray(items[0]) ? {} : items.shift()
+        if (type === 'card' && style?.to !== undefined) {
+          const { to, ...box } = style
+          if (typeof to !== 'string' || !to) throw new Error('跳转卡片需要指定有效页面')
+          return { type, to, style: box, children: items.flat() }
+        }
         return { type, style, children: items.flat() }
       },
     plot(style) {
@@ -29,7 +34,7 @@ globalThis.compileTheme = function (source) {
       return { custom }
     },
     responsive(render) {
-      if (typeof render !== 'function') throw new Error('shell、nodes 和 dashboard 需要是函数')
+      if (typeof render !== 'function') throw new Error('请提供布局函数')
       return { wide: render({ compact: false, ui }), compact: render({ compact: true, ui }) }
     }
   }
@@ -61,8 +66,16 @@ globalThis.compileTheme = function (source) {
       stretch
     }),
     nav: (page, style = 'tab') => ({ type: 'link', page, style }),
+    preview: (kind) => ({ type: 'preview', kind }),
+    navOrder: () => ({ type: 'navOrder' }),
+    setting: (key) => ({ type: 'setting', key }),
     slot: (name) => ({ type: 'slot', name }),
-    when: (condition, yes, no) => ({ type: 'when', condition, yes, no }),
+    when: (condition, yes, no) => ({
+      type: 'when',
+      condition: condition.startsWith('setting:') ? { setting: condition.slice(8) } : condition,
+      yes,
+      no
+    }),
     spacer: () => ({ type: 'spacer' }),
     page: () => ({ type: 'page' })
   })
@@ -76,8 +89,19 @@ globalThis.compileTheme = function (source) {
   if (calls !== 1 || !plugin || typeof plugin !== 'object') {
     throw new Error('请调用一次 defineTheme({...})')
   }
-  const { dashboard, shell, nodes, ...data } = plugin
+  const { dashboard, shell, nodes, pages, ...data } = plugin
   data.chart = api.plot(data.chart)
+  if (pages !== undefined) {
+    if (!pages || typeof pages !== 'object' || Array.isArray(pages)) {
+      throw new Error('pages 需要是按页面 ID 索引的对象')
+    }
+    data.pages = Object.fromEntries(
+      Object.entries(pages).map(([id, { render, ...info }]) => [
+        id,
+        { ...info, layouts: api.responsive(render) }
+      ])
+    )
+  }
   if (nodes !== undefined) data.nodes = api.responsive(nodes)
   if (shell !== undefined) data.shell = api.responsive(shell)
   if (dashboard !== undefined) data.layouts = api.responsive(dashboard)

@@ -313,6 +313,16 @@ fn choices(s: State) -> Vec<Choice> {
             Box::new(move || s.goto(destination)),
         );
     }
+    s.themes.current(|theme| {
+        for (index, (id, page)) in theme.pages.iter().enumerate() {
+            list.push(Choice {
+                item: CommandItem::new(format!("custom:{id}"), page.title.clone())
+                    .group("主题页面")
+                    .keywords([id.clone(), theme.name.clone()]),
+                run: Box::new(move || s.goto(Page::Custom(index as u8))),
+            });
+        }
+    });
     list
 }
 

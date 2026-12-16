@@ -1,15 +1,15 @@
 # 编写 NSH 主题插件
 
-主题是一个 UTF-8 的 `.js` 文件。用 JavaScript 组合窗口导航、工作区、概览、图表和节点行，Rust 负责原生渲染与交互。使用本目录的 [theme-api.d.ts](theme-api.d.ts) 和 [jsconfig.json](jsconfig.json) 可以在编辑器里获得代码补全。
+主题是一个 UTF-8 的 `.js` 文件。用 JavaScript 组合窗口导航、自定义页面、概览、图表和节点行，Rust 负责原生渲染与交互。使用本目录的 [theme-api.d.ts](theme-api.d.ts) 和 [jsconfig.json](jsconfig.json) 可以在编辑器里获得代码补全。
 
 ## 试用和修改
 
 1. 在「主题商店」中选择「日落橘猫」并点「保存 JS」，或复制 [sunset.theme.js](sunset.theme.js)。改用自己的 `id`、`name` 和 `author`。
-2. 修改 `shell`、`dashboard` 或 `nodes`。例如，将 `shell` 中的 `pages` 换成 `['overview', 'profiles', 'proxies', 'traffic', 'settings']`，再把 `dashboard` 中 `traffic` 和 `routes` 的位置互换。
+2. 修改 `shell`、`pages`、`dashboard` 或 `nodes`。例如，将 `shell` 中的 `pages` 换成 `['overview', 'profiles', 'proxies', 'traffic', 'settings']`，再把 `dashboard` 中 `traffic` 和 `routes` 的位置互换。
 3. 在商店点「导入 JS 插件」，选择文件并预览。首次安装点「安装并使用」。想继续修改时按 Esc，编辑原文件后再次导入。
 4. 更新已有主题时保留 `id`、修改 `version`，预览后点「更新并使用」。同 ID 的安装会替换旧内容，另存为不同的 ID 可以同时保留两个版本。请自己保留源文件。
 
-预览使用真实控件。切换节点、启停内核或修改设置会立即生效。取消预览只还原界面。若导航设计不合适，使用右上角的调色板图标或 `Ctrl+K`（macOS 用 `⌘K`）回到商店。
+预览时，顶部栏排序和主题自定义开关只影响预览，取消后会恢复。切换节点、启停内核和修改应用设置等操作会立即生效。若导航设计不合适，使用右上角的调色板图标或 `Ctrl+K`（macOS 用 `⌘K`）回到商店。
 
 ## 一个可直接导入的例子
 
@@ -63,10 +63,12 @@ defineTheme({
 | `cssVars`                    | 共用值放在 `theme` 中，`light` 和 `dark` 分别覆盖。两套外观都需要 `primary`，可以共用。`theme.radius` 接受 0–24 px。颜色使用 NSH 支持的格式，如 `#ff924e`。宿主会调整部分文字和控件的对比度。 |
 | `shell({ ui, compact })`     | 返回 `{ top, body, pages }`。`top` 为可选的标题栏组件数组，`body` 为默认布局，`pages` 按页面名覆盖工作区，如 `{ proxies: ui.row(ui.page(), tools) }`。每个工作区恰好放一个 `ui.page()`。      |
 | `dashboard({ ui, compact })` | 返回概览组件数组。设置顶层 `fullBleed: true` 可以由插件安排页面边距，适合通栏插画。                                                                                                           |
+| `pages`                      | 按 ID 添加主题自己的页面，在顶部栏、卡片或命令面板中打开。                                                                                                                                    |
+| `settings`                   | 声明主题的布尔开关和默认值。                                                                                                                                                                  |
 | `nodes({ compact })`         | 返回 `{ columns: 3, fields: ['state', 'name', 'protocol'], solid: false }`。列数 1–5，三个字段各一次。手动指定的列数优先。搜索、选点、测速和虚拟列表由宿主处理。                              |
 | `chart`                      | 顶层默认图表。可以用 `'area'` 绘制下载速率，`'wave'` 绘制双曲线，或传入绘图函数。                                                                                                             |
 
-三个布局函数分别生成宽版和紧凑版。窗口宽度小于 1050 时采用紧凑版。全宽概览在可用高度不足 605 时也采用紧凑版。这三个函数均可省略，未定义的部分沿用原生布局。宿主始终保留命令面板、主题商店、弹窗、错误提示和撤销入口。
+布局函数分别生成宽版和紧凑版。窗口宽度小于 1050 时采用紧凑版。全宽概览在可用高度不足 605 时也采用紧凑版。各入口均可省略，未定义的部分沿用原生布局。宿主始终保留命令面板、主题商店、弹窗、错误提示和撤销入口。
 
 ### 组件
 
@@ -92,6 +94,69 @@ function draw({ samples, line, fill }) {
 ```
 
 在 `defineTheme` 对象里写 `chart: draw`，或对某个组件使用 `ui.chart(draw, 150)`。每个布局最多三个图表。单个自定义图表最多 48 条路径、1200 个点。
+
+### 自定义页面、卡片和主题设置
+
+顶层的 `pages` 可以给主题新增页面。每个页面提供标题和返回组件数组的 `render({ ui, compact })` 函数。`shell` 返回的 `pages` 只调整已有内置页面的外框。自定义页使用默认外框，标题和滚动由宿主提供，内容里不要再放 `ui.page()`。
+
+以下示例新增「更多」和「主题设置」两页。只有「更多」放在顶部栏，另外一页从卡片进入。点击规则卡的任何位置都会打开原生规则页。也可以按 ⌘K 或 Ctrl+K 搜索自定义页面的标题或 ID。
+
+```js
+/* global defineTheme */
+defineTheme({
+  apiVersion: 1,
+  id: 'local.tools',
+  name: '工具箱',
+  author: '本地示例',
+  version: '1.0.0',
+  cssVars: { light: { primary: '#73253b' }, dark: { primary: '#ffbd8c' } },
+  shell({ ui }) {
+    return {
+      top: [
+        ui.slot('brand'),
+        ui.spacer(),
+        ui.nav('overview', 'pill'),
+        ui.nav('custom:more', 'pill'),
+        ui.spacer()
+      ],
+      body: ui.page()
+    }
+  },
+  settings: { details: { label: '显示规则摘录', default: true } },
+  pages: {
+    more: {
+      title: '更多',
+      render({ ui, compact }) {
+        return [
+          ui.row(
+            { gap: compact ? 10 : 16, align: 'stretch' },
+            ui.card(
+              { grow: true, to: 'rules' },
+              ui.when('setting:details', ui.preview('rules'), ui.text('查看分流条件与目标策略'))
+            ),
+            ui.card({ grow: true, to: 'custom:options' }, ui.preview('navigation'))
+          )
+        ]
+      }
+    },
+    options: {
+      title: '主题设置',
+      icon: 'sliders',
+      render({ ui }) {
+        return [ui.card(ui.navOrder()), ui.card(ui.setting('details'))]
+      }
+    }
+  }
+})
+```
+
+- `ui.nav('custom:more', 'pill')` 和 `ui.card({ to: 'custom:more' }, …)` 用 `custom:` 前缀引用自定义页面，内置页直接用 `'rules'` 等页面名。从自定义页面点击卡片后，标题旁的返回按钮会逐级回到来源页。直接切换顶部栏入口会结束这段导航。
+- 设置 `to` 后，宿主会绘制目标的图标、标题和箭头。至少传入一个展示组件。可以组合文字、读数、图表、预览和条件，卡片内不能再放导航、跳转卡、操作插槽、计数器或设置控件。需要独立按钮时，请用普通 `ui.card` 包住 `ui.nav` 等控件。
+- `ui.preview('rules')` 显示已应用配置的摘录，最多三条，优先保留 `MATCH`。只检查前 32 条及末条，跳过复杂条件。实时开关和完整内容在规则页查看。`dns` 显示解析路径，`overrides` 显示覆写层数和数量，`proxy`、`tun`、`core`、`sniffer` 分别显示代理地址、协议栈、内核信息和嗅探设置，`navigation` 缩略显示顶部栏。实时流量卡可以像[日落橘猫](sunset.theme.js)一样组合 `ui.value` 与 `ui.chart`。
+- `ui.navOrder()` 只移动 `shell.top` 中直接放置的 `ui.nav`，品牌、间隔、窗口按钮和嵌套组件留在原位。需要至少两个不同的入口，同一布局不能有重复入口。宽窄布局共用排序，各自未声明的入口会跳过。可恢复主题作者的默认顺序。
+- `ui.setting('details')` 生成开关，`ui.when('setting:details', 开启时组件, 关闭时组件)` 在宿主内选择分支。排序控件和每个开关在一个自定义页面中各限一次。使用中的主题会自动保存修改。预览期间只暂存这两类修改，点「使用主题」「安装并使用」或「更新并使用」才保存。
+- 偏好按主题 ID 分开存储。更新主题时，请保留仍在使用的页面和设置 ID。已有排序会保留仍存在的入口，新入口追加到末尾。移除插件会清除其偏好。
+- 每个主题可新增 12 个页面和 16 个布尔设置。两类 ID 都限 1–40 个英文字母、数字、短横线或下划线。页面标题最多 20 字，在同一主题内唯一，图标可选 `grid`（默认）、`sliders`、`bookmark`、`layers`。设置名最多 40 字。
 
 ## 运行和保存
 

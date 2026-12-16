@@ -1,7 +1,7 @@
 #[cfg(target_os = "macos")]
 use super::smart_tun::SmartTun;
 use super::{
-    api::{Api, Connections, Proxies, Summary},
+    api::{Api, Connections, Proxies, Rule, Summary},
     events::{Action, Change, CoreProgress, Editor, Event, Page, Provider, Status},
     installer,
     process::{CoreFiles, Occupied, Process},
@@ -140,6 +140,7 @@ pub(super) struct Service {
     #[cfg(target_os = "macos")]
     smart_tun: Option<SmartTun>,
     pub process: Option<Process>,
+    rule_preview: Arc<[Rule]>,
     pub revision: u64,
     removal: Option<crate::config::Removal>,
     pub page: Option<Page>,
@@ -240,6 +241,7 @@ impl Service {
             revision: 1,
             removal: None,
             process: None,
+            rule_preview: Arc::default(),
             page: Some(Page::Overview),
             show_routes: false,
             views,
@@ -386,6 +388,11 @@ impl Service {
     pub async fn status(&self) {
         self.emit(Event::Ready(Status {
             config: Arc::new(self.catalog.clone()),
+            rule_preview: if self.process.is_some() {
+                self.rule_preview.clone()
+            } else {
+                Arc::default()
+            },
             installed: Core::ALL
                 .into_iter()
                 .filter(|core| core.binary(&self.ws.root, &self.assets).is_ok())
@@ -548,6 +555,7 @@ impl Service {
         files.write_config(&text)?;
         self.record_from = now();
         self.process = Some(Process::start_verified(files, &cfg, standby).await?);
+        self.rule_preview = Rule::preview(&cfg);
         self.dns_guarded = guarded;
         self.sync();
         self.status().await;
@@ -1038,6 +1046,7 @@ impl Service {
                 process.standby = standby;
             }
             tx.commit()?;
+            self.rule_preview = Rule::preview(&cfg);
             self.dns_guarded = guarded;
         } else {
             if reload {

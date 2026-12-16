@@ -29,6 +29,7 @@ fn running_state() -> State {
     .unwrap();
     s.receive(Event::Ready(Status {
         config: Arc::new(d.catalog),
+        rule_preview: Rule::preview(&json!({"rules":["DOMAIN-SUFFIX,example.org,DIRECT", "GEOIP,CN,DIRECT,no-resolve", "MATCH,Test group"]})),
         installed: vec![crate::config::core::Core::Smart],
         installing: None,
         version: Some("fixture".into()),
@@ -299,6 +300,254 @@ fn sunset_state() -> State {
         .saved(Arc::new(crate::themes::Store::default().select(sunset)));
     s.goto(Page::Overview);
     s
+}
+
+#[component]
+fn ThemePagesFixture() -> impl IntoElement {
+    saving_theme_window(sunset_state(), false)
+}
+
+#[component]
+fn NewThemeFixture() -> impl IntoElement {
+    saving_theme_window(running_state(), false)
+}
+
+#[component]
+fn ThirdPartyPagesFixture() -> impl IntoElement {
+    let source = include_str!("../../themes/README.md")
+        .split("```js")
+        .nth(3)
+        .unwrap()
+        .split_once("```")
+        .unwrap()
+        .0;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("tools.theme.js");
+    std::fs::write(&file, source).unwrap();
+    let plugin = crate::themes::inspect(&file).unwrap();
+    let state = running_state();
+    state
+        .themes
+        .saved(Arc::new(crate::themes::Store::default().select(&plugin)));
+    saving_theme_window(state, false)
+}
+
+#[component]
+fn RetryThemeFixture() -> impl IntoElement {
+    saving_theme_window(sunset_state(), true)
+}
+
+fn saving_theme_window(s: State, mut reject_next: bool) -> impl IntoElement {
+    let (client, mut actions) = crate::engine::service::Client::capture();
+    s.client.replace(Some(client));
+    let task = spawn(async move {
+        let root = tempfile::tempdir().unwrap();
+        while let Some((action, ticket)) = actions.recv().await {
+            if let Action::SaveThemes(store) = action {
+                let ticket = ticket.unwrap();
+                if std::mem::take(&mut reject_next) {
+                    s.receive(Event::Completed(ticket, Err("主题偏好写入失败".into())));
+                    continue;
+                }
+                store.save(root.path()).unwrap();
+                s.receive(Event::Themes(Arc::new(
+                    crate::themes::Store::load(root.path()).unwrap(),
+                )));
+                s.receive(Event::Completed(ticket, Ok(())));
+            }
+        }
+    });
+    cleanup(move || task.cancel());
+    crate::window(s)
+}
+
+#[test]
+fn theme_pages_cards_open_native_destinations_and_fit_the_window() -> Result<(), String> {
+    for os in [
+        nsh_core::platform::Os::MacOs,
+        nsh_core::platform::Os::Windows,
+    ] {
+        let mut app = fixture_on(Root::of::<ThemePagesFixture>(), os, 1120., 740.);
+        app.wait_for("label:更多")?;
+        app.press("label:更多")?;
+        app.wait_for("DOMAIN-SUFFIX")?;
+        assert!(app.shows("example.org") && app.shows("MATCH") && app.shows("Test group"));
+        for (w, h) in [
+            (892., 600.),
+            (1049., 600.),
+            (1050., 600.),
+            (1120., 740.),
+            (1586., 992.),
+        ] {
+            app.set_viewport(size(px(w), px(h)))?;
+            app.wait_for("label:前往规则")?;
+            for name in [
+                "更多",
+                "应用设置",
+                "前往规则",
+                "前往流量统计",
+                "前往覆写",
+                "前往DNS",
+                "前往域名嗅探",
+                "前往内核设置",
+                "前往系统代理",
+                "前往虚拟网卡",
+                "前往主题设置",
+            ] {
+                let node = app.screen().layout(&format!("label:{name}"))?.unwrap();
+                assert!(
+                    !node.clipped && !node.hidden,
+                    "{os:?} {w}×{h} {name} {node:?}"
+                );
+            }
+        }
+        app.press_at("example.org", point(px(3.), px(3.)))?;
+        app.wait_for("offline.invalid")?;
+        app.press("label:返回更多")?;
+        for (target, content) in [
+            ("流量统计", "出站"),
+            ("覆写", "还没有覆写"),
+            ("DNS", "DNS 覆写"),
+            ("域名嗅探", "启用嗅探"),
+            ("内核设置", "监听端口"),
+            ("系统代理", "代理开关"),
+            ("虚拟网卡", "协议栈"),
+        ] {
+            app.press(&format!("label:前往{target}"))?;
+            app.wait_for(content)?;
+            app.press("label:返回更多")?;
+            app.wait_for("example.org")?;
+        }
+        app.press("label:前往主题设置")?;
+        app.wait_for("顶部栏顺序")?;
+        assert!(!app.shows("label:显示卡片预览"));
+        assert!(!app.shows("label:前往规则"));
+        assert!(!app.shows("example.org"));
+        app.press("label:返回更多")?;
+        app.wait_for("example.org")?;
+        assert!(!app.shows("label:返回主题设置"));
+    }
+    Ok(())
+}
+
+fn more_before_settings(app: &Headless) -> bool {
+    let x = |name| app.screen().layout(name).unwrap().unwrap().bounds.origin.x;
+    x("label:更多") < x("label:应用设置")
+}
+
+#[test]
+fn theme_pages_third_party_switch_still_controls_its_own_cards() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<ThirdPartyPagesFixture>(),
+        nsh_core::platform::Os::MacOs,
+        892.,
+        600.,
+    );
+    app.wait_for("label:更多")?;
+    app.press("label:更多")?;
+    app.wait_for("example.org")?;
+    app.press("label:前往主题设置")?;
+    app.press("label:显示规则摘录")?;
+    app.press("label:返回更多")?;
+    app.wait_for("查看分流条件与目标策略")?;
+    assert!(!app.shows("example.org"));
+    app.press("label:前往主题设置")?;
+    app.press("label:显示规则摘录")?;
+    app.press("label:返回更多")?;
+    app.wait_for("example.org")?;
+    Ok(())
+}
+
+#[test]
+fn theme_pages_keep_order_on_write_failure_and_allow_retry() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<RetryThemeFixture>(),
+        nsh_core::platform::Os::MacOs,
+        1120.,
+        740.,
+    );
+    app.wait_for("label:更多")?;
+    app.press("label:更多")?;
+    app.press("label:前往主题设置")?;
+    app.press("label:上移更多")?;
+    app.wait_for("主题偏好写入失败")?;
+    assert!(!more_before_settings(&app));
+    app.press("label:上移更多")?;
+    app.wait_for("label:下移更多")?;
+    assert!(more_before_settings(&app));
+    Ok(())
+}
+
+#[test]
+fn theme_pages_install_keeps_the_preview_order_and_cards_clear_of_actions() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<NewThemeFixture>(),
+        nsh_core::platform::Os::MacOs,
+        1120.,
+        740.,
+    );
+    app.wait_for("label:主题商店")?;
+    app.press("label:主题商店")?;
+    app.press("label:预览主题 日落橘猫")?;
+    app.wait_for("安装并使用")?;
+    app.press("label:更多")?;
+    for width in [892., 1050.] {
+        app.set_viewport(size(px(width), px(600.)))?;
+        app.wait_for("label:前往主题设置")?;
+        let last = app.screen().layout("label:前往主题设置")?.unwrap();
+        let apply = app.screen().layout("安装并使用")?.unwrap();
+        assert!(
+            !last.clipped
+                && !last.hidden
+                && last.bounds.origin.y + last.bounds.size.height < apply.bounds.origin.y,
+            "{last:?} {apply:?}"
+        );
+    }
+    app.press("label:前往主题设置")?;
+    app.press("label:上移更多")?;
+    assert!(more_before_settings(&app));
+    app.press("安装并使用")?;
+    app.wait_for("label:返回更多")?;
+    app.press("label:返回更多")?;
+    app.wait_for("example.org")?;
+    assert!(!app.shows("安装并使用") && more_before_settings(&app));
+    Ok(())
+}
+
+#[test]
+fn theme_pages_preferences_and_order_persist_and_preview_is_reversible() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<ThemePagesFixture>(),
+        nsh_core::platform::Os::MacOs,
+        892.,
+        600.,
+    );
+    app.wait_for("label:更多")?;
+    app.set_viewport(size(px(892.), px(600.)))?;
+    assert!(!more_before_settings(&app));
+    app.press_key("mod+k")?;
+    app.type_text("label:搜索命令", "主题设置")?;
+    app.press_key("enter")?;
+    app.wait_for("顶部栏顺序")?;
+    app.press("label:上移更多")?;
+    app.wait_for("label:下移更多")?;
+    assert!(more_before_settings(&app));
+    assert!(!app.shows("label:显示卡片预览") && !app.shows("label:前往规则"));
+    app.press("label:更多")?;
+    app.wait_for("MATCH")?;
+    app.press("label:主题商店")?;
+    app.press("label:预览主题 日落橘猫")?;
+    app.wait_for("取消预览")?;
+    app.press("label:更多")?;
+    app.press("label:前往主题设置")?;
+    app.press("恢复默认顺序")?;
+    assert!(!more_before_settings(&app));
+    app.press("取消预览")?;
+    app.wait_for("label:切换系统代理")?;
+    assert!(more_before_settings(&app));
+    app.press("label:更多")?;
+    app.wait_for("example.org")?;
+    Ok(())
 }
 
 #[component]

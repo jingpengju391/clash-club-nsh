@@ -1,12 +1,65 @@
 //! Only project display fields. A subscription must never supply a live
 //! selection, fixed node, health check or delay history.
-use super::{API_LIMIT, Proxies, Proxy, Value};
+use super::{API_LIMIT, Proxies, Proxy, Rule, Value};
 use crate::config::{
     aggregate::{filters, matches_any},
-    array, string,
+    array,
+    local::{Form, Section},
+    string,
 };
 use anyhow::{Result, ensure};
 use std::collections::{HashMap, HashSet};
+
+impl Rule {
+    // Use the same rule syntax as the local editor. Bound the work even for
+    // very large subscriptions, but leave room for the final catch-all rule.
+    pub(crate) fn preview(config: &Value) -> std::sync::Arc<[Self]> {
+        let rules = array(config, "rules");
+        let mut rows = Vec::with_capacity(3);
+        let first = rules.iter().enumerate().take(32);
+        let last = rules
+            .iter()
+            .enumerate()
+            .next_back()
+            .filter(|(i, _)| *i >= 32);
+        for (index, raw) in first.chain(last) {
+            let Some(text) = raw.as_str().filter(|s| s.len() <= 512) else {
+                continue;
+            };
+            if text.chars().any(char::is_control) {
+                continue;
+            }
+            let Ok(rule) = Form::open(Section::Rules, Some(raw)) else {
+                continue;
+            };
+            let catch_all = rule.kind == "MATCH";
+            if matches!(rule.kind.as_str(), "" | "AND" | "OR" | "NOT" | "SUB-RULE")
+                || rule.pattern.contains(',')
+                || catch_all != rule.pattern.is_empty()
+                || rule.target.is_empty()
+            {
+                continue;
+            }
+            if rows.len() == 3 {
+                if !catch_all {
+                    continue;
+                }
+                rows.pop();
+            }
+            rows.push(Self {
+                kind: rule.kind,
+                payload: rule.pattern,
+                proxy: rule.target,
+                index: Some(index),
+                ..Default::default()
+            });
+            if catch_all {
+                break;
+            }
+        }
+        rows.into()
+    }
+}
 
 fn node(item: &Value) -> Proxy {
     Proxy {
@@ -141,5 +194,40 @@ impl Proxies {
         }
         result.preview_order = Some(order);
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rule_preview_preserves_real_targets_and_skips_ambiguous_rows() {
+        assert!(Rule::preview(&json!({})).is_empty());
+        let rows = Rule::preview(
+            &json!({"rules": [null, "malformed", "DOMAIN,,REJECT", "MATCH,",
+            "AND,((NETWORK,TCP),(DST-PORT,443)),DIRECT", "SUB-RULE,(NETWORK,TCP),nested",
+            "IP-CIDR, 192.0.2.0/24, DIRECT, no-resolve", "RULE-SET,ads,REJECT,src,no-resolve",
+            "MATCH,自动选择", "MATCH,unreachable"]}),
+        );
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].payload, "192.0.2.0/24");
+        assert_eq!(rows[0].proxy, "DIRECT");
+        assert_eq!(rows[1].proxy, "REJECT");
+        assert_eq!(rows[2].proxy, "自动选择");
+    }
+
+    #[test]
+    fn rule_preview_keeps_the_last_match_in_large_subscriptions() {
+        let mut rules = vec![json!("DOMAIN-SUFFIX,example.org,DIRECT"); 1000];
+        rules.push(json!("MATCH,Proxy"));
+        let rows = Rule::preview(&json!({"rules": rules}));
+        assert_eq!(
+            rows.iter().map(|r| r.index.unwrap()).collect::<Vec<_>>(),
+            [0, 1, 1000]
+        );
+        assert_eq!(rows[2].kind, "MATCH");
+        assert_eq!(rows[2].proxy, "Proxy");
     }
 }
