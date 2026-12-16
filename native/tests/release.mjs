@@ -75,6 +75,7 @@ test(
     assert.equal(result.status, 0, result.stderr)
     symlinkSync(new URL('../../build/', import.meta.url), join(dir, 'build'))
     symlinkSync(new URL('../macos/', import.meta.url), join(native, 'macos'))
+    symlinkSync(new URL('../assets/', import.meta.url), join(native, 'assets'))
     writeFileSync(join(dir, 'LICENSE'), 'fixture')
     const files = join(dir, 'extra', 'files')
     const sidecar = join(dir, 'extra', 'sidecar')
@@ -119,6 +120,10 @@ test(
     execFileSync(process.execPath, [script, 'package'], { cwd: dir, env, stdio: 'pipe' })
     const app = join(dir, 'dist', 'native', 'Clash Party Native.app')
     execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', app])
+    assert.deepEqual(
+      readFileSync(join(app, 'Contents', 'Resources', 'service-icons-LICENSE.md')),
+      readFileSync(join(native, 'assets', 'services', 'LICENSE.md'))
+    )
     const signature = spawnSync('/usr/bin/codesign', ['-dvvv', app], { encoding: 'utf8' })
     const hash = signature.stderr.match(/^CDHash=([0-9a-f]{40})$/m)[1]
     const probe = execFileSync(join(app, 'Contents', 'MacOS', 'clash-party-native'), {

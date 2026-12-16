@@ -188,6 +188,9 @@ pub enum Slot {
     Network,
     CurrentRoute,
     Routes,
+    Node,
+    Exit,
+    Services,
     Quota,
 }
 
@@ -336,7 +339,11 @@ impl Widget {
             matches!(
                 w,
                 Self::Slot {
-                    name: Slot::Routes | Slot::CurrentRoute
+                    name: Slot::Routes
+                        | Slot::CurrentRoute
+                        | Slot::Node
+                        | Slot::Exit
+                        | Slot::Services
                 }
             )
         })
@@ -474,8 +481,16 @@ impl Check {
             }
             Widget::Slot { name } => {
                 ensure!(
-                    self.dashboard || !matches!(name, Slot::CurrentRoute | Slot::Routes),
-                    "快捷线路只能放在概览中"
+                    self.dashboard
+                        || !matches!(
+                            name,
+                            Slot::CurrentRoute
+                                | Slot::Routes
+                                | Slot::Node
+                                | Slot::Exit
+                                | Slot::Services
+                        ),
+                    "线路、出口和服务状态只能放在概览中"
                 );
                 ensure!(self.slots.insert(*name), "同一布局内不能重复放置原生区域")
             }

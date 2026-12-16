@@ -608,7 +608,10 @@ fn SwitchFixture() -> impl IntoElement {
         let (action, id) = commands.with(|rx| {
             loop {
                 let (action, id) = rx.try_recv().expect("expected queued switch");
-                if !matches!(action, Action::View(_) | Action::ViewRoutes) {
+                if !matches!(
+                    action,
+                    Action::View(_) | Action::ViewRoutes | Action::Probe(_)
+                ) {
                     break (action, id.unwrap());
                 }
             }
@@ -789,7 +792,7 @@ fn handoff_shows_the_blocked_port_while_routes_remain_browsable() -> Result<(), 
     app.wait_for("释放端口")?;
     app.press_key("f3")?;
     app.wait_for("等待端口")?;
-    let route = "label:选择 Test group · Example A";
+    let route = "label:查看全部节点";
     let original = app.screen().id(route)?;
     app.wait_for("7890 · 56 秒")?;
     app.press_key("f4")?;
@@ -817,7 +820,7 @@ fn handoff_shows_the_blocked_port_while_routes_remain_browsable() -> Result<(), 
     app.wait_for("设置代理")?;
     app.press_key("f7")?;
     app.wait_for("运行中")?;
-    assert!(!app.shows("等待端口") && app.shows("Smart"));
+    assert!(!app.shows("等待端口") && app.shows("Example A"));
     Ok(())
 }
 
@@ -1548,7 +1551,7 @@ fn theme_frames_replace_navigation_and_keep_virtual_proxy_actions() -> Result<()
 }
 
 #[test]
-fn sunset_preview_keeps_navigation_and_three_working_routes_in_view() -> Result<(), String> {
+fn sunset_preview_keeps_navigation_and_services_in_view() -> Result<(), String> {
     for os in [
         nsh_core::platform::Os::Windows,
         nsh_core::platform::Os::MacOs,
@@ -1558,13 +1561,14 @@ fn sunset_preview_keeps_navigation_and_three_working_routes_in_view() -> Result<
         app.press("label:主题商店")?;
         app.press("label:预览主题 日落橘猫")?;
         app.wait_for("正在预览 · 日落橘猫")?;
-        app.wait_for("label:选择 Test group · Example C")?;
-        assert!(app.shows("运行中") && app.shows("Smart"));
-        assert!(app.shows("43 ms") && app.shows("超时"));
+        app.wait_for("label:查看 Discord 服务状态")?;
+        assert!(app.shows("运行中") && app.shows("Example A"));
+        assert!(app.shows("服务状态") && !app.screen().enabled("label:重新检测服务")?);
+        assert!(!app.shows("Offline") && !app.shows("本地配置"));
         assert!(!app.shows("label:选择 Test group · Example D"));
         for (w, h) in [(892., 600.), (1050., 600.), (1120., 740.), (1586., 992.)] {
             app.set_viewport(size(px(w), px(h)))?;
-            app.wait_for("label:选择 Test group · Example C")?;
+            app.wait_for("label:查看 Discord 服务状态")?;
             let visible = |query: &str| -> Result<_, String> {
                 let item = app
                     .screen()
@@ -1581,8 +1585,8 @@ fn sunset_preview_keeps_navigation_and_three_working_routes_in_view() -> Result<
             let toggle = visible("label:切换虚拟网卡")?;
             let active = visible("label:查看全部节点")?;
             let meter = visible("label:查看下载详情")?;
-            let node = visible("label:选择 Test group · Example C")?;
-            let delay = visible("label:测速 Test group · Example C")?;
+            let node = visible("label:查看 Discord 服务状态")?;
+            let delay = visible("label:查看 Bilibili 服务状态")?;
             let apply = visible("安装并使用")?;
             assert!(
                 nav.origin.y.0 < 58.
@@ -1598,7 +1602,7 @@ fn sunset_preview_keeps_navigation_and_three_working_routes_in_view() -> Result<
         app.press("label:查看连接详情")?;
         app.wait_for("label:筛选")?;
         app.press("label:网络概览")?;
-        app.wait_for("label:选择 Test group · Example A")?;
+        app.wait_for("label:查看 ChatGPT 服务状态")?;
         app.press("label:查看全部节点")?;
         app.wait_for("代理组与节点")?;
         app.wait_for("label:选择 Test group · Example F")?;
@@ -1616,12 +1620,7 @@ fn RouteFixture() -> impl IntoElement {
     let s = running_state();
     let (client, mut actions) = crate::engine::service::Client::capture();
     s.client.replace(Some(client));
-    let plugin = crate::themes::EXAMPLES
-        .iter()
-        .find(|(_, p)| p.id == "example.sunset")
-        .unwrap()
-        .1
-        .clone();
+    let plugin = crate::themes::legacy_sunset();
     s.receive(Event::ThemePreview(Arc::new(plugin)));
     let handle = spawn(async move {
         while let Some((action, ticket)) = actions.recv().await {
@@ -1715,5 +1714,132 @@ fn navigation_and_search_stay_interactive_during_transitions() -> Result<(), Str
         assert!(app.screen().matches("label:选择 Test group · Example B")?);
         assert!(!app.screen().matches("label:选择 Test group · Example A")?);
     }
+    Ok(())
+}
+#[component]
+fn ServicesFixture() -> impl IntoElement {
+    use crate::engine::probe::{Network, Report, Support, Target};
+    let s = sunset_state();
+    let (client, mut actions) = crate::engine::service::Client::capture();
+    s.client.replace(Some(client));
+    let handle = spawn(async move {
+        let mut previous = 0;
+        let mut cycle = 0;
+        while let Some((action, _)) = actions.recv().await {
+            let Action::Probe(request) = action else {
+                continue;
+            };
+            if request.id != previous {
+                previous = request.id;
+                cycle += 1;
+            }
+            if cycle == 1 && request.targets.contains(&Target::Google) {
+                assert_eq!(request.targets, &Target::SERVICES[4..]);
+            }
+            for t in request.targets {
+                let (region, ip, node, support) = match t {
+                    Target::Exit => ("JP", "192.0.2.8", "Example A", Support::Available),
+                    Target::ChatGpt if cycle > 1 => {
+                        ("CA", "192.0.2.16", "Toronto", Support::Reachable)
+                    }
+                    Target::ChatGpt => ("US", "198.51.100.12", "Seattle", Support::Reachable),
+                    Target::Claude => (
+                        "JP",
+                        "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff",
+                        "Tokyo · Example · long long long long name",
+                        Support::Available,
+                    ),
+                    Target::Discord => ("SG", "203.0.113.32", "Singapore", Support::Restricted),
+                    Target::Bilibili => ("HK", "192.0.2.90", "Hong Kong", Support::Reachable),
+                    Target::Google => ("", "", "Example A", Support::Available),
+                    Target::GitHub => ("", "", "Unknown", Support::Reachable),
+                    _ => ("", "", "", Support::Timeout),
+                };
+                let report = Report {
+                    support,
+                    country: (!region.is_empty()).then(|| region.to_owned()),
+                    ip: ip.parse().ok(),
+                    node: (!node.is_empty()).then(|| node.to_owned()),
+                    network: (t == Target::Exit).then_some(Network::Business),
+                    score: (t == Target::Exit).then_some(90),
+                };
+                s.receive(Event::Probe(request.id, t, report));
+            }
+        }
+    });
+    cleanup(move || handle.cancel());
+    on_key("f5", move |_| {
+        let mut status = s.status.get_untracked().unwrap();
+        status.revision += 1;
+        s.receive(Event::Ready(status));
+        s.receive(Event::Summary(Default::default()));
+    });
+    crate::window(s)
+}
+
+#[test]
+fn sunset_shows_per_service_flags_addresses_and_refreshes_shared_results() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<ServicesFixture>(),
+        nsh_core::platform::Os::MacOs,
+        1120.,
+        740.,
+    );
+    let tile = "label:查看 ChatGPT 服务状态";
+    let refresh = "label:重新检测服务";
+    let all = "label:查看全部服务";
+    let first = "🇺🇸  198.51.100.12";
+    let updated = "🇨🇦  192.0.2.16";
+    app.wait_for(tile)?;
+    app.wait_for(first)?;
+    assert!(!app.shows("Offline") && !app.shows("本地配置"));
+    app.wait_for("🇯🇵 日本 · 商业网络 · 良好 90")?;
+    app.wait_for("🇸🇬  203.0.113.32")?;
+    app.wait_for("🇭🇰  192.0.2.90")?;
+    for (width, height) in [(892., 600.), (1050., 600.), (1120., 740.), (1586., 992.)] {
+        app.set_viewport(size(px(width), px(height)))?;
+        for label in [
+            tile,
+            all,
+            refresh,
+            "ChatGPT",
+            "Claude",
+            "Discord",
+            "Bilibili",
+            "label:查看 Bilibili 服务状态",
+            "label:查看全部节点",
+            "Example A",
+            first,
+        ] {
+            let item = app.screen().layout(label)?.unwrap();
+            assert!(!item.clipped && !item.hidden, "{width} {label} {item:?}");
+        }
+    }
+    app.press(tile)?;
+    app.wait_for("role:dialog")?;
+    for target in crate::engine::probe::Target::SERVICES {
+        assert!(app.screen().matches(target.name())?, "{target:?}");
+    }
+    app.wait_for("≈ 192.0.2.8")?;
+    app.wait_for("未返回 IP")?;
+    app.wait_for("🇺🇸 美国")?;
+    app.wait_for("2001:db8:ffff:ffff:ffff:ffff:ffff:ffff")?;
+    app.press("重新检测全部")?;
+    app.wait_for("🇨🇦 加拿大")?;
+    app.press_key("Escape")?;
+    app.wait_for(updated)?;
+    assert!(!app.shows(first));
+    app.set_viewport(size(px(892.), px(600.)))?;
+    app.press(all)?;
+    app.wait_for("role:dialog")?;
+    app.press_key("Escape")?;
+    app.press(refresh)?;
+    app.wait_for(updated)?;
+    app.press_key("f5")?;
+    app.wait_for(updated)?;
+    app.press("label:查看全部节点")?;
+    app.wait_for("代理组与节点")?;
+    app.press("label:网络概览")?;
+    app.wait_for(updated)?;
     Ok(())
 }

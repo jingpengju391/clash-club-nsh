@@ -71,6 +71,9 @@ type ThemeSlot =
   | 'network'
   | 'currentRoute'
   | 'routes'
+  | 'node'
+  | 'exit'
+  | 'services'
   | 'quota'
 type ThemeToken =
   | 'background'

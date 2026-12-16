@@ -6,6 +6,7 @@ mod palette;
 mod plot;
 mod previews;
 mod routes;
+mod services;
 mod thumbnail;
 use super::*;
 use crate::themes::{BUILTINS, Destination, EXAMPLES, Example, Plot, Plugin, Preferences, Store};
@@ -16,6 +17,7 @@ pub(super) use dashboard::overview;
 pub(super) use frame::workspace;
 pub(super) use pages::custom_page;
 pub(super) use plot::chart;
+pub(super) use services::{Results, service_panel};
 
 #[derive(Clone, Copy)]
 pub(super) struct Selection {

@@ -129,6 +129,7 @@ pub enum Action {
     ForgetRemoval(u64),
     View(Option<Page>),
     ViewRoutes,
+    Probe(super::probe::Request),
     Refresh,
     Read(Document),
     BrowseLocal(String, local::Section),
@@ -157,6 +158,7 @@ impl Action {
             self,
             Self::View(_)
                 | Self::ViewRoutes
+                | Self::Probe(_)
                 | Self::Usage(_, _)
                 | Self::Read(_)
                 | Self::ForgetRemoval(_)
@@ -201,6 +203,7 @@ pub enum Event {
     Local(Arc<local::List>),
     Proxies(Arc<Proxies>),
     Routes(Option<super::api::RouteGroup>),
+    Probe(u64, super::probe::Target, super::probe::Report),
     Rules(Arc<Vec<Rule>>),
     Providers(Arc<Vec<Provider>>),
     Summary(super::api::Summary),

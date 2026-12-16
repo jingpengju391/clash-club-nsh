@@ -7,7 +7,7 @@ fn mix(a: AdaptiveColor, b: AdaptiveColor, amount: f32) -> AdaptiveColor {
     )
 }
 
-fn legible(fg: AdaptiveColor, bg: AdaptiveColor, minimum: f32) -> AdaptiveColor {
+pub(super) fn legible(fg: AdaptiveColor, bg: AdaptiveColor, minimum: f32) -> AdaptiveColor {
     fn adjust(fg: Hsla, bg: Hsla, minimum: f32) -> Hsla {
         let solid = fg.alpha(1.);
         if solid.contrast_ratio(bg) >= minimum {

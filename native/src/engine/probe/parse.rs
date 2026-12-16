@@ -1,0 +1,270 @@
+//! Public status/region markers and IP quality weights follow the FlClash
+//! service_status / Concord checks. A reachable website alone does not
+//! establish access to a paid catalogue, an account or a particular model.
+use super::{Network, Report, Support, Target};
+use serde_json::Value;
+use std::net::IpAddr;
+
+fn country(raw: &str) -> Option<String> {
+    let code = match raw.trim() {
+        "中国" | "中国大陆" | "CHN" => "CN",
+        "中国香港" | "香港" | "HKG" => "HK",
+        "中国澳门" | "澳门" | "MAC" => "MO",
+        "中国台湾" | "台湾" | "TWN" => "TW",
+        "日本" | "JPN" => "JP",
+        "美国" | "USA" => "US",
+        "韩国" | "KOR" => "KR",
+        "新加坡" | "SGP" => "SG",
+        "英国" | "GBR" => "GB",
+        "加拿大" | "CAN" => "CA",
+        "德国" | "DEU" => "DE",
+        "法国" | "FRA" => "FR",
+        "澳大利亚" | "AUS" => "AU",
+        "印度" | "IND" => "IN",
+        "马来西亚" | "MYS" => "MY",
+        "荷兰" | "NLD" => "NL",
+        "俄罗斯" | "RUS" => "RU",
+        "BLR" => "BY",
+        "CUB" => "CU",
+        "IRN" => "IR",
+        "PRK" => "KP",
+        "SYR" => "SY",
+        text => text,
+    }
+    .to_ascii_uppercase();
+    (code.len() == 2
+        && code.bytes().all(|b| b.is_ascii_uppercase())
+        && !matches!(code.as_str(), "XX" | "ZZ"))
+    .then_some(code)
+}
+
+fn ip(value: &str) -> Option<IpAddr> {
+    let addr = value.trim().parse::<IpAddr>().ok()?.to_canonical();
+    let local = match addr {
+        IpAddr::V4(v) => {
+            let [first, second, ..] = v.octets();
+            v.is_private()
+                || v.is_link_local()
+                || first == 0
+                || first >= 240
+                || (first == 100 && (64..128).contains(&second))
+                || (first == 198 && (18..=19).contains(&second))
+        }
+        IpAddr::V6(v) => v.is_unique_local() || v.is_unicast_link_local(),
+    };
+    (!local && !addr.is_loopback() && !addr.is_unspecified() && !addr.is_multicast())
+        .then_some(addr)
+}
+
+fn network(data: &Value, risk: &Value) -> Option<Network> {
+    let kind = [&data["company"]["type"], &data["asn"]["type"]]
+        .into_iter()
+        .find_map(|v| match v.as_str()? {
+            "hosting" => Some(Network::Hosting),
+            "isp" | "residential" => Some(Network::Residential),
+            "business" | "banking" | "government" | "education" => Some(Network::Business),
+            "mobile" => Some(Network::Mobile),
+            _ => None,
+        });
+    if risk["is_datacenter"] == true || risk["is_hosting"] == true || kind == Some(Network::Hosting)
+    {
+        Some(Network::Hosting)
+    } else if risk["is_mobile"] == true {
+        Some(Network::Mobile)
+    } else {
+        kind
+    }
+}
+
+fn network_penalty(network: Option<Network>) -> u8 {
+    match network {
+        Some(Network::Business) => 10,
+        Some(Network::Hosting) => 25,
+        _ => 0,
+    }
+}
+
+fn quality(risk: &Value, network: Option<Network>) -> Option<u8> {
+    let mut score = 100 - network_penalty(network);
+    for (flag, penalty) in [("is_vpn", 15), ("is_proxy", 20), ("is_tor", 70)] {
+        if risk[flag].as_bool()? {
+            score = score.saturating_sub(penalty);
+        }
+    }
+    if risk["is_abuser"] == true {
+        score = score.saturating_sub(55);
+    }
+    Some(score)
+}
+
+fn exit(data: &Value) -> Option<Report> {
+    let addr = ip(data["ip"].as_str()?)?;
+    let risk = ["risk", "privacy"]
+        .into_iter()
+        .map(|key| &data[key])
+        .find(|v| v.is_object())
+        .unwrap_or(data);
+    let network = network(data, risk);
+    Some(Report {
+        support: Support::Available,
+        ip: Some(addr),
+        network,
+        score: quality(risk, network),
+        country: data["location"]["country_code"]
+            .as_str()
+            .or_else(|| data["country_code"].as_str())
+            .and_then(country),
+        node: None,
+    })
+}
+
+pub(super) fn supplement(mut primary: Report, extra: Report) -> Report {
+    if primary.ip.is_none() && extra.ip.is_some() {
+        return extra;
+    }
+    if primary.ip.is_some() && primary.ip == extra.ip && primary.network.is_none() {
+        primary.network = extra.network;
+        primary.country = primary.country.or(extra.country);
+        primary.score = primary
+            .score
+            .map(|s| s.saturating_sub(network_penalty(extra.network)))
+            .or(extra.score);
+    }
+    primary
+}
+
+// Only inspect specific fields. Never render untrusted page text in the UI.
+fn field<'a>(body: &'a str, key: &str) -> Option<&'a str> {
+    let tail = body
+        .split_once(&format!("\"{key}\""))?
+        .1
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start();
+    Some(tail.strip_prefix('"')?.split_once('"')?.0)
+}
+
+fn region(body: &str, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|k| field(body, k).and_then(country))
+}
+
+pub(super) fn response(target: Target, status: u16, body: &str) -> Report {
+    use Support::*;
+    use Target::*;
+    let mut r = Report {
+        support: match status {
+            200..=299 => Reachable,
+            401 | 403 | 429 => Restricted,
+            451 => Unsupported,
+            _ => Failed,
+        },
+        ..Report::default()
+    };
+    if !(200..300).contains(&status) {
+        if body.contains("unsupported_country") || body.contains("unsupported_region") {
+            r.support = Unsupported;
+        }
+        return r;
+    }
+    match target {
+        Exit => {
+            return serde_json::from_str(body)
+                .ok()
+                .as_ref()
+                .and_then(exit)
+                .unwrap_or_default();
+        }
+        Google if status == 204 => r.support = Available,
+        Google | GitHub => (),
+        ChatGpt | Claude | Discord => {
+            let trace = |key: &str| body.lines().find_map(|l| l.strip_prefix(key));
+            r.country = trace("loc=").and_then(country);
+            r.ip = trace("ip=").and_then(ip);
+            if r.ip.is_none() && r.country.is_none() {
+                r.support = Failed;
+            }
+            if target == Claude
+                && matches!(
+                    r.country.as_deref(),
+                    Some("AF" | "BY" | "CN" | "CU" | "HK" | "IR" | "KP" | "MO" | "RU" | "SY")
+                )
+            {
+                r.support = Unsupported;
+            }
+        }
+        Bilibili => {
+            let v: Value = serde_json::from_str(body).unwrap_or_default();
+            let data = &v["data"];
+            if v["code"] == 0 && data.is_object() {
+                r.ip = data["addr"].as_str().and_then(ip);
+                r.country = ["country_code", "country"]
+                    .iter()
+                    .find_map(|k| data[*k].as_str().and_then(country));
+            } else {
+                r.support = if v["code"] == -412 {
+                    Restricted
+                } else {
+                    Failed
+                };
+            }
+        }
+        YouTube => {
+            r.country = region(body, &["GL", "countryCode", "country_code"]);
+            let text = body.to_ascii_lowercase();
+            if text.contains("premium is not available in your") {
+                r.support = Unsupported;
+            } else if text.contains("youtube premium") || text.contains("spunlimited") {
+                r.support = Available;
+            }
+        }
+        Gemini => {
+            r.country = body
+                .split_once(",2,1,200,\"")
+                .and_then(|(_, v)| country(v.get(..3)?));
+            if matches!(
+                r.country.as_deref(),
+                Some("CN" | "RU" | "BY" | "CU" | "IR" | "KP" | "SY")
+            ) {
+                r.support = Unsupported;
+            }
+        }
+        Spotify => {
+            r.country = region(body, &["countryCode"]);
+            if body
+                .to_ascii_lowercase()
+                .contains("not available in your country")
+            {
+                r.support = Unsupported;
+            } else if r.country.is_some() {
+                r.support = Available;
+            }
+        }
+        Prime => {
+            r.country = region(body, &["currentTerritory"]);
+            if body.contains("\"isServiceRestricted\":true") {
+                r.support = Unsupported;
+            } else if r.country.is_some() {
+                r.support = Available;
+            }
+        }
+        TikTok => {
+            r.country = body
+                .split_once("\"webapp.app-context\"")
+                .and_then(|(_, v)| region(v.split('}').next()?, &["region"]));
+            if body.contains("not available in your region") {
+                r.support = Unsupported;
+            }
+        }
+        Netflix | Disney => {
+            r.country = region(body, &["currentCountry", "countryCode"]);
+            if body.contains("\"inSupportedLocation\":false")
+                || body.to_ascii_lowercase().contains("not available in your")
+            {
+                r.support = Unsupported;
+            } else if body.contains("\"inSupportedLocation\":true") {
+                r.support = Available;
+            }
+        }
+    }
+    r
+}

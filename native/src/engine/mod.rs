@@ -4,6 +4,7 @@ mod github;
 mod installer;
 mod logs;
 mod mcp;
+pub mod probe;
 pub mod process;
 mod proxy;
 pub mod service;

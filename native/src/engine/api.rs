@@ -64,11 +64,53 @@ pub struct RouteGroup {
     pub name: String,
     pub current: String,
     pub choices: Vec<(String, Option<u32>)>,
+    /// Live leaf of the selection. Smart and load balancing may have no single leaf.
+    pub node: Option<String>,
+    pub(crate) selection: u64,
 }
 
 impl Proxies {
     pub fn is_preview(&self) -> bool {
         self.preview_order.is_some()
+    }
+
+    fn leaf<'a>(&'a self, mut name: &'a str) -> Option<String> {
+        let mut seen = std::collections::HashSet::new();
+        while seen.insert(name) {
+            let proxy = self.proxies.get(name)?;
+            if proxy.all.is_empty() {
+                return (!proxy.kind.is_empty()
+                    && !proxy.pending_members
+                    && !matches!(
+                        proxy.kind.to_ascii_lowercase().as_str(),
+                        "selector" | "smart" | "urltest" | "fallback" | "loadbalance" | "relay"
+                    ))
+                .then(|| name.to_owned());
+            }
+            let next = proxy
+                .fixed
+                .as_ref()
+                .filter(|v| !v.is_empty())
+                .unwrap_or(&proxy.now);
+            if next.is_empty() || !proxy.all.contains(next) {
+                return None;
+            }
+            name = next;
+        }
+        None
+    }
+
+    // Rule mode may route individual services through groups other than the
+    // displayed selector. Do not reuse results after any group changes.
+    fn selection(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        for (key, proxy) in &self.proxies {
+            if !proxy.all.is_empty() {
+                (key, &proxy.now, &proxy.fixed).hash(&mut h);
+            }
+        }
+        h.finish()
     }
 
     pub fn routes(&self, mode: &str) -> Option<RouteGroup> {
@@ -123,6 +165,8 @@ impl Proxies {
         Some(RouteGroup {
             name: name.to_owned(),
             current: group.now.clone(),
+            node: self.leaf(name),
+            selection: self.selection(),
             choices,
         })
     }
@@ -454,6 +498,28 @@ impl Feed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn route_follows_nested_groups_and_invalidates_other_service_selections() {
+        let mut data: Proxies = serde_json::from_value(json!({"proxies": {
+            "GLOBAL":{"type":"Selector","all":["Primary","Stream"],"now":"Primary"},
+            "Primary":{"type":"Selector","all":["Smart"],"now":"Smart"},
+            "Stream":{"type":"Selector","all":["A","B"],"now":"B"},
+            "Smart":{"type":"Smart","all":["A","B","Primary"],"now":"A","fixed":"B"},
+            "A":{"type":"AnyTLS"},"B":{"type":"Shadowsocks"}
+        }}))
+        .unwrap();
+        let before = data.routes("rule").unwrap();
+        assert_eq!(before.node.as_deref(), Some("B"));
+        data.proxies.get_mut("Stream").unwrap().now = "A".into();
+        assert_ne!(before.selection, data.routes("rule").unwrap().selection);
+        data.proxies.get_mut("Smart").unwrap().fixed = None;
+        assert_eq!(data.routes("global").unwrap().node.as_deref(), Some("A"));
+        for unresolved in ["Primary", "unknown", ""] {
+            data.proxies.get_mut("Smart").unwrap().now = unresolved.into();
+            assert_eq!(data.routes("rule").unwrap().node, None);
+        }
+    }
 
     #[test]
     fn quick_routes_respect_mode_group_order_and_the_current_selection() {

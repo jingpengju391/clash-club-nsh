@@ -5,7 +5,7 @@
 ## 试用和修改
 
 1. 在「主题商店」中选择「日落橘猫」并点「保存 JS」，或复制 [sunset.theme.js](sunset.theme.js)。改用自己的 `id`、`name` 和 `author`。
-2. 修改 `shell`、`pages`、`dashboard` 或 `nodes`。例如，将 `shell` 中的 `pages` 换成 `['overview', 'profiles', 'proxies', 'traffic', 'settings']`，再把 `dashboard` 中 `traffic` 和 `routes` 的位置互换。
+2. 修改 `shell`、`pages`、`dashboard` 或 `nodes`。例如，将 `shell` 中的 `pages` 换成 `['overview', 'profiles', 'proxies', 'traffic', 'settings']`，再把 `dashboard` 中 `traffic` 和 `services` 的位置互换。
 3. 在商店点「导入 JS 插件」，选择文件并预览。首次安装点「安装并使用」。想继续修改时按 Esc，编辑原文件后再次导入。
 4. 更新已有主题时保留 `id`、修改 `version`，预览后点「更新并使用」。同 ID 的安装会替换旧内容，另存为不同的 ID 可以同时保留两个版本。请自己保留源文件。
 
@@ -54,7 +54,7 @@ defineTheme({
 })
 ```
 
-其他完整示例有[日落橘猫](sunset.theme.js)的全宽插画与快捷选点、[潮汐](tidal.theme.js)的自定义图表与分页面布局、[脉冲控制台](pulse.theme.js)的图标侧栏和右侧面板，以及[港湾](minimal.theme.js)的底部导航。第三方文件不需要在 Rust 中注册。
+其他完整示例有[日落橘猫](sunset.theme.js)的全宽插画、节点与服务状态、[潮汐](tidal.theme.js)的自定义图表与分页面布局、[脉冲控制台](pulse.theme.js)的图标侧栏和右侧面板，以及[港湾](minimal.theme.js)的底部导航。第三方文件不需要在 Rust 中注册。
 
 ## API v1
 
@@ -77,6 +77,8 @@ defineTheme({
 - `ui.nav(page, style)` 生成可点击的导航，样式可选 `tab`、`pill`、`icon`、`tile`、`button`。页面名、颜色和读数的完整列表见 [theme-api.d.ts](theme-api.d.ts)。
 - `ui.banner('sunset', content)` 在概览中叠放内置风景插画与原生前景。每个布局最多一个横幅。目前只支持随应用提供的 `sunset` 插画，不接受路径、网址或外部资源。
 - `ui.slot(name)` 嵌入原生操作区域。`engine` 控制内核，`segments` 切换模式，`network` 显示系统代理和虚拟网卡，`quota` 显示订阅及配额。`currentRoute` 和 `routes` 仅用于概览，按需读取手动选择组。规则模式使用第一个可见选择组，全局模式使用 `GLOBAL`。每个布局中同一个插槽只能出现一次。
+- 概览还可以使用 3 个插槽。`node` 显示当前节点并保留内核开关，`exit` 显示出口地区、网络类型、质量和 IP，点击进入代理组。`services` 显示带服务图标的四张状态卡片和全部服务入口，适合放在宽度约 40% 的纵向容器中。`quota` 可以独立使用。
+- 可见的 `exit` 和 `services` 会通过内核的混合端口检测固定的公开站点。主题无法指定检测网址或读取响应数据。预览、未启动或尚未监听时不发起检测。见[出口与服务检测](../README.md#出口与服务检测)。
 - `ui.chart(style, height, stretch)` 选择图表、指定高度并决定是否占用额外空间。省略 `style` 时用顶层图表。
 
 ### 自定义曲线

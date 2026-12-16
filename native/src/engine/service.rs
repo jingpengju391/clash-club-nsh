@@ -145,6 +145,7 @@ pub(super) struct Service {
     removal: Option<crate::config::Removal>,
     pub page: Option<Page>,
     show_routes: bool,
+    probes: super::probe::Worker,
     views: watch::Receiver<Option<Page>>,
     current_ticket: Option<u64>,
     pub events: mpsc::Sender<Event>,
@@ -244,6 +245,7 @@ impl Service {
             rule_preview: Arc::default(),
             page: Some(Page::Overview),
             show_routes: false,
+            probes: Default::default(),
             views,
             current_ticket: None,
             events,
@@ -668,6 +670,7 @@ impl Service {
     }
 
     async fn stop(&mut self) -> Result<()> {
+        self.probes.cancel();
         let proxy = self.release().await;
         self.streams.stop();
         self.logs.stop();
@@ -700,6 +703,9 @@ impl Service {
         let latest = *self.views.borrow_and_update();
         if latest.is_some() && (latest != page || (page == Some(Page::Overview) && !show_routes)) {
             self.views.mark_changed();
+        }
+        if !show_routes {
+            self.probes.cancel();
         }
         self.page = page;
         self.show_routes = show_routes;
@@ -1408,6 +1414,19 @@ impl Service {
             }
             View(page) => self.view(page, false).await?,
             ViewRoutes => self.view(Some(Page::Overview), true).await?,
+            Probe(request) => {
+                let runtime = self.process.as_ref().and_then(|process| {
+                    let port = u16::try_from(self.catalog.control["mixed-port"].as_u64()?).ok()?;
+                    (port != 0
+                        && self.show_routes
+                        && self.listening()
+                        && *self.views.borrow() == Some(Page::Overview)
+                        && process.id() == Some(request.pid)
+                        && self.revision == request.revision)
+                        .then(|| (process.api.clone(), port))
+                });
+                self.probes.start(request, runtime, self.events.clone());
+            }
             Refresh => self.refresh().await?,
             BrowseLocal(id, section) => {
                 let list = local::List::read(&self.catalog, &self.ws, id, section)?;

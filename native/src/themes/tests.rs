@@ -2,10 +2,22 @@ use super::*;
 
 const TIDE: &str = include_str!("../../themes/tidal.theme.js");
 
+pub(crate) fn sunset_111() -> String {
+    Example::Sunset
+        .source()
+        .replace("'1.2.0'", "'1.1.1'")
+        .replace("ui.slot('node')", "ui.slot('engine')")
+        .replace("ui.slot('exit')", "ui.slot('currentRoute')")
+        .replace(
+            "ui.stack({ widthPercent: 40 }, ui.slot('services'))",
+            "ui.stack({ widthPercent: 40, gap: compact ? 12 : 22, justify: 'between' }, ui.slot('quota'), ui.slot('routes'))",
+        )
+}
+
 // Recreate the published 1.1.0 layouts only in tests, including both settings
 // branches. The user-chosen order and switch value live outside the plugin.
 fn sunset_110() -> String {
-    Example::Sunset.source()
+    sunset_111()
         .replace("'1.1.1'", "'1.1.0'")
         .replace("  pages: {", "  settings: { details: { label: '显示卡片预览', default: true } }, pages: {")
         .replace("const rows =", r#"const captions = {
@@ -166,7 +178,7 @@ fn only_unmodified_sunset_gets_the_new_pages() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let source = Example::Sunset.source();
     let current = compiler::compile(source)?;
-    let previous = source
+    let previous = sunset_111()
         .replace("'1.1.1'", "'1.0.1'")
         .replace("        ui.nav('custom:more', 'pill'),\n", "");
     let previous = format!(
@@ -196,6 +208,9 @@ fn only_unmodified_sunset_gets_the_new_pages() -> Result<()> {
     let tidal = compiler::compile(TIDE)?;
     assert!(has_logs(&tidal.shell.as_ref().unwrap().wide));
     let base = Store::default().select(&tidal);
+    let published = compiler::compile(&sunset_111())?;
+    base.select(&published).save(dir.path())?;
+    assert_eq!(Store::load(dir.path())?, base.select(&current));
     let recent = compiler::compile(&previous)?;
     assert!(recent.pages.is_empty());
     base.select(&recent).save(dir.path())?;
@@ -259,10 +274,11 @@ fn sunset_round_trips_and_validates_layout_extensions() -> Result<()> {
         ("widthPercent: 40", "widthPercent: 101"),
         ("widthPercent: 30", "widthPercent: 30, width: 5"),
         ("ui.slot('brand')", "ui.slot('routes')"),
-        (
-            "ui.slot('engine')",
-            "ui.banner('sunset', ui.slot('engine'))",
-        ),
+        ("ui.slot('brand')", "ui.slot('node')"),
+        ("ui.slot('brand')", "ui.slot('exit')"),
+        ("ui.slot('brand')", "ui.slot('services')"),
+        ("ui.slot('exit')", "ui.slot('services')"),
+        ("ui.slot('node')", "ui.banner('sunset', ui.slot('engine'))"),
         ("ui.counter('upload')", "ui.counter('profile')"),
     ] {
         let js = source.replace(from, to);

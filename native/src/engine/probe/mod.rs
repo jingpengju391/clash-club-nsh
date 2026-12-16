@@ -1,0 +1,342 @@
+//! Read-only dashboard probes. Only fixed public HTTPS destinations, through
+//! the running core's HTTP listener. Never retry via the OS default route.
+mod parse;
+use super::{
+    api::{Api, Connections},
+    events::Event,
+};
+use futures_util::{StreamExt, stream};
+use hyper_util::client::legacy::connect::HttpInfo;
+use reqwest::{Client, Proxy, redirect::Policy};
+use std::{net::IpAddr, time::Duration};
+use tokio::{sync::mpsc, task::JoinSet, time::timeout};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum Target {
+    Exit,
+    ChatGpt,
+    Claude,
+    Discord,
+    Bilibili,
+    Google,
+    GitHub,
+    YouTube,
+    Gemini,
+    Netflix,
+    Disney,
+    Prime,
+    Spotify,
+    TikTok,
+}
+
+impl Target {
+    pub const SERVICES: [Self; 13] = [
+        Self::ChatGpt,
+        Self::Claude,
+        Self::Discord,
+        Self::Bilibili,
+        Self::Google,
+        Self::GitHub,
+        Self::YouTube,
+        Self::Gemini,
+        Self::Netflix,
+        Self::Disney,
+        Self::Prime,
+        Self::Spotify,
+        Self::TikTok,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Exit => "出口 IP",
+            Self::ChatGpt => "ChatGPT",
+            Self::Claude => "Claude",
+            Self::Discord => "Discord",
+            Self::Bilibili => "Bilibili",
+            Self::Google => "Google",
+            Self::GitHub => "GitHub",
+            Self::YouTube => "YouTube",
+            Self::Gemini => "Gemini",
+            Self::Netflix => "Netflix",
+            Self::Disney => "Disney+",
+            Self::Prime => "Prime Video",
+            Self::Spotify => "Spotify",
+            Self::TikTok => "TikTok",
+        }
+    }
+
+    fn url(self) -> &'static str {
+        match self {
+            Self::Exit => "https://api.ipapi.is/",
+            Self::ChatGpt => "https://chat.openai.com/cdn-cgi/trace",
+            Self::Claude => "https://claude.ai/cdn-cgi/trace",
+            Self::Discord => "https://discord.com/cdn-cgi/trace",
+            Self::Bilibili => "https://api.bilibili.com/x/web-interface/zone",
+            Self::Google => "https://www.google.com/generate_204",
+            Self::GitHub => "https://github.com/",
+            Self::YouTube => "https://www.youtube.com/premium?hl=en",
+            Self::Gemini => "https://gemini.google.com/",
+            Self::Netflix => "https://www.netflix.com/title/81280792",
+            Self::Disney => "https://www.disneyplus.com/",
+            Self::Prime => "https://www.primevideo.com/",
+            Self::Spotify => {
+                "https://www.spotify.com/api/content/v1/country-selector?platform=web&format=json"
+            }
+            Self::TikTok => "https://www.tiktok.com/",
+        }
+    }
+
+    fn limit(self) -> usize {
+        match self {
+            Self::Google | Self::GitHub => 0,
+            Self::Exit
+            | Self::Bilibili
+            | Self::ChatGpt
+            | Self::Claude
+            | Self::Discord
+            | Self::Spotify => 32 * 1024,
+            _ => 512 * 1024,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Support {
+    Available,
+    Reachable,
+    Restricted,
+    Unsupported,
+    Timeout,
+    #[default]
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Network {
+    Business,
+    Hosting,
+    Residential,
+    Mobile,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    pub support: Support,
+    pub country: Option<String>,
+    pub ip: Option<IpAddr>,
+    pub network: Option<Network>,
+    pub score: Option<u8>,
+    pub node: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct Request {
+    pub id: u64,
+    pub targets: Vec<Target>,
+    pub pid: u32,
+    pub revision: u64,
+}
+
+#[derive(Default)]
+pub(super) struct Worker {
+    id: u64,
+    queue: Option<mpsc::UnboundedSender<Target>>,
+    tasks: JoinSet<()>,
+}
+
+impl Worker {
+    pub fn cancel(&mut self) {
+        self.queue = None;
+        self.tasks.abort_all();
+    }
+
+    pub fn start(
+        &mut self,
+        request: Request,
+        runtime: Option<(Api, u16)>,
+        events: mpsc::Sender<Event>,
+    ) {
+        let Request { id, targets, .. } = request;
+        // Expanding the sheet while the first cards are still loading adds
+        // work to the same four slots and shares one native TLS root store.
+        if runtime.is_some()
+            && self.id == id
+            && let Some(tx) = &self.queue
+            && !tx.is_closed()
+        {
+            for target in targets {
+                let _ = tx.send(target);
+            }
+            return;
+        }
+        self.cancel();
+        self.id = id;
+        while self.tasks.try_join_next().is_some() {}
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        for target in targets {
+            let _ = tx.send(target);
+        }
+        self.queue = runtime.is_some().then_some(tx);
+        self.tasks.spawn(async move {
+            // Reading native certificate roots can block. Never do that on
+            // the single service thread that also handles network switches.
+            let ctx = if let Some((api, port)) = runtime {
+                tokio::task::spawn_blocking(move || client(port))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .map(|client| (client, api))
+            } else {
+                None
+            };
+            let mut results = stream::poll_fn(move |cx| rx.poll_recv(cx))
+                .map(|target| {
+                    let ctx = ctx.as_ref();
+                    async move {
+                        let report = match ctx {
+                            Some((client, api)) => check(client, api, target).await,
+                            None => Report::default(),
+                        };
+                        (target, report)
+                    }
+                })
+                .buffer_unordered(4);
+            while let Some((target, report)) = results.next().await {
+                if events.send(Event::Probe(id, target, report)).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+}
+
+fn client(port: u16) -> reqwest::Result<Client> {
+    Client::builder()
+        .no_proxy()
+        .proxy(Proxy::all(format!("http://127.0.0.1:{port}"))?)
+        .https_only(true)
+        .redirect(Policy::custom(|attempt| {
+            let url = attempt.url();
+            if attempt.previous().len() <= 3
+                && url.scheme() == "https"
+                && url.port().is_none()
+                && attempt
+                    .previous()
+                    .first()
+                    .is_some_and(|first| first.host() == url.host())
+            {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }))
+        .connect_timeout(Duration::from_secs(4))
+        .timeout(Duration::from_secs(7))
+        .user_agent(concat!("ClashPartyNative/", env!("CARGO_PKG_VERSION")))
+        .build()
+}
+
+// Match our exact CONNECT socket, not another user's connection to the same
+// site. The destination IP in /connections is the server, never the exit IP.
+fn node(connections: &Connections, source: std::net::SocketAddr, host: &str) -> Option<String> {
+    connections
+        .connections
+        .iter()
+        .find(|c| {
+            c.metadata.host.eq_ignore_ascii_case(host)
+                && c.metadata.source_port.parse::<u16>().ok() == Some(source.port())
+                && c.metadata
+                    .source_ip
+                    .parse::<IpAddr>()
+                    .ok()
+                    .is_some_and(|ip| ip.to_canonical() == source.ip())
+        })?
+        .chains
+        .first()
+        .filter(|v| !v.is_empty())
+        .cloned()
+}
+
+async fn request(
+    client: &Client,
+    api: &Api,
+    target: Target,
+    url: &'static str,
+) -> reqwest::Result<Report> {
+    let mut response = client.get(url).send().await?;
+    let status = response.status().as_u16();
+    let source = response
+        .extensions()
+        .get::<HttpInfo>()
+        .map(HttpInfo::local_addr);
+    let outbound = if let Some(source) = source.filter(|addr| addr.ip().is_loopback()) {
+        let host = response.url().host_str().unwrap_or_default().to_owned();
+        timeout(Duration::from_millis(450), async {
+            // The private controller may return thousands of connections. Do
+            // not deserialize that list on the single network-switch thread.
+            let bytes = api
+                .request(hyper::Method::GET, "/connections", None)
+                .await
+                .ok()?;
+            tokio::task::spawn_blocking(move || {
+                let connections = serde_json::from_slice(&bytes).ok()?;
+                node(&connections, source, &host)
+            })
+            .await
+            .ok()?
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+    let mut data = Vec::new();
+    while data.len() < target.limit() {
+        let Some(chunk) = response.chunk().await? else {
+            break;
+        };
+        data.extend_from_slice(&chunk[..chunk.len().min(target.limit() - data.len())]);
+    }
+    let mut report = parse::response(target, status, &String::from_utf8_lossy(&data));
+    report.node = outbound;
+    Ok(report)
+}
+
+async fn check(client: &Client, api: &Api, target: Target) -> Report {
+    let query = |url| async move {
+        match request(client, api, target, url).await {
+            Ok(report) => report,
+            Err(e) if e.is_timeout() => Report {
+                support: Support::Timeout,
+                ..Report::default()
+            },
+            Err(_) => Report::default(),
+        }
+    };
+    let mut result = query(target.url()).await;
+    match target {
+        Target::ChatGpt if matches!(result.support, Support::Failed | Support::Timeout) => {
+            let alternate = query("https://chatgpt.com/cdn-cgi/trace").await;
+            if alternate.support != Support::Failed {
+                result = alternate;
+            }
+        }
+        Target::Exit => {
+            if result.ip.is_none() {
+                result = query("https://api.ipquery.io/?format=json").await;
+            }
+            if result.network.is_none() {
+                // A different HTTPS host can follow a different Smart route.
+                // Ask only about its own observed address, never send an IP as input.
+                let alternate = query("https://iplocate.io/api/lookup/").await;
+                result = parse::supplement(result, alternate);
+            }
+        }
+        _ => {}
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests;

@@ -26,6 +26,7 @@ pub(super) enum Panel {
         action: Action,
     },
     Detail(String, String),
+    Services,
     WebDav,
 }
 
@@ -59,6 +60,7 @@ pub(crate) struct State {
     pub history: Signal<VecDeque<Speed>>,
     pub groups: Signal<Arc<Proxies>>,
     pub routes: Signal<Option<crate::engine::api::RouteGroup>>,
+    pub(super) probes: Signal<themes::Results>,
     pub delays: Signal<HashMap<String, u32>>,
     pub expanded: Signal<Option<BTreeSet<String>>>,
     pub show_hidden: Signal<bool>,
@@ -116,6 +118,7 @@ impl State {
             history: live(VecDeque::new()),
             groups: live(Arc::default()),
             routes: signal(None),
+            probes: signal(themes::Results::default()),
             delays: signal(HashMap::new()),
             expanded: signal(None),
             show_hidden: signal(false),
@@ -228,7 +231,10 @@ impl State {
     pub fn discard_page_data(self) {
         self.paused.set(false);
         match self.page.get_untracked() {
-            Page::Overview => self.routes.set(None),
+            Page::Overview => {
+                self.routes.set(None);
+                self.probes.update(|v| v.pause());
+            }
             Page::Connections => self.connections.set(Arc::default()),
             Page::Rules => self.rules.set(Arc::default()),
             Page::Logs => {
@@ -478,6 +484,15 @@ impl State {
                         )
                     })
                 });
+                if self.status.with_untracked(|old| {
+                    old.as_ref().is_none_or(|old| {
+                        old.revision != status.revision || old.standby != status.standby
+                    })
+                }) || profile_changed
+                    || pid_changed
+                {
+                    self.probes.set(themes::Results::default());
+                }
                 if profile_changed || pid_changed {
                     self.counts.set((None, None));
                     self.routes.set(None);
@@ -518,10 +533,27 @@ impl State {
                     v.push_back(speed);
                 })
             }
-            Event::Summary(summary) => self.summary.set(summary),
+            Event::Summary(summary) => {
+                self.summary.set(summary);
+                // A settings-only revision does not produce a new Routes event.
+                // Reuse the visible dashboard heartbeat for expiry, with no timer
+                // or traffic while the window is closed or minimized.
+                if self.viewing(Page::Overview)
+                    && self.probes.with_untracked(themes::Results::needs_check)
+                    && self.needs_routes()
+                {
+                    untracked(|| self.check_services(false));
+                }
+            }
             Event::Routes(routes) => {
                 if self.running() && self.needs_routes() {
                     self.routes.set(routes);
+                    untracked(|| self.check_services(false));
+                }
+            }
+            Event::Probe(id, target, report) => {
+                if self.viewing(Page::Overview) {
+                    self.probes.update(|v| v.accept(id, target, report));
                 }
             }
             Event::Proxies(groups) => {

@@ -124,6 +124,7 @@ function resources(dir) {
   }
   if (mac) helperPackage(files)
   copy(join(root, 'LICENSE'), join(dir, 'LICENSE'))
+  copy(join(native, 'assets', 'services', 'LICENSE.md'), join(dir, 'service-icons-LICENSE.md'))
 }
 
 // Kept separate so normal installs never need privileges. The macOS

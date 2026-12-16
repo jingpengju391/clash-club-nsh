@@ -6,6 +6,11 @@ mod presets;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub(crate) fn legacy_sunset() -> Plugin {
+    compiler::compile(&tests::sunset_111()).unwrap()
+}
+
 pub(crate) use compiler::inspect;
 pub(crate) use presets::BUILTINS;
 
@@ -201,6 +206,9 @@ impl Plugin {
             }
             ("example.sunset", "1.1.0") => {
                 "b2b408addbe847033a38322688e3904ae5831299c6a010a80ab12a1aeaa51b9a"
+            }
+            ("example.sunset", "1.1.1") => {
+                "dede2307d6561f1a64ce7dc1781863bd92770c8743adcd839962a6328c8dbf5e"
             }
             _ => return Ok(false),
         };

@@ -4,7 +4,7 @@ defineTheme({
   apiVersion: 1,
   id: 'example.sunset',
   name: '日落橘猫',
-  version: '1.1.1',
+  version: '1.2.0',
   author: 'Clash Party',
   fullBleed: true,
   chart: 'area',
@@ -128,11 +128,11 @@ defineTheme({
       'sunset',
       ui.stack(
         { widthPercent: 30, gap: compact ? 8 : 10, justify: 'between' },
-        ui.slot('engine'),
+        ui.slot('node'),
         ui.slot('segments'),
         ui.slot('network'),
         ui.row({ height: 1, bg: 'border' }, ui.spacer()),
-        ui.slot('currentRoute')
+        ui.slot('exit')
       )
     )
     const divider = ui.stack({ width: 1, bg: 'border' }, ui.spacer())
@@ -163,18 +163,14 @@ defineTheme({
         )
       )
     )
-    const routes = ui.stack(
-      { widthPercent: 40, gap: compact ? 12 : 22, justify: 'between' },
-      ui.slot('quota'),
-      ui.slot('routes')
-    )
+    const services = ui.stack({ widthPercent: 40 }, ui.slot('services'))
     return [
       hero,
       ui.row(
         { padding: compact ? 16 : 24, gap: compact ? 14 : 22, align: 'stretch', grow: true },
         traffic,
         divider,
-        routes
+        services
       )
     ]
   }

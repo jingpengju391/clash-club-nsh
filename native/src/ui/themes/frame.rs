@@ -274,7 +274,10 @@ fn power(s: State) -> View {
 
 pub(super) fn slot(s: State, name: Slot) -> View {
     match name {
-        Slot::Engine => displays::engine(s),
+        Slot::Engine => displays::engine(s, false),
+        Slot::Node => displays::engine(s, true),
+        Slot::Exit => services::exit(s),
+        Slot::Services => services::card(s),
         Slot::Network => displays::network(s),
         Slot::Segments => mode_strip(s, true),
         Slot::CurrentRoute => routes::current_route(s),

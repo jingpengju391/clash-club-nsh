@@ -1,5 +1,32 @@
 use super::*;
-use crate::themes::{Align as Cross, BoxStyle, Condition, Justify, Reading, Tone, Widget};
+use crate::themes::{Align as Cross, BoxStyle, Condition, Justify, Reading, Slot, Tone, Widget};
+
+fn condition_met(s: State, condition: &Condition) -> bool {
+    match condition {
+        Condition::Running => s.running(),
+        Condition::Configured => s.config().is_some_and(|c| c.has_profile()),
+        Condition::SystemProxy => s.system_proxy(),
+        Condition::Tun => s.tun(),
+        Condition::Dark => dark(),
+        Condition::Setting(key) => s.themes.setting(key),
+    }
+}
+
+// Network requests must follow the same responsive layout and conditional
+// branch as the dashboard, including switches defined by a third-party theme.
+pub(super) fn visible_slot(s: State, w: &Widget, slot: Slot) -> bool {
+    match w {
+        Widget::Slot { name } => *name == slot,
+        Widget::Row { children, .. }
+        | Widget::Stack { children, .. }
+        | Widget::Card { children, .. } => children.iter().any(|w| visible_slot(s, w, slot)),
+        Widget::Banner { content, .. } => visible_slot(s, content, slot),
+        Widget::When { condition, yes, no } => {
+            visible_slot(s, if condition_met(s, condition) { yes } else { no }, slot)
+        }
+        _ => false,
+    }
+}
 
 fn tone(key: Tone) -> AdaptiveColor {
     match key {
@@ -223,14 +250,7 @@ pub(super) fn widget(s: State, item: &Widget) -> View {
             };
             let grows = (growth(yes), growth(no));
             let (yes, no) = (yes.clone(), no.clone());
-            let matches = computed(move || match &condition {
-                Condition::Running => s.running(),
-                Condition::Configured => s.config().is_some_and(|c| c.has_profile()),
-                Condition::SystemProxy => s.system_proxy(),
-                Condition::Tun => s.tun(),
-                Condition::Dark => dark(),
-                Condition::Setting(key) => s.themes.setting(key),
-            });
+            let matches = computed(move || condition_met(s, &condition));
             dynamic_view(move || {
                 let branch = if matches.get() { &yes } else { &no };
                 untracked(|| widget(s, branch))

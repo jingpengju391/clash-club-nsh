@@ -79,7 +79,7 @@ pub(super) fn banner(s: State, artwork: Artwork, content: View) -> View {
         )
 }
 
-pub(super) fn engine(s: State) -> View {
+pub(super) fn engine(s: State, show_node: bool) -> View {
     dynamic_view(move || {
         let running = s.running();
         let configured = s.config().is_some_and(|c| c.has_profile());
@@ -94,6 +94,30 @@ pub(super) fn engine(s: State) -> View {
             .config()
             .and_then(|c| Core::from_id(c.core()).ok())
             .map_or_else(|| "Mihomo".to_string(), |v| v.label().to_owned());
+        let node = computed(move || {
+            if !show_node || !running {
+                return None;
+            }
+            if s.mode_is("direct") {
+                return Some("直连模式".to_owned());
+            }
+            // A Smart group can pick a different server for each request.
+            // Prefer a configured leaf, then the outbound observed for the IP lookup.
+            let observed = s.probes.with(services::Results::exit_node);
+            s.routes.with(|group| {
+                group
+                    .as_ref()
+                    .and_then(|g| g.node.clone())
+                    .or(observed)
+                    .or_else(|| {
+                        group
+                            .as_ref()
+                            .map(|g| g.current.clone())
+                            .filter(|v| !v.is_empty())
+                    })
+            })
+        });
+        let hint_core = core.clone();
         control(action, move || {
             if running || configured {
                 s.start_stop()
@@ -107,7 +131,10 @@ pub(super) fn engine(s: State) -> View {
             if s.feedback.core_pending() {
                 s.feedback.status_progress().unwrap_or_default()
             } else {
-                action.to_owned()
+                node.get().map_or_else(
+                    || action.to_owned(),
+                    |name| format!("{name} · {hint_core} · {action}"),
+                )
             }
         }))
         .flex_row()
@@ -126,16 +153,39 @@ pub(super) fn engine(s: State) -> View {
             .rounded(px(8.)),
         )
         .child(
-            heading(move || s.feedback.core_title().unwrap_or(status))
-                .text_size(|| scaled(0.030, 26., 48.))
-                .font_weight(FontWeight::BOLD),
+            heading(move || {
+                s.feedback
+                    .core_title()
+                    .map(str::to_owned)
+                    .or_else(|| node.get())
+                    .unwrap_or_else(|| status.to_owned())
+            })
+            .min_w(px(0.))
+            .truncate()
+            .text_size(move || {
+                if node.get().is_some() {
+                    scaled(0.024, 21., 38.)
+                } else {
+                    scaled(0.030, 26., 48.)
+                }
+            })
+            .font_weight(FontWeight::BOLD),
         )
         .child(divider().h(px(21.)))
         .child(
-            label(move || s.feedback.port_wait().unwrap_or_else(|| core.clone()))
-                .text_size(|| scaled(0.015, 13., 23.))
-                .font_weight(FontWeight::MEDIUM)
-                .truncate(),
+            label(move || {
+                s.feedback.port_wait().unwrap_or_else(|| {
+                    if node.get().is_some() && !s.feedback.core_pending() {
+                        status.to_owned()
+                    } else {
+                        core.clone()
+                    }
+                })
+            })
+            .flex_shrink_0()
+            .text_size(|| scaled(0.015, 13., 23.))
+            .font_weight(FontWeight::MEDIUM)
+            .truncate(),
         )
     })
 }
