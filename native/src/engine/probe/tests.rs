@@ -139,13 +139,13 @@ async fn isolated_service_routes() -> Result<()> {
             panic!("missing result")
         };
         eprintln!(
-            "{target:?} {:?} ip={} country={} node={} network={:?} score={}",
+            "{target:?} {:?} ip={} country={} node={} network={:?} risk={}",
             r.support,
             r.ip.is_some(),
             r.country.is_some(),
             r.node.is_some(),
             r.network,
-            r.score.is_some()
+            r.risk.is_some()
         );
         if r.node.as_deref() == Some("DIRECT") {
             matched += 1;
@@ -178,6 +178,14 @@ fn trace_and_zone_take_only_the_service_reported_client_address() {
         response(Target::Bilibili, 200, r#"{"code":-412}"#).support,
         Support::Restricted
     );
+    let domestic = response(
+        Target::Bilibili,
+        200,
+        r#"{"code":0,"data":{"country":"中国","country_code":86,"province":"广东","city":"深圳","addr":"203.0.113.1"}}"#,
+    );
+    assert_eq!(domestic.country.as_deref(), Some("CN"));
+    assert_eq!(domestic.region.as_deref(), Some("广东"));
+    assert_eq!(domestic.city.as_deref(), Some("深圳"));
     for fake in [
         "not an ip",
         "::1",
@@ -254,22 +262,25 @@ fn trace_and_zone_take_only_the_service_reported_client_address() {
 }
 
 #[test]
-fn exit_quality_requires_observed_risk_flags_and_clamps_each_penalty() {
+fn local_risk_requires_observed_flags_and_caps_at_100() {
     let mut data = json!({"ip":"203.0.113.9","location":{"country_code":"jp"},"company":{"type":"business"},"is_proxy":false,"is_tor":false});
     let lookup = |d: &serde_json::Value| parse::response(Target::Exit, 200, &d.to_string());
     let r = lookup(&data);
     assert_eq!(r.network, Some(Network::Business));
     assert_eq!(r.country.as_deref(), Some("JP"));
-    assert_eq!(r.score, None);
+    assert_eq!(r.risk, None);
     data["is_vpn"] = json!(false);
-    assert_eq!(lookup(&data).score, Some(90));
+    assert_eq!(lookup(&data).risk, Some(Risk::Estimated(10)));
     data["risk"] = json!({"is_mobile":true,"is_proxy":true,"is_vpn":false,"is_tor":false});
     let r = lookup(&data);
-    assert_eq!((r.network, r.score), (Some(Network::Mobile), Some(80)));
+    assert_eq!(
+        (r.network, r.risk),
+        (Some(Network::Mobile), Some(Risk::Estimated(20)))
+    );
     data["risk"]["is_datacenter"] = json!(true);
     assert_eq!(lookup(&data).network, Some(Network::Hosting));
     data["risk"]["is_tor"] = json!(true);
-    assert_eq!(lookup(&data).score, Some(0));
+    assert_eq!(lookup(&data).risk, Some(Risk::Estimated(100)));
     data["ip"] = json!("not-an-address");
     assert_eq!(lookup(&data), Report::default());
 }
@@ -287,20 +298,26 @@ fn exit_uses_one_complete_location_and_isp_record() {
         "company":{"type":"isp"}, "privacy":{"is_proxy":false,"is_vpn":false,"is_tor":false}
     }));
     assert_eq!(complete.network, Some(Network::Residential));
-    assert_eq!(complete.score, Some(100));
+    assert_eq!(complete.risk, Some(Risk::Estimated(0)));
     assert_eq!(complete.region.as_deref(), Some("Shanghai"));
-    assert_eq!(
-        parse::supplement(limited.clone(), complete.clone()),
-        complete
-    );
+    for pair in [
+        [limited.clone(), complete.clone()],
+        [complete.clone(), limited.clone()],
+    ] {
+        let chosen = parse::combine(&pair);
+        assert_eq!(chosen.ip, limited.ip);
+        assert_eq!(chosen.secondary_ipv6, Some("2001:db8::1".parse().unwrap()));
+        assert_eq!(chosen.city, limited.city);
+        assert_eq!((chosen.risk, chosen.network), (None, None));
+    }
     let nested = lookup(json!({
         "ip":"203.0.113.1", "location":{"country_code":"CN", "state":"Guangdong", "city":"Guangzhou"},
         "risk":{"is_proxy":false,"is_vpn":true,"is_tor":false}
     }));
     assert_eq!(nested.city.as_deref(), Some("Guangzhou"));
-    let same = parse::supplement(limited, nested);
+    let same = parse::combine(&[limited, nested]);
     assert_eq!(same.city.as_deref(), Some("Shenzhen"));
-    assert_eq!(same.score, Some(85));
+    assert_eq!(same.risk, Some(Risk::Estimated(15)));
     assert_eq!(same.country.as_deref(), Some("CN"));
 }
 
@@ -316,17 +333,98 @@ fn supplemental_exit_metadata_never_crosses_smart_egress_addresses() {
         200,
         r#"{"ip":"203.0.113.8","country_code":"DE","privacy":{"is_hosting":true}}"#,
     );
-    assert_eq!(parse::supplement(first.clone(), extra.clone()), first);
-    let updated = parse::supplement(
+    assert_eq!(parse::combine(&[first.clone(), extra.clone()]), first);
+    let updated = parse::combine(&[
         first.clone(),
         Report {
             ip: first.ip,
             ..extra
         },
-    );
+    ]);
     assert_eq!(
-        (updated.network, updated.score),
-        (Some(Network::Hosting), Some(60))
+        (updated.network, updated.risk),
+        (Some(Network::Hosting), Some(Risk::Estimated(40)))
     );
     assert_eq!(updated.country.as_deref(), Some("DE"));
+}
+
+#[tokio::test]
+async fn ippure_is_primary_and_its_risk_is_not_a_quality_score() {
+    let result = lookup_exit(|url| async move {
+        assert_eq!(url, "https://my.ippure.com/v1/info");
+        parse::ippure(r#"{"ip":"203.0.113.8","countryCode":"CN","region":"Guangdong","city":"Shenzhen","isResidential":true,"fraudScore":14}"#).unwrap()
+    }).await;
+    assert_eq!(result.risk, Some(Risk::IpPure(14)));
+    assert_eq!(result.network, Some(Network::Residential));
+    assert_eq!(result.country.as_deref(), Some("CN"));
+    assert_eq!(result.city.as_deref(), Some("Shenzhen"));
+    for invalid in [
+        json!(-1),
+        json!(101),
+        json!(256),
+        json!(null),
+        json!("14"),
+        json!(2.5),
+    ] {
+        let data = json!({"ip":"203.0.113.8","fraudScore":invalid,"isResidential":false});
+        let partial = parse::ippure(&data.to_string()).unwrap();
+        assert_eq!(partial.risk, None);
+        assert_eq!(partial.network, Some(Network::Hosting));
+    }
+    assert!(parse::ippure(r#"{"ip":"127.0.0.1","fraudScore":0}"#).is_none());
+    assert!(parse::ippure("invalid").is_none());
+}
+
+#[tokio::test]
+async fn backups_preserve_ipv4_and_ignore_metadata_for_a_different_address() {
+    let urls = std::cell::RefCell::new(Vec::new());
+    let result = lookup_exit(|url| {
+        urls.borrow_mut().push(url);
+        std::future::ready(match url {
+            "https://my.ippure.com/v1/info" => Report { support: Support::Timeout, ..Default::default() },
+            "https://api.ipapi.is/" => parse::response(Target::Exit, 200, r#"{"ip":"203.0.113.1","region":"Guangdong","country":"China","city":"Shenzhen"}"#),
+            "https://iplocate.io/api/lookup/" => parse::response(Target::Exit, 200, r#"{"ip":"2001:db8::1","country_code":"CN","subdivision":"Shanghai","city":"Shanghai","company":{"type":"isp"},"privacy":{"is_vpn":false,"is_proxy":false,"is_tor":false}}"#),
+            "https://api.ipquery.io/?format=json" => parse::response(Target::Exit, 200, r#"{"ip":"203.0.113.1","location":{"country_code":"CN","state":"Guangdong","city":"Shenzhen"},"risk":{"is_proxy":true,"is_tor":false,"is_vpn":false}}"#),
+            _ => panic!("unexpected source"),
+        })
+    }).await;
+    assert_eq!(
+        urls.into_inner(),
+        [
+            Target::Exit.url(),
+            EXIT_BACKUPS[0],
+            EXIT_BACKUPS[1],
+            EXIT_BACKUPS[2]
+        ]
+    );
+    assert_eq!(result.city.as_deref(), Some("Shenzhen"));
+    assert_eq!(result.risk, Some(Risk::Estimated(20)));
+    assert_eq!(result.network, None);
+    assert_eq!(result.secondary_ipv6, Some("2001:db8::1".parse().unwrap()));
+}
+
+#[tokio::test]
+async fn only_ipv6_is_still_usable_and_same_ip_votes_never_change_ippure_risk() {
+    let primary = parse::ippure(r#"{"ip":"2001:db8::1","countryCode":"CN","region":"Shanghai","city":"Shanghai","fraudScore":14}"#).unwrap();
+    let result = lookup_exit(|url| {
+        std::future::ready(if url == Target::Exit.url() {
+            primary.clone()
+        } else {
+            Report::default()
+        })
+    })
+    .await;
+    assert_eq!(result, primary);
+    let mut backup = parse::response(
+        Target::Exit,
+        200,
+        r#"{"ip":"2001:db8::1","country_code":"CN","region":"Guangdong","city":"Shenzhen","company":{"type":"hosting"}}"#,
+    );
+    backup.node = Some("Other".into());
+    let combined = parse::combine(&[primary, backup.clone(), backup]);
+    assert_eq!(combined.risk, Some(Risk::IpPure(14)));
+    assert_eq!(combined.network, Some(Network::Hosting));
+    assert_eq!(combined.node, None);
+    assert_eq!(combined.city.as_deref(), Some("Shenzhen"));
+    assert_eq!(combined.secondary_ipv6, None);
 }

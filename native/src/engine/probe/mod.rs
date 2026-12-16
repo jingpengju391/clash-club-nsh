@@ -71,7 +71,7 @@ impl Target {
 
     fn url(self) -> &'static str {
         match self {
-            Self::Exit => "https://api.ipapi.is/",
+            Self::Exit => "https://my.ippure.com/v1/info",
             Self::ChatGpt => "https://chat.openai.com/cdn-cgi/trace",
             Self::Claude => "https://claude.ai/cdn-cgi/trace",
             Self::Discord => "https://discord.com/cdn-cgi/trace",
@@ -123,6 +123,12 @@ pub enum Network {
     Mobile,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Risk {
+    IpPure(u8),
+    Estimated(u8),
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
     pub support: Support,
@@ -131,7 +137,8 @@ pub struct Report {
     pub city: Option<String>,
     pub ip: Option<IpAddr>,
     pub network: Option<Network>,
-    pub score: Option<u8>,
+    pub risk: Option<Risk>,
+    pub secondary_ipv6: Option<std::net::Ipv6Addr>,
     pub node: Option<String>,
 }
 
@@ -304,9 +311,54 @@ async fn request(
         };
         data.extend_from_slice(&chunk[..chunk.len().min(target.limit() - data.len())]);
     }
-    let mut report = parse::response(target, status, &String::from_utf8_lossy(&data));
+    let body = String::from_utf8_lossy(&data);
+    let mut report =
+        if target == Target::Exit && url == target.url() && (200..300).contains(&status) {
+            parse::ippure(&body).unwrap_or_default()
+        } else {
+            parse::response(target, status, &body)
+        };
     report.node = outbound;
     Ok(report)
+}
+
+const EXIT_BACKUPS: [&str; 3] = [
+    "https://api.ipapi.is/",
+    "https://iplocate.io/api/lookup/",
+    "https://api.ipquery.io/?format=json",
+];
+
+async fn lookup_exit<F: Future<Output = Report>>(query: impl Fn(&'static str) -> F) -> Report {
+    // Each host sees only its own request. Smart routing can change both the
+    // address family and the outbound node between consecutive lookups.
+    let mut observations = vec![query(Target::Exit.url()).await];
+    let mut result = observations[0].clone();
+    for url in EXIT_BACKUPS {
+        // If two sources disagree, allow the next one to break the tie.
+        let conflict = observations.iter().any(|r| {
+            r.ip == result.ip
+                && ((r.city.is_some() && r.city != result.city)
+                    || (r.region.is_some() && r.region != result.region))
+                && (r.country.is_none() || r.country == result.country)
+        });
+        if !conflict
+            && result.ip.is_some_and(|ip| ip.is_ipv4())
+            && result.country.is_some()
+            && result.city.is_some()
+            && result.network.is_some()
+            && result.risk.is_some()
+            && (result.region.is_some() || result.country.as_deref() != Some("CN"))
+        {
+            break;
+        }
+        if let Ok(extra) = timeout(Duration::from_secs(4), query(url)).await
+            && extra.ip.is_some()
+        {
+            observations.push(extra);
+            result = parse::combine(&observations);
+        }
+    }
+    result
 }
 
 async fn check(client: &Client, api: &Api, target: Target) -> Report {
@@ -320,27 +372,15 @@ async fn check(client: &Client, api: &Api, target: Target) -> Report {
             Err(_) => Report::default(),
         }
     };
+    if target == Target::Exit {
+        return lookup_exit(query).await;
+    }
     let mut result = query(target.url()).await;
-    match target {
-        Target::ChatGpt if matches!(result.support, Support::Failed | Support::Timeout) => {
-            let alternate = query("https://chatgpt.com/cdn-cgi/trace").await;
-            if alternate.support != Support::Failed {
-                result = alternate;
-            }
+    if target == Target::ChatGpt && matches!(result.support, Support::Failed | Support::Timeout) {
+        let alternate = query("https://chatgpt.com/cdn-cgi/trace").await;
+        if alternate.support != Support::Failed {
+            result = alternate;
         }
-        Target::Exit => {
-            if result.network.is_none() {
-                // A different HTTPS host can follow a different Smart route.
-                // Ask only about its own observed address, never send an IP as input.
-                let alternate = query("https://iplocate.io/api/lookup/").await;
-                result = parse::supplement(result, alternate);
-            }
-            if result.ip.is_none() || result.score.is_none() || result.country.is_none() {
-                let alternate = query("https://api.ipquery.io/?format=json").await;
-                result = parse::supplement(result, alternate);
-            }
-        }
-        _ => {}
     }
     result
 }

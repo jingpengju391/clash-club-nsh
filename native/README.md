@@ -73,13 +73,15 @@
 
 启用带有出口或服务状态的主题后，在概览可见且内核正在监听混合端口时，NSH 会通过该端口发起固定的 HTTPS 查询。首页仅检测可见项目，展开详情时补查其余服务。结果只在内存中缓存 5 分钟，切换线路、配置变化或手动刷新会重新检测。离开概览或隐藏窗口会停止检测，主题预览不发起查询。图标随应用提供，不需要联网下载。
 
-查询出口时会访问 [ipapi.is](https://api.ipapi.is/)，信息不足时还可能访问 [IPQuery](https://ipquery.io/) 和 [IPLocate](https://www.iplocate.io/)。站点会看到对应请求的出口 IP。如果主查询缺少网络分类和评分，客户端可以选用另一条更完整的出口记录。仅合并同一 IP 的数据。概览按可用信息显示国家或地区、省市、网络类型和 IP。位置是查询服务对出口地址的估计，IPv4 和 IPv6 的结果可能不同。
+出口主查询使用 [IPPure](https://ippure.com/MyIP-Info-API.html) 的 [My IP 接口](https://my.ippure.com/v1/info)。如果请求失败、缺少位置或风险等信息，或者只检测到 IPv6，会依次尝试 [ipapi.is](https://api.ipapi.is/)、[IPLocate](https://www.iplocate.io/) 和 [IPQuery](https://ipquery.io/)。每个站点只能从自己的请求看到出口地址，客户端不会把其他站点返回的 IP 发给它。
 
-网络类型来自服务返回的运营商或网络分类。出口 IP 风险值按网络类型和风险标记估算，等于 100 减去质量分。数值越低越纯净。数据不足时不显示评级。百分比仅表示风险指数，不能用来预测被封禁的概率、带宽或延迟。
+优先展示首个有效的 IPv4，没有 IPv4 时保留 IPv6。两种地址都检测到时，在「服务状态 → 全部」中另列 IPv6。网络类型、位置和风险信息只在同一 IP 下补全。多个来源的省市一致时优先采用，平票时按查询顺序选择。已有的 Bilibili 检测结果可以为同一国内 IP 补充缺失的省市。位置是数据库对出口的估计，不代表设备的物理位置。
+
+风险值优先直接使用 IPPure 的 `fraudScore`，住宅和机房分类读取 `isResidential`。主查询没有提供有效风险值时，按相同地址的网络类型和风险标记在本地估算。详情标明「IPPure」或「本地估算」。数据不足时省略评级。数值越低越纯净，百分比表示风险指数，不能用来预测被封禁的概率、带宽或延迟。
 
 概览和服务状态使用相同的六档评级。0%–14% 为极度纯净，15%–24% 为纯净，25%–39% 为中性，40%–49% 为轻度风险，50%–69% 为中度风险，70%–100% 为极度风险。
 
-检测方式和评分参考 [FlClash](https://github.com/concord-net/FlClash/tree/dc3f620159197a3bfeb99f6d70185266d314de42)。详见[公开检测地址](src/engine/probe/mod.rs)与[图标来源](assets/services/LICENSE.md)。
+服务检测方式和本地估算参考 [FlClash](https://github.com/concord-net/FlClash/tree/dc3f620159197a3bfeb99f6d70185266d314de42)。详见[公开检测地址](src/engine/probe/mod.rs)与[图标来源](assets/services/LICENSE.md)。
 
 ### 键盘操作与撤销
 

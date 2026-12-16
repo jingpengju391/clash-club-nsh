@@ -1,13 +1,13 @@
 //! Public status/region markers and IP quality weights follow the FlClash
 //! service_status / Concord checks. A reachable website alone does not
 //! establish access to a paid catalogue, an account or a particular model.
-use super::{Network, Report, Support, Target};
+use super::{Network, Report, Risk, Support, Target};
 use serde_json::Value;
 use std::net::IpAddr;
 
 fn country(raw: &str) -> Option<String> {
     let code = match raw.trim() {
-        "中国" | "中国大陆" | "CHN" => "CN",
+        "中国" | "中国大陆" | "China" | "CHN" => "CN",
         "中国香港" | "香港" | "HKG" => "HK",
         "中国澳门" | "澳门" | "MAC" => "MO",
         "中国台湾" | "台湾" | "TWN" => "TW",
@@ -84,17 +84,17 @@ fn network_penalty(network: Option<Network>) -> u8 {
     }
 }
 
-fn quality(risk: &Value, network: Option<Network>) -> Option<u8> {
-    let mut score = 100 - network_penalty(network);
+fn estimated_risk(risk: &Value, network: Option<Network>) -> Option<Risk> {
+    let mut score = network_penalty(network);
     for (flag, penalty) in [("is_vpn", 15), ("is_proxy", 20), ("is_tor", 70)] {
         if risk[flag].as_bool()? {
-            score = score.saturating_sub(penalty);
+            score = score.saturating_add(penalty);
         }
     }
     if risk["is_abuser"] == true {
-        score = score.saturating_sub(55);
+        score = score.saturating_add(55);
     }
-    Some(score)
+    Some(Risk::Estimated(score.min(100)))
 }
 
 fn locality(value: &Value) -> Option<String> {
@@ -105,6 +105,27 @@ fn locality(value: &Value) -> Option<String> {
             .chars()
             .all(|c| c.is_alphabetic() || " .-'’·".contains(c)))
     .then(|| text.to_owned())
+}
+
+pub(super) fn ippure(body: &str) -> Option<Report> {
+    let data: Value = serde_json::from_str(body).ok()?;
+    let mut report = exit(&data)?;
+    report.country = data["countryCode"]
+        .as_str()
+        .and_then(country)
+        .or(report.country);
+    report.network = data["isResidential"].as_bool().map(|residential| {
+        if residential {
+            Network::Residential
+        } else {
+            Network::Hosting
+        }
+    });
+    report.risk = data["fraudScore"]
+        .as_u64()
+        .filter(|&n| n <= 100)
+        .map(|n| Risk::IpPure(n as u8));
+    Some(report)
 }
 
 fn exit(data: &Value) -> Option<Report> {
@@ -119,58 +140,67 @@ fn exit(data: &Value) -> Option<Report> {
         support: Support::Available,
         ip: Some(addr),
         network,
-        score: quality(risk, network),
+        risk: estimated_risk(risk, network),
         country: data["location"]["country_code"]
             .as_str()
             .or_else(|| data["country_code"].as_str())
-            .and_then(country),
+            .and_then(country)
+            .or_else(|| data["country"].as_str().and_then(country)),
         region: locality(&data["location"]["state"])
             .or_else(|| locality(&data["subdivision"]))
             .or_else(|| locality(&data["region"])),
         city: locality(&data["location"]["city"]).or_else(|| locality(&data["city"])),
-        node: None,
+        ..Report::default()
     })
 }
 
-pub(super) fn supplement(mut primary: Report, extra: Report) -> Report {
-    if extra.ip.is_none() {
-        return primary;
-    }
-    if primary.ip != extra.ip {
-        // A limited IP lookup can omit classification entirely. Use a complete
-        // alternative as a unit, never its city or ISP on the original IP.
-        return if primary.ip.is_none()
-            || (primary.network.is_none()
-                && primary.score.is_none()
-                && extra.country.is_some()
-                && extra.score.is_some())
-        {
-            extra
-        } else {
-            primary
-        };
-    }
-    if primary.country.is_none() || primary.country == extra.country {
-        primary.country = primary.country.or(extra.country);
-        primary.region = primary.region.or(extra.region);
-        primary.city = primary.city.or(extra.city);
-    }
-    if primary.network.is_none() {
-        primary.network = extra.network;
-        primary.score = primary
-            .score
-            .map(|s| s.saturating_sub(network_penalty(extra.network)));
-    }
-    if primary.score.is_none() && (primary.network == extra.network || extra.network.is_none()) {
-        primary.score = extra.score.map(|score| {
-            if extra.network.is_none() {
-                score.saturating_sub(network_penalty(primary.network))
-            } else {
-                score
-            }
+// Keep the first observation for each family, including its actual route.
+// More complete metadata from a different address must never replace it.
+pub(super) fn combine(observations: &[Report]) -> Report {
+    let Some((ip, first)) = observations
+        .iter()
+        .filter_map(|r| Some((r.ip?, r)))
+        .min_by_key(|(ip, _)| ip.is_ipv6())
+    else {
+        return Report::default();
+    };
+    let mut result = first.clone();
+    if ip.is_ipv4() {
+        result.secondary_ipv6 = observations.iter().find_map(|r| match r.ip {
+            Some(IpAddr::V6(ip)) => Some(ip),
+            _ => None,
         });
     }
-    primary
+    let same = observations.iter().filter(|r| r.ip == first.ip);
+    result.country = same.clone().find_map(|r| r.country.clone());
+    let compatible = same.filter(|r| r.country.is_none() || r.country == result.country);
+    result.network = compatible.clone().find_map(|r| r.network);
+    result.risk = compatible.clone().find_map(|r| match r.risk? {
+        // IPPure already supplies the final risk index. Only local estimates
+        // need a penalty if another source filled in the network type.
+        Risk::Estimated(n) if r.network.is_none() => Some(Risk::Estimated(
+            n.saturating_add(network_penalty(result.network)).min(100),
+        )),
+        risk if r.network.is_none() || r.network == result.network => Some(risk),
+        _ => None,
+    });
+    // Prefer a corroborated province/city pair. Break ties in provider order.
+    let location = compatible
+        .clone()
+        .rev()
+        .max_by_key(|r| {
+            let votes = compatible
+                .clone()
+                .filter(|other| {
+                    r.city.is_some() && r.region == other.region && r.city == other.city
+                })
+                .count();
+            (votes, r.city.is_some(), r.region.is_some())
+        })
+        .unwrap_or(first);
+    result.region = location.region.clone();
+    result.city = location.city.clone();
+    result
 }
 
 // Only inspect specific fields. Never render untrusted page text in the UI.
@@ -237,6 +267,8 @@ pub(super) fn response(target: Target, status: u16, body: &str) -> Report {
             let data = &v["data"];
             if v["code"] == 0 && data.is_object() {
                 r.ip = data["addr"].as_str().and_then(ip);
+                r.region = locality(&data["province"]);
+                r.city = locality(&data["city"]);
                 r.country = ["country_code", "country"]
                     .iter()
                     .find_map(|k| data[*k].as_str().and_then(country));

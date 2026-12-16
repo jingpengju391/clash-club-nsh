@@ -1786,7 +1786,7 @@ fn traffic_cards_only_count_the_current_core_session() -> Result<(), String> {
 
 #[component]
 fn ServicesFixture() -> impl IntoElement {
-    use crate::engine::probe::{Network, Report, Support, Target};
+    use crate::engine::probe::{Network, Report, Risk, Support, Target};
     let s = sunset_state();
     s.receive(Event::Speed(crate::engine::api::Speed {
         up: 6144,
@@ -1841,7 +1841,8 @@ fn ServicesFixture() -> impl IntoElement {
                     region: (t == Target::Exit).then(|| "Tokyo".into()),
                     city: (t == Target::Exit).then(|| "Tokyo".into()),
                     network: (t == Target::Exit).then_some(Network::Business),
-                    score: (t == Target::Exit).then_some(90),
+                    risk: (t == Target::Exit).then_some(Risk::IpPure(10)),
+                    secondary_ipv6: (t == Target::Exit).then(|| "2001:db8::2".parse().unwrap()),
                 };
                 s.receive(Event::Probe(request.id, t, report));
             }
@@ -2006,6 +2007,8 @@ fn sunset_shows_per_service_flags_addresses_and_refreshes_shared_results() -> Re
     for target in crate::engine::probe::Target::SERVICES {
         assert!(app.screen().matches(target.name())?, "{target:?}");
     }
+    app.wait_for("IPPure")?;
+    app.wait_for("IPv6   2001:db8::2")?;
     app.wait_for("≈ 192.0.2.8")?;
     app.wait_for("未返回 IP")?;
     app.wait_for("🇺🇸 美国")?;
@@ -2032,7 +2035,7 @@ fn sunset_shows_per_service_flags_addresses_and_refreshes_shared_results() -> Re
 
 #[component]
 fn ServiceLayoutFixture() -> impl IntoElement {
-    use crate::engine::probe::{Report, Support, Target};
+    use crate::engine::probe::{Report, Risk, Support, Target};
     let s = running_state();
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("services.theme.js");
@@ -2082,7 +2085,7 @@ fn ServiceLayoutFixture() -> impl IntoElement {
                     support: Support::Reachable,
                     country: Some(if tw { "TW" } else { "JP" }.into()),
                     ip: Some(if tw { "192.0.2.1" } else { "192.0.2.2" }.parse().unwrap()),
-                    score: (t == Exit).then_some(100),
+                    risk: (t == Exit).then_some(Risk::Estimated(0)),
                     ..Default::default()
                 };
                 s.receive(Event::Probe(request.id, t, report));

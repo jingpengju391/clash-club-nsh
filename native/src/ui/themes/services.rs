@@ -1,6 +1,6 @@
 use super::{displays::scaled, *};
 use crate::{
-    engine::probe::{Network, Report, Request, Support, Target},
+    engine::probe::{Network, Report, Request, Risk, Support, Target},
     themes::ServiceLayout,
 };
 use nsh_core::element::ImageSrc;
@@ -105,6 +105,29 @@ impl Results {
             return None;
         }
         self.reports.get(&target)
+    }
+
+    fn exit_location(&self, exit: &Report) -> String {
+        // Only reuse an already visible domestic service on the exact same IP.
+        let compatible = |known: &Option<String>, zone: &Option<String>| {
+            zone.as_deref().is_some_and(|name| {
+                known
+                    .as_deref()
+                    .is_none_or(|value| locality(value) == locality(name))
+            })
+        };
+        if let Some(zone) = self.get(Target::Bilibili)
+            && exit.ip.is_some()
+            && zone.ip == exit.ip
+            && zone.country.as_deref() == Some("CN")
+            && exit.country.as_deref().is_none_or(|code| code == "CN")
+            && (exit.city.is_none() || exit.region.is_none() || exit.country.is_none())
+            && compatible(&exit.region, &zone.region)
+            && compatible(&exit.city, &zone.city)
+        {
+            return location(zone);
+        }
+        location(exit)
     }
 
     pub fn pause(&mut self) {
@@ -343,6 +366,8 @@ fn locality(name: &str) -> &str {
         "Sichuan" => "四川",
         "Chengdu" => "成都",
         "Hong Kong" => "香港",
+        "Taiwan" => "台湾",
+        "Taichung" | "Taichung City" => "台中",
         "Taipei" | "Taipei City" => "台北",
         "Singapore" => "新加坡",
         "Tokyo" => "东京",
@@ -387,8 +412,7 @@ fn network_name(kind: Network) -> &'static str {
     }
 }
 
-fn exit_risk(quality: u8) -> (String, u32) {
-    let risk = 100u8.saturating_sub(quality);
+fn exit_risk(risk: u8) -> (String, u32) {
     let (level, color) = match risk {
         0..15 => ("极度纯净", 0x166534ff),
         15..25 => ("纯净", 0x269444ff),
@@ -400,9 +424,11 @@ fn exit_risk(quality: u8) -> (String, u32) {
     (format!("{risk}% {level}"), color)
 }
 
-fn with_risk(line: View, score: Option<u8>) -> View {
-    let Some(quality) = score else { return line };
-    let (text, color) = exit_risk(quality);
+fn with_risk(line: View, risk: Option<Risk>) -> View {
+    let Some(Risk::IpPure(value) | Risk::Estimated(value)) = risk else {
+        return line;
+    };
+    let (text, color) = exit_risk(value);
     let bg = Hsla::from(rgba(color));
     line.child(
         view()
@@ -420,7 +446,7 @@ fn with_risk(line: View, score: Option<u8>) -> View {
     )
 }
 
-fn exit_info(s: State) -> (String, Option<String>, Option<u8>) {
+fn exit_info(s: State) -> (String, Option<String>, Option<Risk>) {
     if let Some(reason) = s.probe_unavailable() {
         return (reason.to_owned(), None, None);
     }
@@ -431,7 +457,7 @@ fn exit_info(s: State) -> (String, Option<String>, Option<u8>) {
                     Some(kind) => format!("{} · {ip}", network_name(kind)),
                     None => ip.to_string(),
                 };
-                return (location(r), Some(detail), r.score);
+                return (v.exit_location(r), Some(detail), r.risk);
             }
             return ("出口查询失败".into(), None, None);
         }
@@ -458,13 +484,13 @@ pub(super) fn exit(s: State) -> View {
                 .flex_1()
                 .gap(px(2.))
                 .child(dynamic_view(move || {
-                    let (name, _, score) = info.get();
+                    let (name, _, risk) = info.get();
                     let line = row().gap(px(7.)).child(regional_label(
                         move || name.clone(),
                         || scaled(0.0145, 14., 22.),
                         heading,
                     ));
-                    with_risk(line, score)
+                    with_risk(line, risk)
                 }))
                 .child(
                     secondary(move || {
@@ -710,7 +736,7 @@ pub(in crate::ui) fn service_panel(s: State) -> View {
             .min_h(px(0.))
             .gap(px(10.))
             .child(dynamic_view(move || {
-                let (name, detail, score) = exit_info(s);
+                let (name, detail, risk) = exit_info(s);
                 let text = if let Some(detail) = detail {
                     format!(
                         "出口 IP   {} · {detail}",
@@ -719,7 +745,24 @@ pub(in crate::ui) fn service_panel(s: State) -> View {
                 } else {
                     name
                 };
-                with_risk(row().child(secondary(text).min_w(px(0.)).truncate()), score)
+                let mut line = row()
+                    .gap(px(6.))
+                    .child(secondary(text).flex_1().min_w(px(0.)).truncate());
+                if let Some(risk) = risk {
+                    line = line.child(
+                        secondary(match risk {
+                            Risk::IpPure(_) => "IPPure",
+                            Risk::Estimated(_) => "本地估算",
+                        })
+                        .flex_shrink_0(),
+                    );
+                }
+                let mut section = view().gap(px(4.)).child(with_risk(line, risk));
+                if let Some(ip) = s.probes.with(|v| v.get(Target::Exit)?.secondary_ipv6) {
+                    section =
+                        section.child(secondary(format!("IPv6   {ip}")).min_w(px(0.)).truncate());
+                }
+                section
             }))
             .child(
                 row()
@@ -747,7 +790,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exit_risk_inverts_quality_and_uses_six_bands() {
+    fn exit_risk_uses_six_bands() {
         for (risk, level) in [
             (0, "极度纯净"),
             (14, "极度纯净"),
@@ -762,8 +805,36 @@ mod tests {
             (70, "极度风险"),
             (100, "极度风险"),
         ] {
-            assert_eq!(exit_risk(100 - risk).0, format!("{risk}% {level}"));
+            assert_eq!(exit_risk(risk).0, format!("{risk}% {level}"));
         }
+    }
+
+    #[test]
+    fn domestic_location_requires_a_matching_address_and_consistent_region() {
+        let zone = Report {
+            ip: Some("203.0.113.7".parse().unwrap()),
+            country: Some("CN".into()),
+            region: Some("广东".into()),
+            city: Some("深圳".into()),
+            ..Default::default()
+        };
+        let mut exit = Report {
+            ip: zone.ip,
+            country: zone.country.clone(),
+            region: Some("Guangdong".into()),
+            ..Default::default()
+        };
+        let results = Results {
+            id: 1,
+            reports: [(Target::Bilibili, zone)].into(),
+            ..Default::default()
+        };
+        assert_eq!(results.exit_location(&exit), "🇨🇳 中国 · 广东 · 深圳");
+        exit.region = Some("Shanghai".into());
+        assert_eq!(results.exit_location(&exit), "🇨🇳 中国 · 上海");
+        exit.region = None;
+        exit.ip = Some("2001:db8::1".parse().unwrap());
+        assert_eq!(results.exit_location(&exit), "🇨🇳 中国");
     }
 
     #[test]
