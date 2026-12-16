@@ -500,7 +500,7 @@ pub(super) fn library(s: State, kind: Kind) -> View {
             view()
                 .flex_1()
                 .min_h(px(0.))
-                .child(scroll().flex_1().child(dynamic(move || {
+                .child(scroll().fade_edges().flex_1().child(dynamic(move || {
                     let c = s.config().unwrap();
                     let items = c.items(kind);
                     if items.is_empty() {

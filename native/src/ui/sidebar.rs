@@ -531,6 +531,7 @@ pub(super) fn rail_view(s: State) -> View {
         .child(view().px(px(11.)).flex_shrink_0().child(profile(s)))
         .child(
             scroll()
+                .fade_edges()
                 .flex_1()
                 .min_h(px(0.))
                 .child(view().px(px(10.)).child(nav)),

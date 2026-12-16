@@ -159,8 +159,78 @@ pub fn section(title: &'static str) -> View {
 pub fn stack() -> View {
     view().gap(px(14.)).pb_4().w_full()
 }
+
+fn fade_lengths(e: &ScrollEvent) -> (f32, f32) {
+    let height = e.size.height.0;
+    let range = e.content_size.height.0 - height;
+    if height <= 0. || range <= 0.5 {
+        return (0., 0.);
+    }
+    let limit = (height * 0.2).min(24.);
+    let fade = |remaining: f32| {
+        if remaining <= 0.5 {
+            0.
+        } else {
+            remaining.min(limit) / height
+        }
+    };
+    (fade(e.offset.y.0), fade(range - e.offset.y.0))
+}
+
+pub(super) trait ScrollFade: Scrollable + Styled {
+    fn fade_edges(self) -> Self {
+        self.fade_edges_with(element_ref())
+    }
+
+    fn fade_edges_with(self, target: ElementRef) -> Self {
+        let edges = signal((0., 0.));
+        // Unlike on_scroll, this also runs on initial layout, filtering and resizing.
+        watch_scroll(move || target.node(), move |e| edges.set(fade_lengths(e)));
+        self.element_ref(&target).mask_linear(deg(180.), move || {
+            let (top, bottom) = edges.get();
+            if top == 0. && bottom == 0. {
+                return Vec::<ColorStop>::new();
+            }
+            let mut stops = Vec::with_capacity(4);
+            if top > 0. {
+                stops.push((transparent_black(), percentage(0.)).into());
+            }
+            stops.push((black(), percentage(top)).into());
+            stops.push((black(), percentage(1. - bottom)).into());
+            if bottom > 0. {
+                stops.push((transparent_black(), percentage(1.)).into());
+            }
+            stops
+        })
+    }
+}
+
+impl ScrollFade for Scroll {}
+impl ScrollFade for List {}
+
+#[test]
+fn fade_only_edges_with_more_content() {
+    let edges = |height, content, offset| {
+        fade_lengths(&ScrollEvent {
+            size: size(px(320.), px(height)),
+            content_size: size(px(320.), px(content)),
+            offset: point(px(0.), px(offset)),
+            ..Default::default()
+        })
+    };
+    assert_eq!(edges(200., 500., 0.), (0., 0.12));
+    assert_eq!(edges(200., 500., 100.), (0.12, 0.12));
+    assert_eq!(edges(200., 500., 300.), (0.12, 0.));
+    assert_eq!(edges(200., 500., 295.), (0.12, 0.025));
+    assert_eq!(edges(200., 100., 100.), (0., 0.));
+    assert_eq!(edges(500., 500., 0.), (0., 0.));
+    assert_eq!(edges(50., 500., -5.), (0., 0.2));
+}
+
 pub fn scrolled(v: impl IntoElement) -> View {
-    view().flex_1().child(scroll().flex_1().child(v))
+    view()
+        .flex_1()
+        .child(scroll().fade_edges().flex_1().child(v))
 }
 
 pub fn selected_state(selected: bool) -> AccessibilityState {

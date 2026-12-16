@@ -923,7 +923,7 @@ pub(super) fn page(s: State) -> View {
                         // Keep the header, its focus and its chevron across expansion.
                         // Only the visible virtual rows need an identity.
                         .key_at(move |i| rows.with(|lines| lines.get(i).cloned()))
-                        .element_ref(&layout.list)
+                        .fade_edges_with(layout.list)
                         .estimated_item_size(px(62.))
                         .flex_1()
                         .empty(dynamic(move || {

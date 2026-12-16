@@ -264,7 +264,7 @@ fn panel(s: State, panel: Panel, compact: Signal<bool>) -> View {
                 .flex_1()
                 .gap_3()
                 .child(heading(title).text_size(px(17.)).truncate())
-                .child(scroll().flex_1().child(label(message)))
+                .child(scroll().fade_edges().flex_1().child(label(message)))
                 .child(
                     row()
                         .justify_end()

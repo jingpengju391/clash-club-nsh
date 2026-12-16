@@ -143,6 +143,7 @@ impl Browser {
                     }))
             },
         )
+        .fade_edges()
         .estimated_item_size(px(60.))
         .flex_1()
         .empty(empty("没有匹配的条目", "可以添加条目或清除筛选。"));

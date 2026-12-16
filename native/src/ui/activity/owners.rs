@@ -310,6 +310,7 @@ pub(super) fn panel(s: State) -> View {
                 },
             )
             .key_at(move |i| owners.with(|v| v.get(i).map(|(o, _)| o.key.clone())))
+            .fade_edges()
             .estimated_item_size(px(42.))
             .flex_1(),
         )

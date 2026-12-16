@@ -415,6 +415,7 @@ fn status_line(error: bool, message: String, action: View) -> View {
     let line = if long {
         line.child(
             scroll()
+                .fade_edges()
                 .flex_1()
                 .min_w(px(0.))
                 .min_h(px(26.))
@@ -433,7 +434,7 @@ fn feedback_bar(s: State) -> View {
         if let Some((id, details)) = s.approval.get() {
             return card()
                 .child(heading("MCP 请求操作"))
-                .child(scroll().max_h(px(126.)).child(label(details)))
+                .child(scroll().fade_edges().max_h(px(126.)).child(label(details)))
                 .child(
                     row()
                         .child(button("拒绝", move || {

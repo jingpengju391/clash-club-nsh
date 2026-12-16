@@ -295,7 +295,7 @@ pub(super) fn connections(s: State) -> View {
                         .child(secondary(move||conn().map(|c|bytes(c.download)).unwrap_or_default()).w(px(72.)).text_color(good()))
                         .child(secondary(move||conn().map(|c|bytes(c.upload)).unwrap_or_default()).w(px(72.)).text_color(accent()))
                         .child(icon_button("关闭连接",CLOSE_ICON,muted(),move||if let Some(c)=conn(){s.send(Action::Close(Some(c.id.clone())))}))
-                }).estimated_item_size(px(60.)).flex_1().empty(s.connection_owner.empty(s)))))
+                }).fade_edges().estimated_item_size(px(60.)).flex_1().empty(s.connection_owner.empty(s)))))
     })
 }
 
@@ -371,6 +371,7 @@ pub(super) fn logs(s: State) -> View {
                                 .child(label(move || log().text).flex_1().truncate())
                             },
                         )
+                        .fade_edges()
                         .estimated_item_size(px(36.))
                         .flex_1()
                         .empty(no_items(
@@ -497,6 +498,7 @@ pub(super) fn rules(s: State) -> View {
                                 )
                         },
                     )
+                    .fade_edges()
                     .estimated_item_size(px(45.))
                     .flex_1()
                     .empty(no_items(
@@ -619,6 +621,7 @@ pub(super) fn providers(s: State) -> View {
                             },
                         )
                         .flex_1()
+                        .fade_edges()
                         .estimated_item_size(px(66.))
                         .empty(no_items(
                             s,
@@ -730,6 +733,7 @@ pub(super) fn usage(s: State) -> View {
                                 .child(secondary(move || bytes(record().1)).w(px(95.)))
                         },
                     )
+                    .fade_edges()
                     .estimated_item_size(px(36.))
                     .flex_1()
                     .empty(dynamic(move || {
