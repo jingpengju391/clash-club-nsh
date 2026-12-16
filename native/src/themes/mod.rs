@@ -217,6 +217,9 @@ impl Plugin {
             ("example.sunset", "1.2.1") => {
                 "f109d762a0980d2ddd26e1fd5e004d5be9970a2cc0cc70858568d33f9670217b"
             }
+            ("example.sunset", "1.2.2") => {
+                "bff2e4333eaf8a11ab25864585ca711c73536de02910b74db8b74c92fa930851"
+            }
             _ => return Ok(false),
         };
         let hash: String = digest(&SHA256, &serde_json::to_vec(self)?)

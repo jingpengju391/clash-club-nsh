@@ -8,6 +8,7 @@ mod library;
 mod local;
 mod mcp;
 mod overview;
+mod portrait;
 mod proxies;
 mod settings;
 mod sidebar;
@@ -52,6 +53,7 @@ impl Page {
             Self::Proxies => "代理组",
             Self::Connections => "连接",
             Self::Traffic => "流量统计",
+            Self::Portrait => "个人画像",
             Self::Rules => "规则",
             Self::Providers => "外部资源",
             Self::Logs => "日志",
@@ -77,6 +79,7 @@ impl Page {
             Self::Connections => {
                 "M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2"
             }
+            Self::Portrait => "M21 3 3 10l7 3 3 8 8-18ZM10 13 21 3",
             Self::Traffic => "M3 20h18M5 16v-5M12 16V4M19 16V8",
             Self::Rules => {
                 "M12 20V9M7 4l5 5 5-5M4 4a2 2 0 1 1 4 0 2 2 0 1 1-4 0M16 4a2 2 0 1 1 4 0 2 2 0 1 1-4 0M10 20a2 2 0 1 1 4 0 2 2 0 1 1-4 0"
@@ -113,6 +116,7 @@ impl Page {
             Self::Rules => activity::rules(s),
             Self::Providers => activity::providers(s),
             Self::Traffic => activity::usage(s),
+            Self::Portrait => portrait::page(s),
             Self::Custom(index) => themes::custom_page(s, index),
             other => settings::page(s, other),
         }

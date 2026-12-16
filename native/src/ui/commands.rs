@@ -2,7 +2,7 @@ use super::*;
 use nsh_base::{CommandEntry, CommandItem, command, dialog};
 use nsh_core::keymap::When;
 
-const PAGES: [(Page, &str); 16] = [
+const PAGES: [(Page, &str); 17] = [
     (Page::Overview, "overview 首页 网络状态"),
     (Page::Profiles, "profiles 线路 订阅管理"),
     (Page::Proxies, "proxies 切换节点 测速"),
@@ -11,6 +11,7 @@ const PAGES: [(Page, &str); 16] = [
     (Page::Providers, "providers 规则集 节点集"),
     (Page::Overrides, "overrides 脚本"),
     (Page::Logs, "logs 排查 错误"),
+    (Page::Portrait, "portrait 个人画像 飞行日志 起飞 足迹"),
     (Page::Traffic, "traffic 用量 历史流量"),
     (Page::Core, "core 端口 Smart 内核管理"),
     (Page::Proxy, "proxy PAC 代理设置"),

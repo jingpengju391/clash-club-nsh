@@ -27,6 +27,7 @@ pub enum Page {
     Proxies,
     Connections,
     Traffic,
+    Portrait,
     Rules,
     Providers,
     Logs,
@@ -129,6 +130,7 @@ pub enum Action {
     ForgetRemoval(u64),
     View(Option<Page>),
     ViewRoutes,
+    Arrival(u32, String),
     Probe(super::probe::Request),
     Refresh,
     Read(Document),
@@ -158,6 +160,7 @@ impl Action {
             self,
             Self::View(_)
                 | Self::ViewRoutes
+                | Self::Arrival(..)
                 | Self::Probe(_)
                 | Self::Usage(_, _)
                 | Self::Read(_)
@@ -214,6 +217,7 @@ pub enum Event {
     Delay(String, u32),
     DelaysDone,
     Usage(Arc<Report>),
+    Portrait(Arc<super::portrait::Portrait>),
     Qr(String),
     DnsResult(String),
     Notice(String),

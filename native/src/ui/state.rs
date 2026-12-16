@@ -69,6 +69,7 @@ pub(crate) struct State {
     pub providers: Signal<Arc<Vec<Provider>>>,
     pub connections: Signal<Arc<Connections>>,
     pub logs: Signal<VecDeque<Log>>,
+    pub portrait: Signal<Arc<crate::engine::portrait::Portrait>>,
     pub report: Signal<Arc<Report>>,
     pub range: Signal<Range>,
     pub dimension: Signal<Dimension>,
@@ -127,6 +128,7 @@ impl State {
             providers: live(Arc::default()),
             connections: live(Arc::default()),
             logs: live(VecDeque::new()),
+            portrait: signal(Arc::default()),
             report: live(Arc::default()),
             range: signal(Range::Day),
             dimension: signal(Dimension::Host),
@@ -527,6 +529,7 @@ impl State {
                 });
                 self.status.set(Some(status));
             }
+            Event::Portrait(data) => self.portrait.set(data),
             Event::Speed(speed) => {
                 self.speed.set(speed);
                 self.history.update(|v| {
@@ -553,7 +556,14 @@ impl State {
             }
             Event::Probe(id, target, report) => {
                 if self.viewing(Page::Overview) {
-                    self.probes.update(|v| v.accept(id, target, report));
+                    let mut country = None;
+                    self.probes
+                        .update(|v| country = v.accept(id, target, report));
+                    if let Some(code) = country
+                        && let Some(pid) = self.status.with_untracked(|st| st.as_ref()?.pid)
+                    {
+                        self.send(Action::Arrival(pid, code));
+                    }
                 }
             }
             Event::Proxies(groups) => {

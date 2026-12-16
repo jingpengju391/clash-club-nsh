@@ -208,6 +208,7 @@ pub(super) fn preview(s: State, kind: Preview) -> View {
         match kind {
             Preview::Rules => rules(s),
             Preview::Navigation => navigation(s),
+            Preview::Portrait => portrait::preview(&s.portrait.get()),
             Preview::Overrides => overrides(&c),
             Preview::Dns => dns(s, &c),
             Preview::Sniffer => sniffer(&c),

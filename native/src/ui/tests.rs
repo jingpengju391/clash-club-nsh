@@ -358,6 +358,59 @@ fn ThemePagesFixture() -> impl IntoElement {
 }
 
 #[component]
+fn PortraitFixture() -> impl IntoElement {
+    use crate::engine::portrait::{Portrait, Switches};
+    let s = sunset_state();
+    s.receive(Event::Portrait(Arc::new(Portrait {
+        since: "2026.12.01".into(),
+        departures: [1, 6, 1, 0],
+        visits: [("JP".into(), 7), ("TW".into(), 1)].into(),
+        proxy: Switches { on: 5, off: 4 },
+        tun: Switches { on: 2, off: 2 },
+        seconds: 12 * 3600,
+        longest: 4 * 3600,
+        upload: 1024,
+        download: 3072,
+        ..Default::default()
+    })));
+    saving_theme_window(s, false)
+}
+
+#[test]
+fn portrait_shows_ranked_arrivals_totals_and_switches() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<PortraitFixture>(),
+        nsh_core::platform::Os::MacOs,
+        892.,
+        600.,
+    );
+    app.wait_for("label:更多")?;
+    app.press("label:更多")?;
+    app.wait_for("起飞 8 次 · 2 个地区")?;
+    app.press("label:前往个人画像")?;
+    app.wait_for("晨光领航员")?;
+    for name in [
+        "8 次",
+        "2 个",
+        "12 小时 0 分",
+        "4 小时 0 分",
+        "4.0 KiB",
+        "开启 5 次",
+        "关闭 4 次",
+        "台湾旗",
+        "起飞时段",
+    ] {
+        app.wait_for(name)?;
+    }
+    let first = app.screen().layout("7 次")?.unwrap();
+    let second = app.screen().layout("台湾")?.unwrap();
+    assert!(first.bounds.origin.y < second.bounds.origin.y && !second.clipped);
+    app.press("label:返回更多")?;
+    app.wait_for("label:前往个人画像")?;
+    Ok(())
+}
+
+#[component]
 fn NewThemeFixture() -> impl IntoElement {
     saving_theme_window(running_state(), false)
 }
@@ -442,6 +495,7 @@ fn theme_pages_cards_open_native_destinations_and_fit_the_window() -> Result<(),
                 "前往内核设置",
                 "前往系统代理",
                 "前往虚拟网卡",
+                "前往个人画像",
                 "前往主题设置",
             ] {
                 let node = app.screen().layout(&format!("label:{name}"))?.unwrap();
@@ -455,6 +509,7 @@ fn theme_pages_cards_open_native_destinations_and_fit_the_window() -> Result<(),
         app.wait_for("offline.invalid")?;
         app.press("label:返回更多")?;
         for (target, content) in [
+            ("个人画像", "等待首航"),
             ("流量统计", "出站"),
             ("覆写", "还没有覆写"),
             ("DNS", "DNS 覆写"),

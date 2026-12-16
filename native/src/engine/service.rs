@@ -156,6 +156,7 @@ pub(super) struct Service {
     logs: super::logs::Logs,
     sample_tx: mpsc::Sender<Sample>,
     sample_rx: mpsc::Receiver<Sample>,
+    portrait: super::portrait::Logbook,
     usage: Option<Recorder>,
     record_from: i64,
     report: (Range, Dimension),
@@ -233,6 +234,7 @@ impl Service {
         let (sample_tx, sample_rx) = mpsc::channel(6);
         let (download_tx, download_rx) = mpsc::channel(2);
         Ok(Self {
+            portrait: super::portrait::Logbook::load(&ws),
             app_update: Updater::new(&ws.root),
             #[cfg(target_os = "macos")]
             smart_tun: SmartTun::discover(&assets).ok(),
@@ -356,7 +358,10 @@ impl Service {
                     Some(call)=>self.mcp_request(call).await,
                     None=>self.mcp_cancel(true).await,
                 },
-                _=schedule.tick()=>self.scheduled(),
+                _=schedule.tick()=> {
+                    if self.listening() { self.portrait.save(&self.ws); }
+                    self.scheduled();
+                },
                 Some(sample)=self.sample_rx.recv()=>self.sample(sample).await,
                 logs=self.logs.next(), if self.page == Some(Page::Logs) => self.emit(logs).await,
             }
@@ -387,7 +392,28 @@ impl Service {
         }
     }
 
-    pub async fn status(&self) {
+    fn record_state(&mut self) {
+        let pid = self
+            .process
+            .as_ref()
+            .filter(|p| !p.standby)
+            .and_then(Process::id);
+        if self.portrait.observe(
+            pid,
+            self.proxy.is_some(),
+            self.catalog.control["tun"]["enable"] == true,
+        ) {
+            self.portrait.save(&self.ws);
+        }
+    }
+
+    fn portrait_event(&self) -> Event {
+        Event::Portrait(Arc::new(self.portrait.snapshot()))
+    }
+
+    pub async fn status(&mut self) {
+        self.record_state();
+        self.emit(self.portrait_event()).await;
         self.emit(Event::Ready(Status {
             config: Arc::new(self.catalog.clone()),
             rule_preview: if self.process.is_some() {
@@ -462,6 +488,7 @@ impl Service {
                     let Ok(data) = serde_json::from_slice::<Connections>(&frame) else {
                         return;
                     };
+                    self.portrait.sample(Summary::from(&data));
                     let result = if record {
                         self.recorder().and_then(|db| db.record(&data, now()))
                     } else {
@@ -472,12 +499,17 @@ impl Service {
                     let Ok(data) = Counters::decode(&frame) else {
                         return;
                     };
+                    self.portrait.sample(data.summary());
                     let result = self
                         .recorder()
                         .and_then(|db| db.record_counters(&data, now()));
                     (self.page.map(|_| Event::Summary(data.summary())), result)
-                } else if self.page == Some(Page::Overview) {
-                    (Summary::decode(&frame).ok().map(Event::Summary), Ok(()))
+                } else if matches!(self.page, Some(Page::Overview | Page::Portrait)) {
+                    let Ok(summary) = Summary::decode(&frame) else {
+                        return;
+                    };
+                    self.portrait.sample(summary);
+                    (Some(Event::Summary(summary)), Ok(()))
                 } else {
                     return;
                 }
@@ -492,6 +524,9 @@ impl Service {
                 .await;
         }
         if let Some(event) = event {
+            if self.page == Some(Page::Portrait) && matches!(event, Event::Summary(_)) {
+                let _ = self.events.try_send(self.portrait_event());
+            }
             let _ = self.events.try_send(event);
         }
     }
@@ -678,10 +713,12 @@ impl Service {
             task.abort();
         }
         let stop = if let Some(process) = self.process.take() {
+            self.portrait.final_sample(&process.api).await;
             process.stop().await
         } else {
             Ok(())
         };
+        self.record_state();
         if let Some(mut db) = self.usage.take() {
             db.flush(now())?;
         }
@@ -709,6 +746,9 @@ impl Service {
         }
         self.page = page;
         self.show_routes = show_routes;
+        if page == Some(Page::Portrait) {
+            self.emit(self.portrait_event()).await;
+        }
         if page == Some(Page::Core) {
             self.status().await;
         }
@@ -1016,6 +1056,9 @@ impl Service {
                 self.streams.stop();
                 self.logs.stop();
                 let process = self.process.take().unwrap();
+                self.portrait.final_sample(&process.api).await;
+                self.portrait.observe(None, self.proxy.is_some(), false);
+                self.portrait.save(&self.ws);
                 let previous = process.files.clone();
                 process.stop().await?;
                 match Process::start_verified(files, &cfg, standby).await {
@@ -1414,6 +1457,12 @@ impl Service {
             }
             View(page) => self.view(page, false).await?,
             ViewRoutes => self.view(Some(Page::Overview), true).await?,
+            Arrival(pid, code) => {
+                if self.portrait.arrive(pid, code) {
+                    self.portrait.save(&self.ws);
+                    self.emit(self.portrait_event()).await;
+                }
+            }
             Probe(request) => {
                 let runtime = self.process.as_ref().and_then(|process| {
                     let port = u16::try_from(self.catalog.control["mixed-port"].as_u64()?).ok()?;
@@ -1765,6 +1814,7 @@ mod tests {
         #[cfg(not(target_os = "macos"))]
         s.apply_runtime(s.catalog.draft(), true, true).await?;
         assert_eq!(s.revision, revision);
+        assert_eq!(s.portrait.snapshot().flights(), 1);
         assert!(s.listening() && !s.standby());
         assert_eq!(s.process.as_ref().unwrap().id(), pid);
         assert_eq!(
@@ -1799,7 +1849,10 @@ mod tests {
                         .as_bytes(),
                 )
                 .await?;
-            let _connection = local.accept().await?;
+            let (mut connection, _) = local.accept().await?;
+            use tokio::io::AsyncReadExt;
+            stream.write_all(&[1; 512]).await?;
+            connection.read_exact(&mut [0; 512]).await?;
             while !std::fs::read_to_string(&log_file)
                 .unwrap_or_default()
                 .contains(&destination)
@@ -1819,6 +1872,9 @@ mod tests {
         });
         s.stop().await?;
         assert!(api.version().await.is_err());
+        let saved = super::super::portrait::Logbook::load(&s.ws).snapshot();
+        assert_eq!(saved.flights(), 1);
+        assert!(saved.upload >= 512);
         #[cfg(target_os = "macos")]
         super::super::proxy::with_test_proxy(async {
             let mut saved = s.catalog.draft();
@@ -1834,6 +1890,10 @@ mod tests {
             assert_eq!(Catalog::load(&s.ws)?.control["tun"]["enable"], false);
             s.stop().await?;
             assert!(s.process.is_none() && s.proxy.is_none());
+            let saved = super::super::portrait::Logbook::load(&s.ws).snapshot();
+            assert_eq!(saved.flights(), 2);
+            assert_eq!((saved.proxy.on, saved.proxy.off), (2, 2));
+            assert_eq!((saved.tun.on, saved.tun.off), (0, 0));
             Ok::<_, anyhow::Error>(())
         })
         .await?;

@@ -162,6 +162,7 @@ pub enum Preview {
     Core,
     Sniffer,
     Navigation,
+    Portrait,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

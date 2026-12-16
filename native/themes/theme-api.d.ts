@@ -4,6 +4,7 @@ type ThemePage =
   | 'proxies'
   | 'connections'
   | 'traffic'
+  | 'portrait'
   | 'rules'
   | 'providers'
   | 'logs'
@@ -19,7 +20,7 @@ type ThemeDestination = ThemePage | `custom:${string}`
 type ThemeCondition =
   'running' | 'configured' | 'dark' | 'systemProxy' | 'tun' | `setting:${string}`
 type ThemePreview =
-  'rules' | 'dns' | 'overrides' | 'proxy' | 'tun' | 'core' | 'sniffer' | 'navigation'
+  'rules' | 'dns' | 'overrides' | 'proxy' | 'tun' | 'core' | 'sniffer' | 'navigation' | 'portrait'
 type ThemeTone =
   | 'ink'
   | 'muted'

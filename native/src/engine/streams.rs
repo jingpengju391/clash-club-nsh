@@ -28,7 +28,7 @@ struct Selection {
 impl Selection {
     fn for_view(page: Option<Page>, record: bool, tray: bool) -> Self {
         let interval = match page {
-            Some(Page::Connections | Page::Overview) => Some(1000),
+            Some(Page::Connections | Page::Overview | Page::Portrait) => Some(1000),
             _ if record => Some(2500),
             _ => None,
         };

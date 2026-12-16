@@ -135,10 +135,22 @@ impl Results {
         self.pending.clear();
     }
 
-    pub fn accept(&mut self, id: u64, target: Target, report: Report) {
-        if id == self.id && self.pending.remove(&target) {
-            self.reports.insert(target, report);
+    pub fn accept(&mut self, id: u64, target: Target, report: Report) -> Option<String> {
+        if id != self.id || !self.pending.remove(&target) {
+            return None;
         }
+        let arrival = if target == Target::Exit && report.ip.is_some() {
+            report.country.clone()
+        } else {
+            None
+        };
+        self.reports.insert(target, report);
+        arrival
+    }
+
+    pub(in crate::ui) fn country_label(code: &str) -> View {
+        let name = format!("{} {}", flag(code), place(code));
+        regional_label(move || name.clone(), || px(14.), label)
     }
 
     // Only infer an address when we actually observed both connections on
@@ -872,7 +884,12 @@ mod tests {
         );
         report.country = Some("JP".into());
         report.ip = Some(known);
-        results.accept(5, Exit, report.clone());
+        assert_eq!(results.accept(4, Exit, report.clone()), None);
+        assert_eq!(
+            results.accept(5, Exit, report.clone()).as_deref(),
+            Some("JP")
+        );
+        assert_eq!(results.accept(5, Exit, report.clone()), None);
         assert_eq!(
             results.address(ChatGpt),
             (Some("JP".into()), Some(known), true)
@@ -880,7 +897,7 @@ mod tests {
         assert_eq!(results.address(Discord), (Some("CA".into()), None, false));
         assert_eq!(results.address(Google), (None, None, false));
         report.ip = Some("192.0.2.2".parse().unwrap());
-        results.accept(5, Claude, report.clone());
+        assert_eq!(results.accept(5, Claude, report.clone()), None);
         assert_eq!(results.address(ChatGpt), (None, None, false));
         assert_eq!(
             results.address(Claude),

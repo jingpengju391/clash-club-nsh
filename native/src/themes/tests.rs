@@ -2,8 +2,15 @@ use super::*;
 
 const TIDE: &str = include_str!("../../themes/tidal.theme.js");
 
+fn sunset_122() -> String {
+    Example::Sunset
+        .source()
+        .replace("'1.3.0'", "'1.2.2'")
+        .replace("            ['portrait', ui.preview('portrait')],\n", "")
+}
+
 fn sunset_121() -> String {
-    let source = Example::Sunset.source();
+    let source = sunset_122();
     let traffic = source.rfind("    const traffic = ui.stack(").unwrap()
         ..source.find("    const services =").unwrap();
     source.replace("'1.2.2'", "'1.2.1'").replace(
@@ -264,6 +271,9 @@ fn only_unmodified_sunset_gets_the_new_pages() -> Result<()> {
     let tidal = compiler::compile(TIDE)?;
     assert!(has_logs(&tidal.shell.as_ref().unwrap().wide));
     let base = Store::default().select(&tidal);
+    let before_portrait = compiler::compile(&sunset_122())?;
+    base.select(&before_portrait).save(dir.path())?;
+    assert_eq!(Store::load(dir.path())?, base.select(&current));
     let dual_chart = compiler::compile(&sunset_121())?;
     base.select(&dual_chart).save(dir.path())?;
     assert_eq!(Store::load(dir.path())?, base.select(&current));

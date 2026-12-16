@@ -4,7 +4,7 @@ defineTheme({
   apiVersion: 1,
   id: 'example.sunset',
   name: '日落橘猫',
-  version: '1.2.2',
+  version: '1.3.0',
   author: 'Clash Party',
   fullBleed: true,
   chart: 'area',
@@ -97,6 +97,7 @@ defineTheme({
             ['core', ui.preview('core')]
           ],
           [
+            ['portrait', ui.preview('portrait')],
             ['proxy', ui.preview('proxy')],
             ['tun', ui.preview('tun')],
             ['custom:preferences', ui.preview('navigation')]
