@@ -47,13 +47,6 @@ fn toggle(s: State, page: Page, title: &'static str) -> View {
         .disabled(move || matches!(page, Proxy | Tun) && s.feedback.switch_pending(page))
         .role(AccessibilityRole::Switch)
         .accessibility_state(move || switch_state(active()))
-        .tooltip(hint(move || {
-            if page == Proxy && !s.system_proxy() && s.mixed_port().is_none() {
-                "请先在内核设置中启用混合端口"
-            } else {
-                title
-            }
-        }))
         .w(px(43.))
         .h_full()
         .focus_visible(|v| v.outline_color(rail_accent()))
@@ -326,12 +319,11 @@ pub(super) fn profile(s: State) -> View {
                         .h(px(20.))
                         .pr(px(if can_update { 49. } else { 23. }))
                         .child(
-                            label(title.clone())
+                            label(title)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rail_ink())
                                 .flex_1()
-                                .truncate()
-                                .tooltip(hint(title)),
+                                .truncate(),
                         ),
                 )
                 .child(match active {

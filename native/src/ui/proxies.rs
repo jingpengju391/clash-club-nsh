@@ -109,21 +109,18 @@ pub(super) fn options(s: State) -> View {
             move || {
                 row()
                     .gap(px(2.))
-                    .child(
-                        icon_button(
-                            "搜索全部节点",
-                            SEARCH_ICON,
-                            move || {
-                                if s.find_nodes.get() {
-                                    accent()
-                                } else {
-                                    muted()
-                                }
-                            },
-                            move || commands::find(s),
-                        )
-                        .tooltip(hint(format!("搜索全部节点  {}", key_label("mod+f")))),
-                    )
+                    .child(icon_button(
+                        "搜索全部节点",
+                        SEARCH_ICON,
+                        move || {
+                            if s.find_nodes.get() {
+                                accent()
+                            } else {
+                                muted()
+                            }
+                        },
+                        move || commands::find(s),
+                    ))
                     .child(icon_button(
                         "刷新代理组",
                         REFRESH_ICON,
@@ -145,7 +142,6 @@ pub(super) fn options(s: State) -> View {
                         .size(px(28.))
                         .focusable(true)
                         .label("节点显示设置")
-                        .tooltip(hint("节点显示设置"))
                         .role(AccessibilityRole::Button)
                         .cursor_pointer()
                         .rounded(px(7.))
@@ -482,8 +478,7 @@ fn header(layout: Layout, name: String, live: bool) -> View {
                 .text_size(px(15.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .max_w(|| px((window().width.0 * 0.21).clamp(144., 340.)))
-                .truncate()
-                .tooltip(hint(name.clone())),
+                .truncate(),
         )
         .child(
             view()
@@ -677,8 +672,7 @@ fn node(
         } else {
             border()
         }
-    })
-    .tooltip(hint(name.clone()));
+    });
     let protocol = move || {
         s.groups.with(|data| {
             data.proxies
@@ -783,7 +777,6 @@ fn node(
         control(format!("测速 {group} · {name}"), move || {
             s.send(Action::Delay(vec![name.clone()]));
         })
-        .tooltip(hint("测速 · 毫秒"))
         .disabled(move || s.testing.get())
         .absolute()
         .bottom(px(if simple {

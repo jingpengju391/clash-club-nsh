@@ -63,10 +63,6 @@ fn rules(s: State) -> View {
         };
         row()
             .gap(px(5.))
-            .tooltip(hint(format!(
-                "配置规则 · {}  {payload} → {}",
-                rule.kind, rule.proxy
-            )))
             .child(tag(&rule.kind, muted()).max_w(relative(0.46)))
             .child(secondary(payload.to_owned()).flex_1().truncate())
             .child(icon(ARROW, 13., muted()))

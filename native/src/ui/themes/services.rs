@@ -354,11 +354,6 @@ fn exit_info(s: State) -> (String, String) {
 pub(super) fn exit(s: State) -> View {
     let info = computed(move || exit_info(s));
     control("查看全部节点", move || s.goto(Page::Proxies))
-        .tooltip(hint(move || {
-            info.with(|(name, ip)| {
-                format!("{name} · {ip}\nIP 质量按网络类型与风险标记估算，满分 100。点击查看代理组")
-            })
-        }))
         .h(|| scaled(0.041, 42., 62.))
         .flex_row()
         .items_center()
@@ -476,9 +471,6 @@ fn tile(s: State, target: Target) -> View {
     control(format!("查看 {name} 服务状态"), move || {
         s.open_services()
     })
-    .tooltip(hint(move || {
-        data.with(|v| format!("{name} · {}\n{} {}  {}", v.status, v.region, v.ip, v.node))
-    }))
     .min_w(px(0.))
     .flex_1()
     .justify_center()
@@ -585,10 +577,7 @@ pub(in crate::ui) fn service_panel(s: State) -> View {
                     secondary(move || data.with(|v| v.node.clone()))
                         .w(px(116.))
                         .truncate(),
-                )
-                .tooltip(hint(move || {
-                    data.with(|v| format!("{}  {}  {}  {}", target.name(), v.region, v.ip, v.node))
-                })),
+                ),
         );
     }
     forms::content(

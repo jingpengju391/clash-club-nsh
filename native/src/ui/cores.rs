@@ -75,14 +75,12 @@ fn entry(s: State, state: &Status, channel: Core) -> View {
             if state.smart_admin {
                 return line.child(
                     button("停止 Smart", move || s.send(Action::Stop))
-                        .disabled(move || s.busy.get())
-                        .tooltip(hint("撤销权限前请关闭虚拟网卡并停止 Smart")),
+                        .disabled(move || s.busy.get()),
                 );
             }
             if selected && state.config.control["tun"]["enable"] == true {
                 return line.child(
                     button("取消自动开启 TUN", move || s.send(Action::Tun(false)))
-                        .tooltip(hint("关闭已保存的虚拟网卡设置后即可撤销授权"))
                         .disabled(move || s.busy.get() || s.feedback.core_pending()),
                 );
             }

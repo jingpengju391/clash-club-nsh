@@ -27,12 +27,12 @@ pub(in crate::ui) fn workspace(s: State) -> Option<View> {
             let order = order.get();
             untracked(|| top_items(s, &frame.top, &order))
         }))
-        .child(
-            icon_button("命令面板", SEARCH_ICON, muted(), move || {
-                s.palette.set(true)
-            })
-            .tooltip(hint(format!("全部页面和操作  {}", key_label("mod+k")))),
-        )
+        .child(icon_button(
+            "命令面板",
+            SEARCH_ICON,
+            muted(),
+            move || s.palette.set(true),
+        ))
         .child(icon_button(
             Page::Themes.title(),
             Page::Themes.path(),
@@ -200,7 +200,6 @@ fn link(s: State, page: Page, style: Nav, highlight: Option<(Indicator, usize)>)
     };
     let path = link_path(s, page, pill);
     let link = control(label_text.clone(), move || s.goto(page))
-        .tooltip(hint(label_text.clone()))
         .accessibility_state(move || selected_state(current()))
         .items_center()
         .justify_center()

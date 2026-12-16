@@ -86,7 +86,7 @@ pub(super) fn engine(s: State, show_node: bool) -> View {
         let (action, status) = if running {
             ("停止内核", if s.listening() { "运行中" } else { "就绪" })
         } else if configured {
-            ("启动内核", "启动")
+            ("启动内核", if show_node { "已停止" } else { "启动" })
         } else {
             ("配置第一份订阅", "未配置")
         };
@@ -117,30 +117,23 @@ pub(super) fn engine(s: State, show_node: bool) -> View {
                     })
             })
         });
-        let hint_core = core.clone();
-        control(action, move || {
-            if running || configured {
-                s.start_stop()
-            } else {
-                s.add(Kind::Profile)
-            }
-        })
-        .disabled(move || s.busy.get() || s.feedback.core_pending())
-        .disabled_style(|v| v.opacity(1.))
-        .tooltip(hint(move || {
-            if s.feedback.core_pending() {
-                s.feedback.status_progress().unwrap_or_default()
-            } else {
-                node.get().map_or_else(
-                    || action.to_owned(),
-                    |name| format!("{name} · {hint_core} · {action}"),
-                )
-            }
-        }))
+        if show_node {
+            view().p(px(2.))
+        } else {
+            control(action, move || {
+                if running || configured {
+                    s.start_stop()
+                } else {
+                    s.add(Kind::Profile)
+                }
+            })
+            .disabled(move || s.busy.get() || s.feedback.core_pending())
+            .disabled_style(|v| v.opacity(1.))
+            .hover(|v| v.opacity(0.8))
+        }
         .flex_row()
         .items_center()
         .gap(px(if frame::compact() { 10. } else { 15. }))
-        .hover(|v| v.opacity(0.8))
         .child(
             dot(move || {
                 if running && !s.feedback.core_pending() {
@@ -200,6 +193,7 @@ fn switch(
     let enabled = move || s.switch_on(page);
     control(format!("切换{title}"), click)
         .role(AccessibilityRole::Switch)
+        .disabled_style(|v| v.opacity(1.))
         .accessibility_state(move || switch_state(enabled()))
         .flex_row()
         .items_center()
@@ -235,8 +229,7 @@ pub(super) fn network(s: State) -> View {
                 "M3 4h18v13H3zM7 21h10",
                 move || s.toggle_proxy(),
             )
-            .disabled(move || s.feedback.switch_pending(Page::Proxy))
-            .tooltip(hint("切换系统代理")),
+            .disabled(move || s.feedback.switch_pending(Page::Proxy)),
         )
         .child(
             switch(
@@ -324,7 +317,6 @@ pub(super) fn quota(s: State) -> View {
             "尚未选择订阅".to_owned(),
         ));
         let mut profile = control("订阅管理", move || s.goto(Page::Profiles))
-            .tooltip(hint(title.clone()))
             .hover(|v| v.bg(surface()))
             .px(px(9.))
             .gap(px(12.))

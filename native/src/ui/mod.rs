@@ -186,13 +186,6 @@ pub(crate) fn tray(s: State) {
             app_tray()
                 .icon(icon.clone())
                 .title(speed)
-                .tooltip(if s.listening() {
-                    "Clash Party · 运行中"
-                } else if running {
-                    "Clash Party · 就绪"
-                } else {
-                    "Clash Party · 已停止"
-                })
                 .menu(entries)
                 .on_click(move |_| s.show()),
         );
@@ -243,11 +236,6 @@ fn mode_strip(s: State, solid: bool) -> View {
             let active = move || selected.get() == Some(index);
             control(title, move || s.set_mode(key))
                 .element_ref(&targets[index])
-                .tooltip(hint(match key {
-                    "rule" => "按订阅的规则选择代理或直连",
-                    "global" => "所有请求都使用全局代理组",
-                    _ => "所有请求都直接连接",
-                }))
                 .disabled(move || s.feedback.has(|i| matches!(i, feedback::Intent::Mode(_))))
                 .accessibility_state(move || selected_state(active()))
                 .flex_1()
@@ -502,15 +490,13 @@ fn feedback_bar(s: State) -> View {
                     .bg(tint())
                     .rounded(px(10.))
                     .child(
-                        label(info.clone())
+                        label(info)
                             .role(AccessibilityRole::Summary)
                             .flex_1()
-                            .truncate()
-                            .tooltip(hint(info)),
+                            .truncate(),
                     )
                     .child(
                         button("撤销", move || s.undo())
-                            .tooltip(hint(format!("撤销  {}", key_label("mod+z"))))
                             .disabled(move || f.has(|i| matches!(i, feedback::Intent::Restore))),
                     )
                     .child(icon_button(

@@ -108,9 +108,7 @@ pub(super) fn submit(s: State, title: &'static str, save: impl Fn() + 'static) -
             }
         },
     );
-    primary_button(title, move || save())
-        .disabled(move || s.saving() || s.busy.get())
-        .tooltip(hint(format!("{title}  {}", key_label("mod+s"))))
+    primary_button(title, move || save()).disabled(move || s.saving() || s.busy.get())
 }
 
 pub(super) fn back(title: impl Into<String>, go_back: impl Fn() + 'static) -> View {
@@ -121,7 +119,6 @@ pub(super) fn back(title: impl Into<String>, go_back: impl Fn() + 'static) -> Vi
         .flex_shrink_0()
         .child(
             control("返回", go_back)
-                .tooltip(hint("返回  Esc"))
                 .flex_row()
                 .items_center()
                 .gap(px(4.))

@@ -51,22 +51,13 @@ pub(super) fn current_route(s: State) -> View {
                     .find(|(node, _)| node == &name)
                     .and_then(|(_, delay)| *delay)
             });
-            (
-                if name.is_empty() {
-                    group.name.clone()
-                } else {
-                    name.clone()
-                },
-                format!("{} · {name} · 查看全部节点", group.name),
-                ms,
-            )
+            (if name.is_empty() { group.name } else { name }, ms)
         } else {
-            (unavailable(s).into(), "查看代理组".into(), None)
+            (unavailable(s).into(), None)
         }
     });
-    let delay = move || current.with(|(_, _, ms)| *ms);
+    let delay = move || current.with(|(_, ms)| *ms);
     control("查看全部节点", move || s.goto(Page::Proxies))
-        .tooltip(hint(move || current.with(|(_, help, _)| help.clone())))
         .h(|| scaled(0.036, 38., 58.))
         .flex_row()
         .items_center()
@@ -78,7 +69,7 @@ pub(super) fn current_route(s: State) -> View {
             ink(),
         ))
         .child(
-            heading(move || current.with(|(name, _, _)| name.clone()))
+            heading(move || current.with(|(name, _)| name.clone()))
                 .text_size(|| scaled(0.022, 19., 34.))
                 .font_weight(FontWeight::BOLD)
                 .flex_1()
@@ -119,7 +110,6 @@ fn route(s: State, group: &str, name: &str, current: Memo<String>, busy: Memo<bo
         }
     })
     .accessibility_state(move || selected_state(selected.get()))
-    .tooltip(hint(format!("{group} · {name}")))
     .disabled(move || busy.get())
     .flex_1()
     .min_w(px(0.))
@@ -168,7 +158,6 @@ fn route(s: State, group: &str, name: &str, current: Memo<String>, busy: Memo<bo
     let speed = control(format!("测速 {group} · {name}"), move || {
         s.send(Action::Delay(vec![test.clone()]))
     })
-    .tooltip(hint("测试延迟（毫秒）"))
     .disabled(move || s.testing.get())
     .h_full()
     .px(px(10.))

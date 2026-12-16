@@ -184,8 +184,7 @@ fn more_actions(s: State, kind: Kind, item: &Value, position: usize, c: &Catalog
                 s.send(action)
             }
         })
-        .disabled(move || s.busy.get())
-        .tooltip(hint("删除后可在下次更改配置前撤销")),
+        .disabled(move || s.busy.get()),
     )
 }
 
@@ -299,12 +298,7 @@ fn entry(s: State, c: &Catalog, kind: Kind, position: usize, expanded: Signal<St
     let title = row()
         .min_w(px(0.))
         .gap(px(8.))
-        .child(
-            heading(name.clone())
-                .truncate()
-                .min_w(px(0.))
-                .tooltip(hint(name)),
-        )
+        .child(heading(name).truncate().min_w(px(0.)))
         .child(when(selected, move || {
             row()
                 .transition_colors()
@@ -379,7 +373,7 @@ fn entry(s: State, c: &Catalog, kind: Kind, position: usize, expanded: Signal<St
                         .flex_1()
                         .gap(px(5.))
                         .child(title)
-                        .child(secondary(details.clone()).tooltip(hint(details))),
+                        .child(secondary(details)),
                 )
                 .child(more),
         )
@@ -408,25 +402,14 @@ pub(super) fn library(s: State, kind: Kind) -> View {
     let profiles = kind == Kind::Profile;
     let expanded = signal(String::new());
     let backups = signal(false);
-    let mut toolbar = row().gap(px(7.)).child(
-        primary_button(
-            if profiles {
-                "添加订阅"
-            } else {
-                "添加覆写"
-            },
-            move || s.add(kind),
-        )
-        .tooltip(hint(format!(
-            "{}  {}",
-            if profiles {
-                "添加订阅"
-            } else {
-                "添加覆写"
-            },
-            key_label("mod+n")
-        ))),
-    );
+    let mut toolbar = row().gap(px(7.)).child(primary_button(
+        if profiles {
+            "添加订阅"
+        } else {
+            "添加覆写"
+        },
+        move || s.add(kind),
+    ));
     if profiles {
         toolbar = toolbar
             .child(button("新建聚合", move || {

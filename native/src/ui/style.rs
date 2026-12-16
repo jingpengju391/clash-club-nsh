@@ -490,27 +490,13 @@ pub fn icon_button(
 }
 
 pub fn icon_control(title: impl Into<String>, click: impl Fn() + 'static) -> View {
-    let title = title.into();
-    control(title.clone(), click)
-        .tooltip(hint(title))
+    control(title, click)
         .size(px(28.))
         .items_center()
         .justify_center()
         .rounded(px(7.))
         .active(|s| s.scale(|| if reduce_motion() { 1_f32 } else { 0.92 }))
         .hover(|h| h.bg(hover()))
-}
-
-pub fn hint(title: impl IntoReactive<SharedString>) -> View {
-    view()
-        .px_2()
-        .py_1()
-        .rounded(px(7.))
-        .max_w(px(400.))
-        .bg(rail_inset())
-        .border_1()
-        .border_color(rail_line())
-        .child(label(title).text_size(px(12.)).text_color(rail_ink()))
 }
 
 pub fn disclosure(

@@ -14,7 +14,9 @@ fn theme_shop(app: &mut Headless) -> Result<(), String> {
     app.wait_for("label:预览主题 日落橘猫")?;
     app.press("label:预览主题 日落橘猫")?;
     app.wait_for("暂无实时流量")?;
-    app.wait_for("label:启动内核")?;
+    app.wait_for("已停止")?;
+    assert!(app.screen().press_target("已停止")?.is_none());
+    assert!(!app.shows("label:启动内核"));
     app.wait_for("label:切换虚拟网卡")?;
     app.press("安装并使用")?;
     app.wait_for_gone("返回商店", Duration::from_secs(2))?;

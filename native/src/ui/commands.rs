@@ -90,7 +90,6 @@ pub(super) fn bind(s: State) {
 pub(super) fn trigger(s: State) -> View {
     control("命令面板", move || s.palette.set(true))
         .disabled(move || !available(s))
-        .tooltip(hint(format!("搜索页面和操作  {}", key_label("mod+k"))))
         .flex_row()
         .items_center()
         .h(px(34.))

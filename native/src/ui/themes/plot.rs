@@ -34,7 +34,7 @@ pub(super) fn live(style: Plot, series: impl Fn() -> Vec<(u64, u64)> + 'static) 
             entrance,
             series,
         )
-        .tooltip(hint("下载速率 · 最近 60 个采样"));
+        .label("下载速率");
     }
     graph(style, [download(), upload(), border()], entrance, series)
 }

@@ -224,7 +224,7 @@ pub(super) fn preview_bar(s: State) -> impl IntoElement {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .truncate(),
                         )
-                        .child(secondary(title.clone()).truncate().tooltip(hint(title))),
+                        .child(secondary(title).truncate()),
                 )
                 .child(
                     when(
@@ -305,15 +305,9 @@ fn tile(s: State, plugin: &Plugin, library: &Store, example: Option<Example>) ->
             .child(
                 label(name.clone())
                     .font_weight(FontWeight::SEMIBOLD)
-                    .truncate()
-                    .tooltip(hint(name.clone())),
+                    .truncate(),
             )
-            .child(
-                secondary(byline.clone())
-                    .text_size(px(11.))
-                    .truncate()
-                    .tooltip(hint(byline)),
-            ),
+            .child(secondary(byline).text_size(px(11.)).truncate()),
     );
     footer = footer.child(
         secondary(if preview {
@@ -333,7 +327,6 @@ fn tile(s: State, plugin: &Plugin, library: &Store, example: Option<Example>) ->
         footer = footer.child(
             button("保存 JS", move || choose_file(s, Some(example)))
                 .label(format!("保存示例 {name}"))
-                .tooltip(hint("保存原始示例代码，修改后可导入预览"))
                 .disabled(move || pending(s)),
         );
     }

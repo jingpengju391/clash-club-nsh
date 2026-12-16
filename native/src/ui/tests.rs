@@ -284,6 +284,8 @@ fn proxy_switch_works_from_stopped_without_a_start_step() -> Result<(), String> 
     app.wait_for("订阅预览")?;
     app.press("label:网络概览")?;
     app.wait_for("label:切换系统代理")?;
+    app.wait_for("已停止")?;
+    assert!(app.screen().press_target("已停止")?.is_none());
     app.press("label:切换系统代理")?;
     app.wait_for("运行中")?;
     assert!(!app.shows("role:dialog"));
@@ -683,7 +685,10 @@ fn network_switches_queue_independently_in_click_order() -> Result<(), String> {
             Some(expected)
         );
         app.wait_for("排队中")?;
-        assert!(!app.screen().enabled(first)? && !app.screen().enabled(second)?);
+        for switch in [first, second] {
+            assert!(!app.screen().enabled(switch)?);
+            assert_eq!(app.screen().view_style(switch)?.unwrap().opacity, 1.);
+        }
         app.wait_for(title)?;
         app.press_key("f7")?; // Other entry points cannot enqueue duplicates or a stop.
         app.press_key(finish)?;
@@ -788,6 +793,9 @@ fn handoff_shows_the_blocked_port_while_routes_remain_browsable() -> Result<(), 
     );
     let toggle = "label:切换系统代理";
     app.wait_for("就绪")?;
+    app.wait_for("Example A")?;
+    assert!(app.screen().press_target("Example A")?.is_none());
+    assert!(app.screen().press_target("就绪")?.is_none());
     app.press(toggle)?;
     app.wait_for("释放端口")?;
     app.press_key("f3")?;
@@ -1563,6 +1571,8 @@ fn sunset_preview_keeps_navigation_and_services_in_view() -> Result<(), String> 
         app.wait_for("正在预览 · 日落橘猫")?;
         app.wait_for("label:查看 Discord 服务状态")?;
         assert!(app.shows("运行中") && app.shows("Example A"));
+        assert!(app.screen().press_target("Example A")?.is_none());
+        assert!(app.screen().press_target("运行中")?.is_none());
         assert!(app.shows("服务状态") && !app.screen().enabled("label:重新检测服务")?);
         assert!(!app.shows("Offline") && !app.shows("本地配置"));
         assert!(!app.shows("label:选择 Test group · Example D"));
@@ -1775,6 +1785,40 @@ fn ServicesFixture() -> impl IntoElement {
         s.receive(Event::Summary(Default::default()));
     });
     crate::window(s)
+}
+
+#[test]
+fn hovering_controls_does_not_add_floating_text() -> Result<(), String> {
+    let mut config = EngineConfig::new(Root::of::<ServicesFixture>());
+    config.environment.os = nsh_core::platform::Os::MacOs;
+    config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+    config.environment.window = size(px(1120.), px(740.));
+    config.viewport = config.environment.window;
+    config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("🇯🇵 日本 · 商业网络 · 良好 90")?;
+    app.pause_clock()?;
+    app.run_for(Duration::from_secs(1))?;
+    let before = app
+        .screen()
+        .texts()
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    for target in [
+        "label:查看全部节点",
+        "label:查看上传详情",
+        "label:查看下载详情",
+        "label:查看连接详情",
+        "label:查看 ChatGPT 服务状态",
+        "label:命令面板",
+        "label:重新检测服务",
+    ] {
+        app.hover(target)?;
+        app.run_for(Duration::from_secs(1))?;
+        assert_eq!(app.screen().texts(), before, "hovering over {target}");
+    }
+    Ok(())
 }
 
 #[test]
