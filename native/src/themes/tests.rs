@@ -1,12 +1,14 @@
 use super::*;
 
 const TIDE: &str = include_str!("../../themes/tidal.theme.js");
+const SUNSET_SERVICES: &str = "ui.slot('services', { limit: 4 })";
 
 fn sunset_130() -> String {
     Example::Sunset
         .source()
         .replace("'1.4.0'", "'1.3.0'")
         .replace("  dashboardScroll: false,\n", "")
+        .replace(SUNSET_SERVICES, "ui.slot('services')")
 }
 
 fn sunset_122() -> String {
@@ -542,10 +544,9 @@ fn service_layout_round_trips_and_only_accepts_builtin_services() -> Result<()> 
     use crate::engine::probe::Target;
     let source = Example::Sunset.source();
     let compile = |options: &str| {
-        compiler::compile(&source.replace(
-            "ui.slot('services')",
-            &format!("ui.slot('services', {options})"),
-        ))
+        compiler::compile(
+            &source.replace(SUNSET_SERVICES, &format!("ui.slot('services', {options})")),
+        )
     };
     let all = serde_json::to_string(&Target::SERVICES)?;
     let theme = compile(&format!(

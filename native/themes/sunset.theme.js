@@ -156,7 +156,7 @@ defineTheme({
         ui.counter('downloadCard')
       )
     )
-    const services = ui.stack({ widthPercent: 40 }, ui.slot('services'))
+    const services = ui.stack({ widthPercent: 40 }, ui.slot('services', { limit: 4 }))
     return [
       hero,
       ui.row(
