@@ -4,7 +4,10 @@ use ring::digest::{Context as Digest, SHA256};
 use std::{
     env, fs,
     io::Read,
-    os::unix::fs::MetadataExt,
+    os::{
+        fd::AsRawFd,
+        unix::fs::{MetadataExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
     process::Output,
 };
@@ -88,6 +91,67 @@ fn verify(path: &Path, expected: Option<&str>) -> Result<()> {
         actual == expected,
         "内置 Smart 或授权组件已变化，请重新安装 NSH"
     );
+    Ok(())
+}
+
+// Finder can mark an already signed .app as a bundle. Remove only that one
+// flag from the current user's outer directory, never custom icons or tags.
+fn clear_finder_bundle_flag(app: &Path) -> std::io::Result<bool> {
+    let dir = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(app)?;
+    // SAFETY: getuid has no arguments and cannot fail.
+    if dir.metadata()?.uid() != unsafe { libc::getuid() } {
+        return Ok(false);
+    }
+    let attr = c"com.apple.FinderInfo".as_ptr();
+    let mut info = [0u8; 32];
+    let mut bundle = [0u8; 32];
+    bundle[8] = 0x20; // Finder.h: kHasBundle (0x2000, big endian)
+    // SAFETY: the descriptor remains open, attr is NUL-terminated, and the
+    // destination is writable for exactly the requested number of bytes.
+    let len = unsafe {
+        libc::fgetxattr(
+            dir.as_raw_fd(),
+            attr,
+            info.as_mut_ptr().cast(),
+            info.len(),
+            0,
+            0,
+        )
+    };
+    if len != info.len() as isize || info != bundle {
+        return Ok(false);
+    }
+    // SAFETY: use the same open directory and static attribute name.
+    Ok(unsafe { libc::fremovexattr(dir.as_raw_fd(), attr, 0) } == 0)
+}
+
+async fn verify_bundle(app: &Path) -> Result<()> {
+    let mut check = Command::new("/usr/bin/codesign");
+    check
+        .args(["--verify", "--deep", "--strict", "--verbose=2"])
+        .arg(app);
+    let mut result = check.output().await?;
+    let finder_info = |out: &Output| {
+        [&out.stdout, &out.stderr]
+            .iter()
+            .any(|text| String::from_utf8_lossy(text).contains("com.apple.FinderInfo"))
+    };
+    if !result.status.success()
+        && finder_info(&result)
+        && clear_finder_bundle_flag(app).unwrap_or(false)
+    {
+        // A metadata change is never evidence of a valid signature.
+        result = check.output().await?;
+    }
+    if !result.status.success() {
+        if finder_info(&result) {
+            bail!("访达附加信息影响签名校验，请从原始压缩包重新解压到「应用程序」后再授权");
+        }
+        bail!("NSH 应用签名校验失败，请重新安装");
+    }
     Ok(())
 }
 
@@ -177,15 +241,7 @@ impl SmartTun {
         if grant {
             verify(&self.bundled.join(SMART), SMART_HASH)?;
             verify(&self.bundled.join(GATE), GATE_HASH)?;
-            let signature = Command::new("/usr/bin/codesign")
-                .args(["--verify", "--deep", "--strict"])
-                .arg(self.bundled.ancestors().nth(3).unwrap())
-                .output()
-                .await?;
-            ensure!(
-                signature.status.success(),
-                "NSH 应用签名校验失败，请重新安装"
-            );
+            verify_bundle(self.bundled.ancestors().nth(3).unwrap()).await?;
             cmd.arg(self.installed.file_name().unwrap())
                 .arg(&self.bundled)
                 .arg(GATE_HASH.unwrap())
@@ -217,6 +273,88 @@ impl SmartTun {
 mod tests {
     use super::*;
     use std::os::unix::{fs::symlink, process::ExitStatusExt};
+
+    #[tokio::test]
+    async fn signed_bundle_recovers_only_from_the_finder_bundle_flag() -> Result<()> {
+        use std::process::Command;
+
+        let tmp = tempfile::tempdir()?;
+        let app = tmp.path().join("Finder test.app");
+        let contents = app.join("Contents");
+        let source = tmp.path().join("test.c");
+        let resource = contents.join("Resources/example.txt");
+        fs::create_dir_all(contents.join("MacOS"))?;
+        fs::create_dir_all(contents.join("Resources"))?;
+        fs::write(&resource, "signed")?;
+        fs::write(&source, "int main(void) { return 0; }")?;
+        fs::write(
+            contents.join("Info.plist"),
+            r#"<plist version="1.0"><dict>
+            <key>CFBundleExecutable</key><string>test</string>
+            <key>CFBundleIdentifier</key><string>org.example.finder-test</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+        </dict></plist>"#,
+        )?;
+        assert!(
+            Command::new("/usr/bin/cc")
+                .arg(&source)
+                .arg("-o")
+                .arg(contents.join("MacOS/test"))
+                .status()?
+                .success()
+        );
+        assert!(
+            Command::new("/usr/bin/codesign")
+                .args(["--sign", "-", "--timestamp=none"])
+                .arg(&app)
+                .status()?
+                .success()
+        );
+        verify_bundle(&app).await?;
+
+        let mark = |path: &Path, flags: &str| -> Result<()> {
+            let data = format!("{:016}{flags}{:044}", 0, 0);
+            assert!(
+                Command::new("/usr/bin/xattr")
+                    .args(["-wx", "com.apple.FinderInfo", &data])
+                    .arg(path)
+                    .status()?
+                    .success()
+            );
+            Ok(())
+        };
+        let checked = || {
+            Command::new("/usr/bin/codesign")
+                .args(["--verify", "--deep", "--strict"])
+                .arg(&app)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        mark(&app, "2000")?;
+        assert!(!checked());
+        let alias = tmp.path().join("link.app");
+        symlink(&app, &alias)?;
+        assert!(!clear_finder_bundle_flag(&alias).unwrap_or(false));
+        verify_bundle(&app).await?;
+        assert!(checked());
+
+        mark(&app, "2400")?; // Also has a custom icon.
+        assert!(
+            verify_bundle(&app)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("访达")
+        );
+        assert!(!checked());
+        mark(&app, "2000")?;
+        fs::write(&resource, "changed")?;
+        assert!(verify_bundle(&app).await.is_err());
+        assert!(!checked());
+        Ok(())
+    }
 
     #[test]
     fn approved_smart_uses_admin_with_and_without_tun() -> Result<()> {
