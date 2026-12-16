@@ -44,7 +44,7 @@ fn toggle(s: State, page: Page, title: &'static str) -> View {
         _ => s.change(Change::Settings(json!({key:!active()}))),
     };
     control(format!("{title}开关"), toggle)
-        .disabled(move || matches!(page, Proxy | Tun) && s.feedback.core_pending())
+        .disabled(move || matches!(page, Proxy | Tun) && s.feedback.switch_pending(page))
         .role(AccessibilityRole::Switch)
         .accessibility_state(move || switch_state(active()))
         .tooltip(hint(move || {
@@ -59,22 +59,13 @@ fn toggle(s: State, page: Page, title: &'static str) -> View {
         .focus_visible(|v| v.outline_color(rail_accent()))
         .justify_center()
         .items_center()
-        .child(
-            row()
-                .w(px(31.))
-                .h(px(18.))
-                .p(px(3.))
-                .gap(px(0.))
-                .rounded(px(9.))
-                .bg(move || if active() { rail_accent() } else { rail_off() })
-                .child(when(active, spacer))
-                .child(
-                    view()
-                        .size(px(12.))
-                        .rounded(px(6.))
-                        .bg(move || if active() { rail() } else { thumb() }),
-                ),
-        )
+        .child(switch_track(
+            active,
+            (31., 18., 12.),
+            rail_accent(),
+            rail_off(),
+            rail(),
+        ))
 }
 
 fn entry(s: State, page: Page) -> View {
@@ -113,7 +104,8 @@ fn entry(s: State, page: Page) -> View {
                 .flex_1()
                 .truncate()
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(tone),
+                .text_color(tone)
+                .transition_colors(),
         );
     if matches!(page, Proxies | Rules) {
         link = link.child(dynamic(move || {
@@ -139,6 +131,9 @@ fn entry(s: State, page: Page) -> View {
         .pr(px(2.))
         .rounded(px(8.))
         .bg(move || if active() { rail_selected() } else { rail() })
+        .transition_colors()
+        .duration(transitions::RESPONSE)
+        .ease_out()
         .hover(|h| h.bg(rail_inset()))
         .child(link);
     if matches!(page, Proxy | Tun | Dns | Sniffer | Traffic) {
@@ -247,7 +242,7 @@ pub(super) fn usage(item: &Value, compact: bool) -> (u64, u64, String) {
     (used, total, usage)
 }
 
-fn quota(item: &Value) -> View {
+fn quota(item: &Value, meter: Entrance) -> View {
     let (used, total, usage) = usage(item, false);
     let date = item["extra"]["expire"]
         .as_i64()
@@ -275,15 +270,17 @@ fn quota(item: &Value) -> View {
                 .rounded(px(5.))
                 .overflow_hidden()
                 .child(
-                    view()
-                        .h_full()
-                        .w(relative(used.min(total) as f32 / total as f32))
-                        .bg(if used >= total {
-                            rail_ink()
-                        } else {
-                            rail_accent()
-                        })
-                        .rounded(px(5.)),
+                    meter.fill(
+                        view()
+                            .h_full()
+                            .w(relative(used.min(total) as f32 / total as f32))
+                            .bg(if used >= total {
+                                rail_ink()
+                            } else {
+                                rail_accent()
+                            })
+                            .rounded(px(5.)),
+                    ),
                 ),
         );
     }
@@ -291,6 +288,7 @@ fn quota(item: &Value) -> View {
 }
 
 pub(super) fn profile(s: State) -> View {
+    let meter = Entrance::meter();
     view()
         .relative()
         .h(|| px(if compact() { 62. } else { 76. }))
@@ -337,7 +335,7 @@ pub(super) fn profile(s: State) -> View {
                         ),
                 )
                 .child(match active {
-                    Some(item) => quota(item),
+                    Some(item) => quota(item, meter),
                     None => view().child(secondary("添加订阅或导入备份").text_color(rail_muted())),
                 });
             let mut panel = view().relative().size_full().child(card);

@@ -15,11 +15,7 @@ pub(super) fn art(artwork: Artwork, preview: bool) -> ImageSrc {
 
 fn banner_height(s: State) -> Points {
     let available = s.themes.dashboard_height.get();
-    let reserve = if frame::compact() || available < 605. {
-        223.
-    } else {
-        276.
-    };
+    let reserve = if dashboard::compact(s) { 223. } else { 276. };
     let limit = if available > 0. {
         available - reserve
     } else {
@@ -94,11 +90,6 @@ pub(super) fn engine(s: State) -> View {
         } else {
             ("配置第一份订阅", "未配置")
         };
-        let status = if s.feedback.core_pending() {
-            "切换中"
-        } else {
-            status
-        };
         let core = s
             .config()
             .and_then(|c| Core::from_id(c.core()).ok())
@@ -111,24 +102,37 @@ pub(super) fn engine(s: State) -> View {
             }
         })
         .disabled(move || s.busy.get() || s.feedback.core_pending())
-        .tooltip(hint(action))
+        .disabled_style(|v| v.opacity(1.))
+        .tooltip(hint(move || {
+            if s.feedback.core_pending() {
+                s.feedback.status_progress().unwrap_or_default()
+            } else {
+                action.to_owned()
+            }
+        }))
         .flex_row()
         .items_center()
         .gap(px(if frame::compact() { 10. } else { 15. }))
         .hover(|v| v.opacity(0.8))
         .child(
-            dot(if running { good() } else { selected_edge() })
-                .size(px(16.))
-                .rounded(px(8.)),
+            dot(move || {
+                if running && !s.feedback.core_pending() {
+                    good()
+                } else {
+                    selected_edge()
+                }
+            })
+            .size(px(16.))
+            .rounded(px(8.)),
         )
         .child(
-            heading(status)
+            heading(move || s.feedback.core_title().unwrap_or(status))
                 .text_size(|| scaled(0.030, 26., 48.))
                 .font_weight(FontWeight::BOLD),
         )
         .child(divider().h(px(21.)))
         .child(
-            label(core)
+            label(move || s.feedback.port_wait().unwrap_or_else(|| core.clone()))
                 .text_size(|| scaled(0.015, 13., 23.))
                 .font_weight(FontWeight::MEDIUM)
                 .truncate(),
@@ -157,27 +161,13 @@ fn switch(
                 .font_weight(FontWeight::SEMIBOLD),
         )
         .child(spacer())
-        .child(
-            view()
-                .w(px(46.))
-                .h(px(24.))
-                .rounded(px(12.))
-                .justify_center()
-                .bg(move || {
-                    if enabled() {
-                        selected_edge()
-                    } else {
-                        switch_off()
-                    }
-                })
-                .child(
-                    view()
-                        .size(px(20.))
-                        .rounded(px(10.))
-                        .bg(thumb())
-                        .ml(move || px(if enabled() { 24. } else { 2. })),
-                ),
-        )
+        .child(switch_track(
+            enabled,
+            (46., 24., 20.),
+            selected_edge(),
+            switch_off(),
+            thumb(),
+        ))
 }
 
 pub(super) fn network(s: State) -> View {
@@ -191,7 +181,7 @@ pub(super) fn network(s: State) -> View {
                 move || s.system_proxy(),
                 move || s.toggle_proxy(),
             )
-            .disabled(move || s.feedback.core_pending())
+            .disabled(move || s.feedback.switch_pending(Page::Proxy))
             .tooltip(hint("切换系统代理")),
         )
         .child(
@@ -201,7 +191,7 @@ pub(super) fn network(s: State) -> View {
                 move || s.tun(),
                 move || settings::toggle_tun(s),
             )
-            .disabled(move || s.feedback.core_pending()),
+            .disabled(move || s.feedback.switch_pending(Page::Tun)),
         )
 }
 
@@ -263,6 +253,7 @@ pub(super) fn counter(s: State, key: Counter) -> View {
 }
 
 pub(super) fn quota(s: State) -> View {
+    let meter = Entrance::meter();
     dynamic_view(move || {
         let cfg = s.config();
         let active = cfg
@@ -308,15 +299,17 @@ pub(super) fn quota(s: State) -> View {
                     .bg(inset())
                     .overflow_hidden()
                     .child(
-                        view()
-                            .w(relative(used.min(total) as f32 / total as f32))
-                            .h_full()
-                            .rounded(px(6.))
-                            .bg(if used >= total {
-                                danger()
-                            } else {
-                                selected_edge()
-                            }),
+                        meter.fill(
+                            view()
+                                .w(relative(used.min(total) as f32 / total as f32))
+                                .h_full()
+                                .rounded(px(6.))
+                                .bg(if used >= total {
+                                    danger()
+                                } else {
+                                    selected_edge()
+                                }),
+                        ),
                     ),
             );
         }

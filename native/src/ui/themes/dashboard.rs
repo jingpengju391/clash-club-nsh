@@ -30,19 +30,16 @@ fn reading(s: State, key: Reading) -> String {
             .find(|(id, _)| s.mode_is(id))
             .map_or("—", |(_, title)| title)
             .to_string(),
-        Reading::Status => s
-            .feedback
-            .progress()
-            .unwrap_or_else(|| {
-                if s.listening() {
-                    "运行中"
-                } else if s.running() {
-                    "就绪"
-                } else {
-                    "已停止"
-                }
-            })
-            .into(),
+        Reading::Status => s.feedback.status_progress().unwrap_or_else(|| {
+            if s.listening() {
+                "运行中"
+            } else if s.running() {
+                "就绪"
+            } else {
+                "已停止"
+            }
+            .to_owned()
+        }),
         Reading::Core => s.status.with(|st| {
             st.as_ref()
                 .map(|v| {
@@ -228,13 +225,27 @@ pub(super) fn widget(s: State, item: &Widget) -> View {
     }
 }
 
+// Transient feedback may shrink the banner, but must not swap out an
+// entire dashboard (including the focused route) at a height breakpoint.
+pub(super) fn compact(s: State) -> bool {
+    let preview = if s.themes.preview.with(Option::is_some) {
+        56.
+    } else {
+        0.
+    };
+    frame::compact()
+        || (s.themes.full_bleed() && window().height.0 < frame::TOP_HEIGHT + preview + 605.)
+}
+
 pub(in crate::ui) fn overview(s: State) -> View {
     let layouts = s.themes.current(|p| p.layouts.clone());
     if let Some(layouts) = layouts {
         let edge = s.themes.full_bleed();
         let height = s.themes.dashboard_height;
-        let compact =
-            computed(move || frame::compact() || (edge && (1.0..605.).contains(&height.get())));
+        let stages = [0, 1, 2, 3].map(Entrance::stage);
+        // Meter slots nested in responsive widgets share the page clock.
+        provide_context(stages[3]);
+        let compact = computed(move || compact(s));
         scrolled(view().child(dynamic(move || {
             let layout = layouts.at(compact.get());
             untracked(|| {
@@ -243,7 +254,15 @@ pub(in crate::ui) fn overview(s: State) -> View {
                 } else {
                     stack().pt(px(16.))
                 };
-                area.children(layout.iter().map(|item| widget(s, item)))
+                let banner = matches!(layout.first(), Some(Widget::Banner { .. }));
+                area.children(layout.iter().enumerate().map(|(i, item)| {
+                    if let Widget::Banner { artwork, content } = item {
+                        let controls = stages[1].reveal(widget(s, content), 7.);
+                        stages[0].reveal(displays::banner(s, *artwork, controls), 0.)
+                    } else {
+                        stages[(i + usize::from(banner)).min(3)].reveal(widget(s, item), 8.)
+                    }
+                }))
             })
         })))
         .on_layout(move |bounds: &Bounds<Points>| {
@@ -252,9 +271,9 @@ pub(in crate::ui) fn overview(s: State) -> View {
     } else {
         scrolled(
             stack()
-                .child(overview::profile(s))
-                .child(overview::traffic(s))
-                .child(overview::controls(s)),
+                .child(Entrance::stage(1).reveal(overview::profile(s), 6.))
+                .child(Entrance::stage(2).reveal(overview::traffic(s), 7.))
+                .child(Entrance::stage(3).reveal(overview::controls(s), 8.)),
         )
     }
 }

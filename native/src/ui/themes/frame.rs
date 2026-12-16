@@ -1,5 +1,7 @@
 use super::*;
-use crate::themes::{Nav, Slot};
+use crate::themes::{Nav, Slot, Widget};
+
+pub(super) const TOP_HEIGHT: f32 = 58.;
 
 pub(super) fn compact() -> bool {
     window().width.0 < 1050.
@@ -8,73 +10,124 @@ pub(super) fn compact() -> bool {
 pub(in crate::ui) fn workspace(s: State) -> Option<View> {
     let shell = s.themes.current(|p| p.shell.clone())?;
     let small = computed(compact);
-    Some(view().size_full().child(dynamic(move || {
-        let frame = shell.at(small.get());
-        let page = s.page.get();
-        untracked(|| {
-            // The app keeps its own drag region, command palette, and escape
-            // route back to the store even if a plugin mis-sizes its body.
-            let top = row()
-                .window_drag(true)
-                .h(px(58.))
-                .flex_shrink_0()
-                .pl(px(if os() == nsh_core::platform::Os::MacOs {
-                    78.
-                } else {
-                    18.
-                }))
-                .pr(px(15.))
-                .bg(surface())
-                .border_b_1()
-                .border_color(border())
-                .child(
-                    row()
-                        .gap(px(7.))
-                        .flex_1()
-                        .min_w(px(0.))
-                        .overflow_hidden()
-                        .children(frame.top.iter().map(|item| dashboard::widget(s, item))),
-                )
-                .child(
-                    icon_button("命令面板", SEARCH_ICON, muted(), move || {
-                        s.palette.set(true)
-                    })
-                    .tooltip(hint(format!("全部页面和操作  {}", key_label("mod+k")))),
-                )
-                .child(icon_button(
-                    Page::Themes.title(),
-                    Page::Themes.path(),
-                    accent(),
-                    move || s.goto(Page::Themes),
-                ))
-                .child(pin(s));
-            let body = if page == Page::Themes {
-                page_area(s, page)
+    let frames = Arc::new(shell);
+    let nav = frames.clone();
+    // The app keeps its own drag region, command palette, and escape
+    // route back to the store even if a plugin mis-sizes its body.
+    let top = row()
+        .window_drag(true)
+        .h(px(TOP_HEIGHT))
+        .flex_shrink_0()
+        .pl(px(if os() == nsh_core::platform::Os::MacOs {
+            78.
+        } else {
+            18.
+        }))
+        .pr(px(15.))
+        .bg(surface())
+        .border_b_1()
+        .border_color(border())
+        .child(dynamic(move || {
+            let frame = nav.at(small.get());
+            untracked(|| top_items(s, &frame.top))
+        }))
+        .child(
+            icon_button("命令面板", SEARCH_ICON, muted(), move || {
+                s.palette.set(true)
+            })
+            .tooltip(hint(format!("全部页面和操作  {}", key_label("mod+k")))),
+        )
+        .child(icon_button(
+            Page::Themes.title(),
+            Page::Themes.path(),
+            accent(),
+            move || s.goto(Page::Themes),
+        ))
+        .child(pin(s));
+    let body = view()
+        .flex_1()
+        .min_h(px(0.))
+        .overflow_hidden()
+        .child(dynamic(move || {
+            let page = s.page.get();
+            if page == Page::Themes {
+                return untracked(|| page_area(s, page));
+            }
+            // Keep focus and entrance state when only the toolbar changes.
+            let wide = frames.wide.pages.get(&page).unwrap_or(&frames.wide.body);
+            let compact = frames
+                .compact
+                .pages
+                .get(&page)
+                .unwrap_or(&frames.compact.body);
+            let item = if wide != compact && small.get() {
+                compact
             } else {
-                dashboard::widget(s, frame.pages.get(&page).unwrap_or(&frame.body))
+                wide
             };
-            view()
-                .size_full()
-                .child(top)
-                .child(
-                    view()
-                        .flex_1()
-                        .min_h(px(0.))
-                        .overflow_hidden()
-                        .child(body.flex_1()),
-                )
-                .child(notices(s))
+            untracked(|| dashboard::widget(s, item)).flex_1()
+        }));
+    Some(view().size_full().child(top).child(body).child(notices(s)))
+}
+
+fn top_items(s: State, items: &[Widget]) -> View {
+    let highlight = Indicator::new();
+    let mut pages = Vec::new();
+    let mut targets = Vec::new();
+    let links = items
+        .iter()
+        .map(|item| {
+            if let Widget::Link {
+                page,
+                style: Nav::Pill,
+            } = item
+            {
+                let target = element_ref();
+                let i = pages.len();
+                pages.push(*page);
+                targets.push(target);
+                link(s, *page, Nav::Pill, Some((highlight, i))).element_ref(&target)
+            } else {
+                dashboard::widget(s, item)
+            }
         })
-    })))
+        .collect::<Vec<_>>();
+    let mut bar = row().gap(px(7.)).flex_1().min_w(px(0.)).overflow_hidden();
+    if !targets.is_empty() {
+        let selected = computed(move || {
+            let current = s.page.get();
+            pages.iter().position(|p| *p == current)
+        });
+        bar = bar.child(
+            highlight
+                .background(selected, targets)
+                .h(px(35.))
+                .rounded(px(14.))
+                .bg(primary()),
+        );
+    }
+    bar.children(links)
 }
 
 pub(super) fn navigation(s: State, page: Page, style: Nav) -> View {
+    if style == Nav::Button {
+        return button(page.title(), move || s.goto(page));
+    }
+    link(s, page, style, None).bg(move || {
+        if s.page.get() == page {
+            primary()
+        } else if matches!(style, Nav::Tile | Nav::Icon) {
+            rail()
+        } else {
+            surface()
+        }
+    })
+}
+
+fn link(s: State, page: Page, style: Nav, highlight: Option<(Indicator, usize)>) -> View {
     let current = move || s.page.get() == page;
     let label_text = page.title();
     let pill = style == Nav::Pill;
-    if style == Nav::Button {
-        return button(label_text, move || s.goto(page));
-    }
     let rail_item = matches!(style, Nav::Tile | Nav::Icon);
     let color = move || match (current(), rail_item) {
         (true, _) => on_primary(),
@@ -82,56 +135,52 @@ pub(super) fn navigation(s: State, page: Page, style: Nav) -> View {
         (false, false) if pill => ink(),
         (false, false) => muted(),
     };
+    let path = match (pill, page) {
+        (true, Page::Overview) => "M2 10l10-8 10 8M4 9v12h16V9M10 21v-8h4v8",
+        (true, Page::Profiles) => "M6 3h12a1 1 0 0 1 1 1v17l-7-5-7 5V4a1 1 0 0 1 1-1z",
+        (true, Page::Proxies) => Page::Providers.path(),
+        _ => page.path(),
+    };
     let link = control(label_text, move || s.goto(page))
         .tooltip(hint(label_text))
         .accessibility_state(move || selected_state(current()))
         .items_center()
         .justify_center()
         .flex_shrink_0()
-        .bg(move || {
-            if current() {
-                primary()
-            } else if rail_item {
-                rail()
-            } else {
-                surface()
-            }
-        })
-        .hover(|h| h.border_color(selected_edge()))
-        .child(icon(
-            match (pill, page) {
-                (true, Page::Overview) => "M2 10l10-8 10 8M4 9v12h16V9M10 21v-8h4v8",
-                (true, Page::Profiles) => "M6 3h12a1 1 0 0 1 1 1v17l-7-5-7 5V4a1 1 0 0 1 1-1z",
-                (true, Page::Proxies) => Page::Providers.path(),
-                _ => page.path(),
-            },
-            if rail_item {
-                19.
-            } else if pill {
-                18.
-            } else {
-                15.
-            },
-            color,
-        ));
+        .hover(|h| h.border_color(selected_edge()));
+    let link = if let Some((bar, i)) = highlight {
+        link.child(bar.glyph(i as f32 - 0.22, path))
+    } else {
+        let size = if rail_item {
+            19.
+        } else if pill {
+            18.
+        } else {
+            15.
+        };
+        link.child(icon(path, size, color))
+    };
     match style {
-        Nav::Pill => link
-            .flex_row()
-            .px(px(if compact() { 6. } else { 13. }))
-            .h(px(35.))
-            .gap(px(7.))
-            .rounded(px(14.))
-            .child(
-                label(match page {
-                    Page::Overview => "概览",
-                    Page::Profiles => "订阅",
-                    Page::Settings => "设置",
-                    _ => label_text,
-                })
-                .text_color(color)
-                .text_size(px(if compact() { 13. } else { 15. }))
-                .font_weight(FontWeight::SEMIBOLD),
-            ),
+        Nav::Pill => {
+            let mut title = label(match page {
+                Page::Overview => "概览",
+                Page::Profiles => "订阅",
+                Page::Settings => "设置",
+                _ => label_text,
+            })
+            .text_color(color)
+            .text_size(px(if compact() { 13. } else { 15. }))
+            .font_weight(FontWeight::SEMIBOLD);
+            if let Some((bar, i)) = highlight {
+                title = title.bind_color(&bar.color(i as f32 + 0.13, ink(), on_primary()));
+            }
+            link.flex_row()
+                .px(px(if compact() { 6. } else { 13. }))
+                .h(px(35.))
+                .gap(px(7.))
+                .rounded(px(14.))
+                .child(title)
+        }
         Nav::Icon => link.size(px(38.)),
         Nav::Tile => link.w(px(66.)).h(px(54.)).gap(px(4.)).child(
             label(label_text)
@@ -192,7 +241,7 @@ pub(super) fn slot(s: State, name: Slot) -> View {
                         move || s.system_proxy(),
                         move || s.toggle_proxy(),
                     )
-                    .disabled(move || s.feedback.core_pending()),
+                    .disabled(move || s.feedback.switch_pending(Page::Proxy)),
                 ),
             )
             .child(
@@ -202,7 +251,7 @@ pub(super) fn slot(s: State, name: Slot) -> View {
                         move || s.tun(),
                         move || settings::toggle_tun(s),
                     )
-                    .disabled(move || s.feedback.core_pending()),
+                    .disabled(move || s.feedback.switch_pending(Page::Tun)),
                 ),
             ),
         Slot::Status => sidebar::status_bar(s),

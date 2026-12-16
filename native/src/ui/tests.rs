@@ -289,6 +289,217 @@ fn proxy_switch_works_from_stopped_without_a_start_step() -> Result<(), String> 
     Ok(())
 }
 
+fn sunset_state() -> State {
+    let s = running_state();
+    let (_, sunset) = crate::themes::EXAMPLES
+        .iter()
+        .find(|(_, p)| p.id == "example.sunset")
+        .unwrap();
+    s.themes
+        .saved(Arc::new(crate::themes::Store::default().select(sunset)));
+    s.goto(Page::Overview);
+    s
+}
+
+#[component]
+fn SwitchFixture() -> impl IntoElement {
+    let s = sunset_state();
+    let (client, commands) = crate::engine::service::Client::capture();
+    s.client.replace(Some(client));
+    let commands = stored(commands);
+    let finish = move |success| {
+        let (action, id) = commands.with(|rx| {
+            loop {
+                let (action, id) = rx.try_recv().expect("expected queued switch");
+                if !matches!(action, Action::View(_) | Action::ViewRoutes) {
+                    break (action, id.unwrap());
+                }
+            }
+        });
+        let mut st = s.status.get_untracked().unwrap();
+        match action {
+            Action::SystemProxy(on) => st.system_proxy = on,
+            Action::Tun(on) => Arc::make_mut(&mut st.config).control["tun"]["enable"] = json!(on),
+            #[cfg(target_os = "macos")]
+            Action::AuthorizeSmart { enable_tun: true } => {
+                st.smart_authorized = true;
+                st.smart_admin = true;
+                Arc::make_mut(&mut st.config).control["tun"]["enable"] = json!(true);
+            }
+            _ => panic!("unexpected action"),
+        }
+        if success {
+            s.receive(Event::Ready(st));
+            s.receive(Event::Completed(id, Ok(())));
+        } else {
+            s.receive(Event::Completed(id, Err("模拟失败".into())));
+        }
+    };
+    on_key("f5", move |_| finish(true));
+    on_key("f6", move |_| finish(false));
+    on_key("f7", move |_| {
+        s.toggle_proxy();
+        settings::toggle_tun(s);
+        s.start_stop();
+    });
+    crate::window(s)
+}
+
+#[test]
+fn network_switches_queue_independently_in_click_order() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<SwitchFixture>(),
+        nsh_core::platform::Os::MacOs,
+        892.,
+        600.,
+    );
+    let proxy = "label:切换系统代理";
+    let tun = "label:切换虚拟网卡";
+    let tun_on = if cfg!(target_os = "macos") {
+        "授权网卡"
+    } else {
+        "开启网卡"
+    };
+    app.wait_for(proxy)?;
+    for (first, second, title, next, finish) in [
+        (proxy, tun, "开启代理", tun_on, "f6"),
+        (tun, proxy, tun_on, "开启代理", "f5"),
+        (proxy, tun, "关闭代理", "关闭网卡", "f5"),
+    ] {
+        app.press(first)?;
+        assert!(!app.screen().enabled(first)? && app.screen().enabled(second)?);
+        app.press(second)?;
+        assert!(!app.screen().enabled(first)? && !app.screen().enabled(second)?);
+        app.wait_for(title)?;
+        app.press_key("f7")?; // Other entry points cannot enqueue duplicates or a stop.
+        app.press_key(finish)?;
+        app.wait_for(next)?;
+        assert!(app.screen().enabled(first)? && !app.screen().enabled(second)?);
+        app.press_key(finish)?;
+        app.wait_for("运行中")?;
+        assert!(app.screen().enabled(first)? && app.screen().enabled(second)?);
+    }
+    Ok(())
+}
+
+#[component]
+fn HandoffFixture() -> impl IntoElement {
+    use crate::engine::events::CoreProgress;
+    let s = sunset_state();
+    let mut status = s.status.get_untracked().unwrap();
+    status.standby = true;
+    s.receive(Event::Ready(status.clone()));
+    let (client, mut actions) = crate::engine::service::Client::capture();
+    s.client.replace(Some(client));
+    let active = stored(0);
+    let handle = spawn(async move {
+        while let Some((Action::SystemProxy(true), Some(id))) = actions.recv().await {
+            active.replace(id);
+            s.receive(Event::CoreProgress(id, CoreProgress::Releasing));
+        }
+    });
+    cleanup(move || handle.cancel());
+    let wait = move |seconds| {
+        s.receive(Event::CoreProgress(
+            active.get(),
+            CoreProgress::WaitingPort {
+                port: 7890,
+                seconds,
+            },
+        ))
+    };
+    on_key("f3", move |_| wait(56));
+    on_key("f4", move |_| {
+        wait(57);
+        s.receive(Event::CoreProgress(
+            active.get() + 10,
+            CoreProgress::Activating,
+        ));
+    });
+    on_key("f5", move |_| {
+        s.receive(Event::Completed(active.get(), Err("模拟端口超时".into())));
+        wait(58);
+    });
+    on_key("f6", move |_| {
+        s.receive(Event::CoreProgress(
+            active.get(),
+            CoreProgress::ApplyingProxy,
+        ))
+    });
+    on_key("f7", move |_| {
+        let mut ready = status.clone();
+        ready.standby = false;
+        ready.system_proxy = true;
+        s.receive(Event::Ready(ready));
+        s.receive(Event::Completed(active.get(), Ok(())));
+        wait(59);
+    });
+    crate::window(s)
+}
+
+#[test]
+fn sunset_keeps_logs_available_from_the_command_palette() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<SwitchFixture>(),
+        nsh_core::platform::Os::MacOs,
+        892.,
+        600.,
+    );
+    app.wait_for("label:切换系统代理")?;
+    assert!(!app.shows("日志"));
+    app.press_key("mod+k")?;
+    app.type_text("label:搜索命令", "logs")?;
+    app.press_key("enter")?;
+    app.wait_for("Offline log entry")?;
+    Ok(())
+}
+
+#[test]
+fn handoff_shows_the_blocked_port_while_routes_remain_browsable() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<HandoffFixture>(),
+        nsh_core::platform::Os::MacOs,
+        892.,
+        600.,
+    );
+    let toggle = "label:切换系统代理";
+    app.wait_for("就绪")?;
+    app.press(toggle)?;
+    app.wait_for("释放端口")?;
+    app.press_key("f3")?;
+    app.wait_for("等待端口")?;
+    let route = "label:选择 Test group · Example A";
+    let original = app.screen().id(route)?;
+    app.wait_for("7890 · 56 秒")?;
+    app.press_key("f4")?;
+    app.wait_for("7890 · 57 秒")?;
+    assert_eq!(app.screen().id(route)?, original);
+    assert!(!app.shows("正在读取线路…") && !app.shows("role:dialog"));
+    for (width, height) in [(892., 600.), (1050., 600.), (1120., 740.), (1586., 992.)] {
+        app.set_viewport(size(px(width), px(height)))?;
+        for label in ["等待端口", "7890 · 57 秒", route] {
+            let item = app.screen().layout(label)?.unwrap();
+            assert!(!item.clipped && !item.hidden, "{width} {label} {item:?}");
+        }
+    }
+    app.press("label:查看全部节点")?;
+    app.wait_for("代理组与节点")?;
+    app.press("label:网络概览")?;
+    app.wait_for("7890 · 57 秒")?;
+    app.press_key("f5")?;
+    app.wait_for("模拟端口超时")?;
+    app.wait_for("就绪")?;
+    assert!(!app.shows("等待端口"));
+    app.press(toggle)?;
+    app.wait_for("释放端口")?;
+    app.press_key("f6")?;
+    app.wait_for("设置代理")?;
+    app.press_key("f7")?;
+    app.wait_for("运行中")?;
+    assert!(!app.shows("等待端口") && app.shows("Smart"));
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 #[component]
 fn SmartPermissionFixture() -> impl IntoElement {
@@ -468,8 +679,10 @@ fn proxy_grid_can_expand_search_locate_and_show_hidden() -> Result<(), String> {
     app.wait_for("超时")?;
     app.wait_for("78")?;
     app.wait_for("测试")?;
+    let header = app.screen().id("label:展开 Video")?;
     app.press("label:展开 Video")?;
     app.wait_for("label:选择 Video · Example B")?;
+    assert_eq!(app.screen().id("label:折叠 Video")?, header);
     app.wait_for("label:选择 Test group · Example A")?;
     app.press("label:搜索 Test group")?;
     app.type_text("label:搜索代理节点", "example a")?;
@@ -723,7 +936,59 @@ fn ResponseFixture() -> impl IntoElement {
             ..Default::default()
         }))
     });
+    on_key("ctrl+shift+l", move |_| {
+        s.receive(Event::LogHistory(
+            ["Latest entry", "Previous entry"]
+                .map(|text| Log {
+                    text: text.into(),
+                    ..Default::default()
+                })
+                .into(),
+        ))
+    });
     crate::window(s)
+}
+
+#[test]
+fn log_history_survives_navigation_and_only_log_pause_freezes_the_list() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<ResponseFixture>(),
+        nsh_core::platform::Os::Windows,
+        1120.,
+        740.,
+    );
+    app.wait_for("代理组与节点")?;
+    app.press("日志")?;
+    app.wait_for("Offline log entry")?;
+    app.press_key("f9")?;
+    app.wait_for("New log entry")?;
+    app.press("暂停")?;
+    app.press_key("ctrl+shift+l")?;
+    assert!(!app.shows("Latest entry"));
+    app.press("连接")?;
+    app.wait_for("5000 条连接")?;
+    app.press("暂停")?;
+    app.press_key("ctrl+shift+l")?;
+    app.press("日志")?;
+    for entry in ["Latest entry", "Previous entry", "New log entry"] {
+        app.wait_for(entry)?;
+    }
+    assert!(
+        app.screen()
+            .layout("Latest entry")?
+            .unwrap()
+            .bounds
+            .origin
+            .y
+            < app
+                .screen()
+                .layout("Previous entry")?
+                .unwrap()
+                .bounds
+                .origin
+                .y
+    );
+    Ok(())
 }
 
 #[test]
@@ -1076,16 +1341,58 @@ fn sunset_route_buttons_select_test_and_recover_from_failed_changes() -> Result<
     let b = "label:选择 Test group · Example B";
     let c = "label:选择 Test group · Example C";
     app.wait_for(a)?;
+    let button = app.screen().id(b)?;
+    let current = app.screen().id("label:查看全部节点")?;
     assert!(app.screen().accessibility_state(a)?.selected);
     app.press(b)?;
     assert!(app.screen().accessibility_state(b)?.selected);
     assert!(!app.screen().accessibility_state(a)?.selected);
+    assert_eq!(app.screen().id(b)?, button, "after selection");
     app.press("label:测速 Test group · Example B")?;
     app.wait_for("21 ms")?;
+    assert_eq!(app.screen().id(b)?, button, "after latency");
+    assert_eq!(app.screen().id("label:查看全部节点")?, current);
     app.press(c)?;
     app.wait_for("无法切换到「Test group / Example C」。模拟内核拒绝")?;
     assert!(app.screen().accessibility_state(b)?.selected);
     assert!(!app.screen().accessibility_state(c)?.selected);
     assert!(app.shows("21 ms"));
+    assert_eq!(app.screen().id(b)?, button);
+    assert_eq!(app.screen().id("label:查看全部节点")?, current);
+    Ok(())
+}
+
+#[test]
+fn navigation_and_search_stay_interactive_during_transitions() -> Result<(), String> {
+    for reduce_motion in [false, true] {
+        let mut config = EngineConfig::new(Root::of::<RouteFixture>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.environment.window = size(px(1120.), px(740.));
+        config.environment.reduce_motion = reduce_motion;
+        config.viewport = config.environment.window;
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("label:查看全部节点")?;
+        app.pause_clock()?;
+        let nav = app.screen().id("label:代理组")?;
+        app.press("label:代理组")?;
+        app.run_for(Duration::from_millis(32))?;
+        app.press("label:网络概览")?;
+        app.press("label:代理组")?;
+        assert_eq!(app.screen().id("label:代理组")?, nav);
+        assert!(app.screen().accessibility_state("label:代理组")?.selected);
+        app.press("label:搜索全部节点")?;
+        let search = app.screen().id("label:筛选")?;
+        app.set_viewport(size(px(980.), px(740.)))?;
+        assert_eq!(app.screen().id("label:筛选")?, search);
+        app.type_text("label:筛选", "Example B")?;
+        app.press("label:命令面板")?;
+        app.press_key("Escape")?;
+        app.run_for(Duration::from_millis(400))?;
+        assert!(!app.screen().matches("label:搜索命令")?);
+        assert!(app.screen().matches("label:选择 Test group · Example B")?);
+        assert!(!app.screen().matches("label:选择 Test group · Example A")?);
+    }
     Ok(())
 }

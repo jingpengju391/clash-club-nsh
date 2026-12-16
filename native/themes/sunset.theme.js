@@ -4,7 +4,7 @@ defineTheme({
   apiVersion: 1,
   id: 'example.sunset',
   name: '日落橘猫',
-  version: '1.0.0',
+  version: '1.0.1',
   author: 'Clash Party',
   fullBleed: true,
   chart: 'area',
@@ -49,7 +49,7 @@ defineTheme({
   },
   shell({ ui }) {
     /** @type {ThemePage[]} */
-    const pages = ['overview', 'proxies', 'profiles', 'connections', 'logs', 'settings']
+    const pages = ['overview', 'proxies', 'profiles', 'connections', 'settings']
     return {
       top: [
         ui.slot('brand'),

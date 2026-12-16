@@ -164,6 +164,46 @@ pub struct Plugin {
 }
 
 impl Plugin {
+    // Installed themes contain compiled layouts. Only replace the exact bundled
+    // 1.0.0 layout, even if a customized theme kept the same ID and version.
+    fn upgrade_sunset(&mut self) {
+        use crate::engine::events::Page;
+        if self.id != "example.sunset" || self.version != "1.0.0" {
+            return;
+        }
+        let Some((_, current)) = EXAMPLES.iter().find(|(e, _)| matches!(e, Example::Sunset)) else {
+            return;
+        };
+        let mut previous = current.clone();
+        previous.version.clone_from(&self.version);
+        let Some(shell) = &mut previous.shell else {
+            return;
+        };
+        for frame in [&mut shell.compact, &mut shell.wide] {
+            let Some(index) = frame.top.iter().position(|w| {
+                matches!(
+                    w,
+                    Widget::Link {
+                        page: Page::Settings,
+                        ..
+                    }
+                )
+            }) else {
+                return;
+            };
+            frame.top.insert(
+                index,
+                Widget::Link {
+                    page: Page::Logs,
+                    style: Nav::Pill,
+                },
+            );
+        }
+        if *self == previous {
+            self.clone_from(current);
+        }
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         ensure!(self.api_version == 1, "仅支持主题 API 版本 1");
         ensure!(
@@ -342,8 +382,11 @@ impl Store {
         if !path.try_exists()? {
             return Ok(Self::default());
         }
-        let store: Self = serde_json::from_slice(&read_limited(&path, STORE_LIMIT)?)?;
+        let mut store: Self = serde_json::from_slice(&read_limited(&path, STORE_LIMIT)?)?;
         store.validate()?;
+        for plugin in &mut store.plugins {
+            plugin.upgrade_sunset();
+        }
         Ok(store)
     }
 

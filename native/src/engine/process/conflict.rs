@@ -1,6 +1,7 @@
 //! The original app supervises Mihomo and relaunches it on unexpected exit.
 //! Only quit it on explicit activation and when its live core owns every conflict.
 use super::{Api, CoreFiles, Occupied, Port};
+use crate::engine::events::CoreProgress;
 use anyhow::{Context, Result, ensure};
 use nsh_platform_macos::{
     objc2::{
@@ -139,7 +140,12 @@ impl CoreConflict {
         (self.app.isTerminated() || gone(self.app_pid)) && gone(self.core_pid)
     }
 
-    pub(crate) async fn release(&self, files: &CoreFiles, cfg: &Value) -> Result<()> {
+    pub(crate) async fn release(
+        &self,
+        files: &CoreFiles,
+        cfg: &Value,
+        mut report: impl FnMut(CoreProgress),
+    ) -> Result<()> {
         // Disk staging or validation may have taken time. Re-check the exact
         // app, child process and ports immediately before requesting quit.
         let Err(error) = files.preflight(cfg, None).await else {
@@ -152,6 +158,7 @@ impl CoreConflict {
             autoreleasepool(|_| self.app.terminate()),
             "无法释放代理端口，请检查占用端口的应用"
         );
+        report(CoreProgress::Releasing);
         timeout(QUIT_TIMEOUT, async {
             while !self.exited() {
                 sleep(Duration::from_millis(100)).await;
@@ -159,7 +166,7 @@ impl CoreConflict {
         })
         .await
         .context("释放代理端口超时，请稍后重试")?;
-        wait_for_ports(files, cfg, &self.ports, PORT_TIMEOUT).await
+        wait_for_ports(files, cfg, &self.ports, PORT_TIMEOUT, report).await
     }
 }
 
@@ -168,8 +175,10 @@ async fn wait_for_ports(
     cfg: &Value,
     confirmed: &[Port],
     limit: Duration,
+    mut report: impl FnMut(CoreProgress),
 ) -> Result<()> {
     let start = Instant::now();
+    let mut previous = None;
     while let Err(error) = files.preflight(cfg, None).await {
         let elapsed = start.elapsed();
         let Some(Occupied(ports)) = error.downcast_ref::<Occupied>() else {
@@ -177,8 +186,20 @@ async fn wait_for_ports(
         };
         // Only the previously identified TCP endpoints can be draining. Do not
         // wait out new conflicts or attempt to terminate a second process.
-        if elapsed >= limit || ports.iter().any(|p| p.udp || !confirmed.contains(p)) {
+        if ports.iter().any(|p| p.udp || !confirmed.contains(p)) {
             return Err(error);
+        }
+        let port = ports[0].number;
+        if elapsed >= limit {
+            return Err(error.context(format!("等待端口 {port} 释放超时，请稍后重试")));
+        }
+        let progress = CoreProgress::WaitingPort {
+            port,
+            seconds: elapsed.as_secs(),
+        };
+        if previous != Some(progress) {
+            report(progress);
+            previous = Some(progress);
         }
         sleep(Duration::from_millis(250).min(limit - elapsed)).await;
     }
@@ -258,15 +279,27 @@ mod tests {
         let ports = [Port { number, udp: false }];
         assert!(PORT_TIMEOUT > Duration::from_secs(60));
         let files = unprivileged();
-        let (result, ()) = tokio::join!(
-            wait_for_ports(&files, &cfg, &ports, Duration::from_secs(2)),
-            async {
-                sleep(Duration::from_millis(10)).await;
-                drop(listener);
+        let mut listener = Some(listener);
+        let mut progress = vec![];
+        wait_for_ports(&files, &cfg, &ports, Duration::from_secs(5), |phase| {
+            let CoreProgress::WaitingPort { port, seconds } = phase else {
+                panic!("unexpected phase: {phase:?}")
+            };
+            assert_eq!(port, number);
+            progress.push(seconds);
+            if seconds > 0 {
+                listener.take();
             }
+        })
+        .await?;
+        assert!(
+            matches!(progress.as_slice(), [0, n] if *n > 0),
+            "{progress:?}"
         );
-        result?;
-        wait_for_ports(&files, &cfg, &ports, Duration::ZERO).await?;
+        wait_for_ports(&files, &cfg, &ports, Duration::ZERO, |_| {
+            panic!("free port")
+        })
+        .await?;
         Ok(())
     }
 
@@ -277,10 +310,18 @@ mod tests {
         let cfg = json!({"port":number});
         let ports = [Port { number, udp: false }];
         for (confirmed, limit) in [(&[][..], PORT_TIMEOUT), (&ports[..], Duration::ZERO)] {
-            let error = wait_for_ports(&unprivileged(), &cfg, confirmed, limit)
-                .await
-                .unwrap_err();
+            let error = wait_for_ports(&unprivileged(), &cfg, confirmed, limit, |_| {
+                panic!("unexpected wait")
+            })
+            .await
+            .unwrap_err();
             assert!(error.is::<Occupied>());
+            assert_eq!(
+                error
+                    .to_string()
+                    .contains(&format!("端口 {number} 释放超时")),
+                limit.is_zero()
+            );
         }
         let _udp = std::net::UdpSocket::bind(listener.local_addr()?)?;
         let both = [ports[0], Port { number, udp: true }];
@@ -289,6 +330,7 @@ mod tests {
             &json!({"mixed-port":number}),
             &both,
             PORT_TIMEOUT,
+            |_| panic!("UDP conflict"),
         )
         .await
         .unwrap_err();

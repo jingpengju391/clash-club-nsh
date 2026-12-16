@@ -52,7 +52,7 @@ pub(super) fn overlay(s: State, value: Panel) -> View {
         nsh_base::dialog()
             .label(title)
             .role(role)
-            .animation(nsh_core::ModalAnimation::None)
+            .animation(transitions::modal())
             .close_on_escape(!local)
             .on_cancel(move || {
                 if !local {
@@ -67,7 +67,7 @@ pub(super) fn overlay(s: State, value: Panel) -> View {
                     .pt(move || px(top()))
                     .child(backdrop)
                     .child(
-                        card()
+                        transitions::dialog_card()
                             .bg(style::canvas())
                             .rounded(px(16.))
                             .p(px(20.))

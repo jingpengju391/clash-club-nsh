@@ -4,7 +4,7 @@ use super::{
 };
 use crate::config::{Catalog, Document, Kind, core::Core, local, wireguard::Fields};
 use serde_json::Value;
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
 #[derive(
     Clone,
@@ -169,11 +169,21 @@ pub struct Provider {
     pub updated: String,
 }
 
+pub(crate) const LOG_HISTORY: usize = 600;
+
 #[derive(Default, Clone)]
 pub struct Log {
     pub time: String,
     pub level: String,
     pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoreProgress {
+    Releasing,
+    WaitingPort { port: u16, seconds: u64 },
+    Activating,
+    ApplyingProxy,
 }
 
 pub enum Event {
@@ -193,6 +203,7 @@ pub enum Event {
     Connections(Arc<Connections>),
     Speed(Speed),
     Log(Log),
+    LogHistory(VecDeque<Log>),
     Delay(String, u32),
     DelaysDone,
     Usage(Arc<Report>),
@@ -200,6 +211,7 @@ pub enum Event {
     DnsResult(String),
     Notice(String),
     Failure(String),
+    CoreProgress(u64, CoreProgress),
     /// Correlate UI previews and form submissions with their own result.
     Completed(u64, Result<(), String>),
     /// The mutation was accepted, but a stale list must no longer be shown.

@@ -334,7 +334,7 @@ pub(super) fn palette(s: State) -> impl IntoElement {
             let bg = resolved(tint()).to_hex();
             let edge = resolved(selected_edge()).to_hex();
             Some(SharedString::from(format!(
-                "h-[38px] rounded-lg px-3 focus:bg-[{bg}] focus:border-[{edge}] border border-transparent"
+                "h-[38px] rounded-lg px-3 focus:bg-[{bg}] focus:border-[{edge}] border border-transparent transition-colors duration-100 ease-out"
             )))
         })
         .group_class("px-3 py-2 text-[12px]")
@@ -365,7 +365,7 @@ pub(super) fn palette(s: State) -> impl IntoElement {
         .flex_1()
         .text_color(ink());
     dialog()
-        .animation(nsh_core::ModalAnimation::None)
+        .animation(transitions::modal())
         .label("命令面板")
         .on_cancel(close)
         .child(
@@ -383,7 +383,7 @@ pub(super) fn palette(s: State) -> impl IntoElement {
                         .on_press(close),
                 )
                 .child(
-                    card()
+                    transitions::dialog_card()
                         .w(px(530.))
                         .h(move || px((window().height.0 * 0.73).min(510.)))
                         .px(px(9.))

@@ -137,6 +137,43 @@ fn invalid_window_and_node_templates_fail_before_preview() {
 }
 
 #[test]
+fn only_unmodified_sunset_loses_the_log_tab() -> Result<()> {
+    use crate::engine::events::Page;
+    let dir = tempfile::tempdir()?;
+    let source = Example::Sunset.source();
+    let current = compiler::compile(source)?;
+    let mut old = compiler::compile(&source.replace("'1.0.1'", "'1.0.0'").replace(
+        "'connections', 'settings'",
+        "'connections', 'logs', 'settings'",
+    ))?;
+    let has_logs = |frame: &Frame| {
+        frame.top.iter().any(|w| {
+            matches!(
+                w,
+                Widget::Link {
+                    page: Page::Logs,
+                    ..
+                }
+            )
+        })
+    };
+    for compact in [false, true] {
+        assert!(has_logs(old.shell.as_ref().unwrap().at(compact)));
+        assert!(!has_logs(current.shell.as_ref().unwrap().at(compact)));
+    }
+    let tidal = compiler::compile(TIDE)?;
+    assert!(has_logs(&tidal.shell.as_ref().unwrap().wide));
+    let base = Store::default().select(&tidal);
+    base.select(&old).save(dir.path())?;
+    assert_eq!(Store::load(dir.path())?, base.select(&current));
+    old.name = "我的日落".into();
+    let custom = base.select(&old);
+    custom.save(dir.path())?;
+    assert_eq!(Store::load(dir.path())?, custom);
+    Ok(())
+}
+
+#[test]
 fn sunset_round_trips_and_validates_layout_extensions() -> Result<()> {
     let source = include_str!("../../themes/sunset.theme.js");
     let plugin = compiler::compile(source)?;

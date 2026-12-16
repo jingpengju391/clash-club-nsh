@@ -5,12 +5,11 @@ use crate::{
     engine::api::Proxies,
     themes::{NodeField, NodeRow},
 };
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 const CHECK: &str = "M4 12l5 5L20 6";
 const TUNE: &str = "M3 7h5M12 7h9M3 17h10M17 17h4M8 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0";
 const TARGET: &str = "M12 2v4M12 18v4M2 12h4M18 12h4M4 12a8 8 0 1 0 16 0 8 8 0 1 0-16 0M10 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0";
-const DOWN: &str = "M6 9l6 6 6-6";
 const RIGHT: &str = "M9 6l6 6-6 6";
 
 fn choice(
@@ -135,6 +134,9 @@ pub(super) fn options(s: State) -> View {
         ))
         .child(
             nsh_base::popover()
+                .popup_class("transition duration-150 ease-out")
+                .popup_starting_class("opacity-0 -translate-y-[4px]")
+                .popup_ending_class("opacity-0 -translate-y-[2px] duration-100")
                 .align(Align::End)
                 .offset(px(4.))
                 .margin(px(8.))
@@ -147,6 +149,9 @@ pub(super) fn options(s: State) -> View {
                         .role(AccessibilityRole::Button)
                         .cursor_pointer()
                         .rounded(px(7.))
+                        .transition_colors()
+                        .duration(transitions::RESPONSE)
+                        .ease_out()
                         .focus_visible(|h| h.outline(px(2.)).outline_color(accent()))
                         .hover(|h| h.bg(hover()))
                         .items_center()
@@ -219,12 +224,21 @@ fn members(
     list
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum Line {
-    Header(String, bool),
+    Header(String),
     Cards(String, Vec<String>),
-    NoMatches(bool),
-    Pending,
+    NoMatches(String, bool),
+    Pending(String),
+}
+
+fn is_open(s: State, collapsed: Signal<BTreeSet<String>>, group: &str, searching: bool) -> bool {
+    if searching {
+        !collapsed.with(|set| set.contains(group))
+    } else {
+        s.expanded
+            .with(|set| set.as_ref().is_some_and(|names| names.contains(group)))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -234,7 +248,7 @@ struct Layout {
     simple: Memo<bool>,
     search: Signal<String>,
     local_query: Signal<String>,
-    collapsed: Signal<std::collections::BTreeSet<String>>,
+    collapsed: Signal<BTreeSet<String>>,
     list: ElementRef,
     rows: Memo<Vec<Line>>,
 }
@@ -243,7 +257,7 @@ impl Layout {
     fn new(s: State) -> Self {
         let search = signal(String::new());
         let local_query = signal(String::new());
-        let collapsed = signal(std::collections::BTreeSet::<String>::new());
+        let collapsed = signal(BTreeSet::<String>::new());
         effect(move || {
             s.filter.get();
             collapsed.set(Default::default());
@@ -270,14 +284,9 @@ impl Layout {
             let global = s.filter.get().trim().to_lowercase();
             let searching = !global.is_empty();
             for group in model.visible_groups(s.show_hidden.get()) {
-                let open = if searching {
-                    !collapsed.with(|set| set.contains(&group))
-                } else {
-                    s.expanded
-                        .with(|set| set.as_ref().is_some_and(|names| names.contains(&group)))
-                };
+                let open = is_open(s, collapsed, &group, searching);
                 if !searching && !open {
-                    rows.push(Line::Header(group, false));
+                    rows.push(Line::Header(group));
                     continue;
                 }
                 let group_matches = searching && group.to_lowercase().contains(&global);
@@ -299,7 +308,7 @@ impl Layout {
                 if searching && nodes.is_empty() && !group_matches {
                     continue;
                 }
-                rows.push(Line::Header(group.clone(), open));
+                rows.push(Line::Header(group.clone()));
                 if !open {
                     continue;
                 }
@@ -307,9 +316,12 @@ impl Layout {
                     && model.proxies[&group].pending_members
                     && query.trim().is_empty()
                 {
-                    rows.push(Line::Pending);
+                    rows.push(Line::Pending(group.clone()));
                 } else if nodes.is_empty() {
-                    rows.push(Line::NoMatches(hide && query.trim().is_empty()));
+                    rows.push(Line::NoMatches(
+                        group.clone(),
+                        hide && query.trim().is_empty(),
+                    ));
                 }
                 for chunk in nodes.chunks(columns.get()) {
                     rows.push(Line::Cards(group.clone(), chunk.to_vec()));
@@ -329,6 +341,7 @@ impl Layout {
         }
     }
     fn toggle(self, name: &str) {
+        transitions::disclosure();
         if self.state.filter.with_untracked(|q| !q.trim().is_empty()) {
             self.collapsed.update(|set| {
                 if !set.remove(name) {
@@ -405,8 +418,17 @@ impl Layout {
     }
 }
 
-fn header(layout: Layout, name: String, open: bool, live: bool) -> View {
+fn header(layout: Layout, name: String, live: bool) -> View {
     let s = layout.state;
+    let group = name.clone();
+    let open = computed(move || {
+        is_open(
+            s,
+            layout.collapsed,
+            &group,
+            s.filter.with(|q| !q.trim().is_empty()),
+        )
+    });
     let query = layout.search;
     let info = name.clone();
     let title = name.clone();
@@ -442,51 +464,50 @@ fn header(layout: Layout, name: String, open: bool, live: bool) -> View {
                 .unwrap_or_default()
         })
     };
-    let target = control(
-        format!("{} {name}", if open { "折叠" } else { "展开" }),
-        move || layout.toggle(&n),
-    )
-    .accessibility_state(nsh_core::AccessibilityState {
-        expanded: Some(open),
-        ..Default::default()
-    })
-    .flex_1()
-    .min_w(px(0.))
-    .h_full()
-    .flex_row()
-    .items_center()
-    .gap(px(9.))
-    .child(
-        label(title)
-            .text_size(px(15.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .max_w(|| px((window().width.0 * 0.21).clamp(144., 340.)))
-            .truncate()
-            .tooltip(hint(name.clone())),
-    )
-    .child(
-        view()
-            .rounded(px(6.))
-            .min_w(px(23.))
-            .h(px(21.))
-            .px(px(6.))
-            .bg(inset())
-            .justify_center()
-            .items_center()
-            .child(
-                secondary(move || {
-                    s.groups.with(|data| {
-                        data.proxies
-                            .get(&count)
-                            .map_or(0, |p| p.all.len())
-                            .to_string()
+    let accessible = name.clone();
+    let target = control(name.clone(), move || layout.toggle(&n))
+        .label(move || format!("{} {accessible}", if open.get() { "折叠" } else { "展开" }))
+        .accessibility_state(move || nsh_core::AccessibilityState {
+            expanded: Some(open.get()),
+            ..Default::default()
+        })
+        .flex_1()
+        .min_w(px(0.))
+        .h_full()
+        .flex_row()
+        .items_center()
+        .gap(px(9.))
+        .child(
+            label(title)
+                .text_size(px(15.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .max_w(|| px((window().width.0 * 0.21).clamp(144., 340.)))
+                .truncate()
+                .tooltip(hint(name.clone())),
+        )
+        .child(
+            view()
+                .rounded(px(6.))
+                .min_w(px(23.))
+                .h(px(21.))
+                .px(px(6.))
+                .bg(inset())
+                .justify_center()
+                .items_center()
+                .child(
+                    secondary(move || {
+                        s.groups.with(|data| {
+                            data.proxies
+                                .get(&count)
+                                .map_or(0, |p| p.all.len())
+                                .to_string()
+                        })
                     })
-                })
-                .text_size(px(11.)),
-            ),
-    )
-    .child(divider())
-    .child(secondary(text).flex_1().min_w(px(0.)).truncate());
+                    .text_size(px(11.)),
+                ),
+        )
+        .child(divider())
+        .child(secondary(text).flex_1().min_w(px(0.)).truncate());
     let active = name.clone();
     let show = move || !s.find_nodes.get() && query.with(|v| v == &active);
     let close = move || layout.close_search();
@@ -498,34 +519,46 @@ fn header(layout: Layout, name: String, open: bool, live: bool) -> View {
         .border_color(border())
         .bg(surface())
         .gap(px(4.))
-        .child(icon_button(
-            format!("展开或折叠 {name}"),
-            if open { DOWN } else { RIGHT },
-            if open { accent() } else { muted() },
-            move || layout.toggle(&name),
-        ))
+        .child(
+            icon_control(format!("展开或折叠 {name}"), move || {
+                layout.toggle(&name)
+            })
+            .child(
+                icon(
+                    RIGHT,
+                    16.,
+                    move || if open.get() { accent() } else { muted() },
+                )
+                .rotate(move || deg(if open.get() { 90. } else { 0. }))
+                .transition()
+                .duration(185.)
+                .ease_out(),
+            ),
+        )
         .child(target)
         .child(
             when(show, move || {
-                row()
-                    .w(move || px((window().width.0 * 0.24).clamp(160., 308.)))
-                    .gap(px(2.))
-                    .on_key_down(move |e: &KeyEvent| {
-                        if e.key.as_str() == "Escape" {
-                            close()
-                        }
-                    })
-                    .child(
-                        text_field(
-                            "搜索代理节点",
-                            "输入节点名",
-                            layout.local_query,
-                            false,
-                            true,
+                transitions::appear(
+                    row()
+                        .w(move || px((window().width.0 * 0.24).clamp(160., 308.)))
+                        .gap(px(2.))
+                        .on_key_down(move |e: &KeyEvent| {
+                            if e.key.as_str() == "Escape" {
+                                close()
+                            }
+                        })
+                        .child(
+                            text_field(
+                                "搜索代理节点",
+                                "输入节点名",
+                                layout.local_query,
+                                false,
+                                true,
+                            )
+                            .flex_1(),
                         )
-                        .flex_1(),
-                    )
-                    .child(icon_button("关闭节点搜索", CLOSE_ICON, muted(), close))
+                        .child(icon_button("关闭节点搜索", CLOSE_ICON, muted(), close)),
+                )
             })
             .otherwise(move || {
                 let find = find.clone();
@@ -674,6 +707,8 @@ fn node(
                     .flex_1()
                     .text_size(px(13.5))
                     .font_weight(FontWeight::MEDIUM)
+                    .transition_colors()
+                    .duration(transitions::RESPONSE)
                     .text_color(move || {
                         if solid() {
                             on_primary()
@@ -713,6 +748,8 @@ fn node(
                     .max_w(relative(0.32))
                     .text_size(px(11.5))
                     .truncate()
+                    .transition_colors()
+                    .duration(transitions::RESPONSE)
                     .text_color(move || if solid() { on_primary() } else { muted() }),
             ),
             _ => line,
@@ -772,6 +809,8 @@ fn node(
                 None => "测试".into(),
             })
             .font_weight(FontWeight::MEDIUM)
+            .transition_colors()
+            .duration(transitions::RESPONSE)
             .text_color(move || {
                 if solid() {
                     on_primary()
@@ -789,6 +828,8 @@ fn node(
             move || {
                 secondary("ms")
                     .text_size(px(10.5))
+                    .transition_colors()
+                    .duration(transitions::RESPONSE)
                     .text_color(move || if solid() { on_primary() } else { good() })
             },
         )),
@@ -798,8 +839,8 @@ fn node(
 fn row_view(layout: Layout, line: Line, live: bool) -> View {
     let s = layout.state;
     match line {
-        Line::Header(name, open) => header(layout, name, open, live),
-        Line::Pending => row()
+        Line::Header(name) => header(layout, name, live),
+        Line::Pending(_) => row()
             .h(px(39.))
             .px(px(10.))
             .child(secondary("启动后加载节点集。")),
@@ -817,7 +858,7 @@ fn row_view(layout: Layout, line: Line, live: bool) -> View {
                 )
                 .children((0..gap).map(|_| spacer()))
         }
-        Line::NoMatches(hidden) => row()
+        Line::NoMatches(_, hidden) => row()
             .h(px(39.))
             .px(px(10.))
             .child(secondary(if hidden {
@@ -862,13 +903,15 @@ pub(super) fn page(s: State) -> View {
                     .child(when(
                         move || s.find_nodes.get(),
                         move || {
-                            row()
-                                .child(activity::search(s, "搜索所有可见代理组和节点", true))
-                                .child(secondary(move || format!("{} 个代理组", count.get())))
-                                .child(button("结束搜索", move || {
-                                    s.filter.set(String::new());
-                                    s.find_nodes.set(false)
-                                }))
+                            transitions::appear(
+                                row()
+                                    .child(activity::search(s, "搜索所有可见代理组和节点", true))
+                                    .child(secondary(move || format!("{} 个代理组", count.get())))
+                                    .child(button("结束搜索", move || {
+                                        s.filter.set(String::new());
+                                        s.find_nodes.set(false)
+                                    })),
+                            )
                         },
                     ))
                     .child(
@@ -884,6 +927,9 @@ pub(super) fn page(s: State) -> View {
                                 }))
                             },
                         )
+                        // Keep the header, its focus and its chevron across expansion.
+                        // Only the visible virtual rows need an identity.
+                        .key_at(move |i| rows.with(|lines| lines.get(i).cloned()))
                         .element_ref(&layout.list)
                         .estimated_item_size(px(62.))
                         .flex_1()
@@ -926,20 +972,15 @@ fn preview_bar(s: State) -> View {
         )
         .child(
             secondary(move || {
-                s.feedback
-                    .find(|intent| match intent {
-                        feedback::Intent::Core(message) => Some(*message),
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| {
-                        if s.running() && s.feedback.failed(Page::Proxies) {
-                            "实时状态读取失败，仍可浏览订阅"
-                        } else if s.running() {
-                            "正在读取实时状态…"
-                        } else {
-                            "启动后可切换节点和测速"
-                        }
-                    })
+                s.feedback.core_message().unwrap_or_else(|| {
+                    if s.running() && s.feedback.failed(Page::Proxies) {
+                        "实时状态读取失败，仍可浏览订阅"
+                    } else if s.running() {
+                        "正在读取实时状态…"
+                    } else {
+                        "启动后可切换节点和测速"
+                    }
+                })
             })
             .flex_1()
             .truncate(),
@@ -964,9 +1005,7 @@ fn preview_bar(s: State) -> View {
         move || {
             primary_button("启动", move || s.send(Action::Start))
                 .label("从代理组启动")
-                .disabled(move || {
-                    s.busy.get() || s.feedback.has(|i| matches!(i, feedback::Intent::Core(_)))
-                })
+                .disabled(move || s.busy.get() || s.feedback.core_pending())
         },
     ))
 }

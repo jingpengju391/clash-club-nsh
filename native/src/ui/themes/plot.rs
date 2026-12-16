@@ -26,30 +26,43 @@ pub(in crate::ui) fn chart(s: State, series: impl Fn() -> Vec<(u64, u64)> + 'sta
 }
 
 pub(super) fn live(style: Plot, series: impl Fn() -> Vec<(u64, u64)> + 'static) -> View {
+    let entrance = Entrance::meter();
     if style == Plot::Area {
-        return graph(style, [selected_edge(), upload(), border()], series)
-            .tooltip(hint("下载速率 · 最近 60 个采样"));
+        return graph(
+            style,
+            [selected_edge(), upload(), border()],
+            entrance,
+            series,
+        )
+        .tooltip(hint("下载速率 · 最近 60 个采样"));
     }
-    graph(style, [download(), upload(), border()], series)
+    graph(style, [download(), upload(), border()], entrance, series)
 }
 
 pub(super) fn thumbnail(style: Plot, p: Palette) -> View {
-    graph(style, [p.download, p.upload, p.border], || {
-        let values = [
-            4, 6, 5, 9, 15, 13, 11, 14, 10, 6, 8, 7, 10, 12, 19, 17, 20, 16, 15, 11, 9, 13, 12, 14,
-        ];
-        values
-            .iter()
-            .enumerate()
-            .map(|(i, &n)| (values[(i + 4) % values.len()] / 3, n))
-            .collect()
-    })
+    graph(
+        style,
+        [p.download, p.upload, p.border],
+        Entrance::NONE,
+        || {
+            let values = [
+                4, 6, 5, 9, 15, 13, 11, 14, 10, 6, 8, 7, 10, 12, 19, 17, 20, 16, 15, 11, 9, 13, 12,
+                14,
+            ];
+            values
+                .iter()
+                .enumerate()
+                .map(|(i, &n)| (values[(i + 4) % values.len()] / 3, n))
+                .collect()
+        },
+    )
     .flex_1()
 }
 
 fn graph(
     style: Plot,
     colors: [AdaptiveColor; 3],
+    entrance: Entrance,
     series: impl Fn() -> Vec<(u64, u64)> + 'static,
 ) -> View {
     let size = signal((0f32, 0f32));
@@ -64,7 +77,14 @@ fn graph(
                 if w < 2. || h < 10. {
                     return Painter::new();
                 }
-                paint(&style, colors.map(resolved), &series(), w, h)
+                paint(
+                    entrance.chart(w, h),
+                    &style,
+                    colors.map(resolved),
+                    &series(),
+                    w,
+                    h,
+                )
             })
             .size_full(),
         )
@@ -151,8 +171,15 @@ fn layer_path(
     })
 }
 
-fn paint(style: &Plot, colors: [Hsla; 3], data: &[(u64, u64)], w: f32, h: f32) -> Painter {
-    let mut p = backdrop(style, Painter::new(), colors, w, h);
+fn paint(
+    painter: Painter,
+    style: &Plot,
+    colors: [Hsla; 3],
+    data: &[(u64, u64)],
+    w: f32,
+    h: f32,
+) -> Painter {
+    let mut p = backdrop(style, painter, colors, w, h);
     let max = data
         .iter()
         .map(|(up, down)| {

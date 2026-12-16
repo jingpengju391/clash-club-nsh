@@ -1,7 +1,7 @@
 //! Only small labels/IDs live here. Drafts and the last committed status
 //! stay separate from optimistic state, including during a failed reload.
 use super::*;
-use crate::engine::events::Log;
+use crate::engine::events::{CoreProgress, LOG_HISTORY, Log};
 use std::collections::VecDeque;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -16,7 +16,7 @@ pub(super) enum Intent {
     Update(Kind, String),
     Remove(String),
     Restore,
-    Core(&'static str),
+    Core(Page, &'static str, &'static str),
     Check,
     Load(Page),
     Test,
@@ -51,16 +51,18 @@ impl Intent {
             A::SelectProxy(group, node) => Self::Proxy(group.clone(), node.clone()),
             A::ToggleRule(id, disabled) => Self::Rule(*id, *disabled),
             A::UndoRemoval(_) => Self::Restore,
-            A::Start => Self::Core("正在启动内核…"),
-            A::SystemProxy(true) => Self::Core("正在开启系统代理…"),
-            A::SystemProxy(false) => Self::Core("正在关闭系统代理…"),
-            A::Tun(true) => Self::Core("正在开启虚拟网卡…"),
-            A::Tun(false) => Self::Core("正在关闭虚拟网卡…"),
+            A::Start => Self::Core(Page::Core, "启动内核", "正在启动内核…"),
+            A::SystemProxy(true) => Self::Core(Page::Proxy, "开启代理", "正在开启系统代理…"),
+            A::SystemProxy(false) => Self::Core(Page::Proxy, "关闭代理", "正在关闭系统代理…"),
+            A::Tun(true) => Self::Core(Page::Tun, "开启网卡", "正在开启虚拟网卡…"),
+            A::Tun(false) => Self::Core(Page::Tun, "关闭网卡", "正在关闭虚拟网卡…"),
             #[cfg(target_os = "macos")]
-            A::AuthorizeSmart { enable_tun: true } => Self::Core("正在开启虚拟网卡…"),
-            A::Restart => Self::Core("正在重启内核…"),
-            A::Stop => Self::Core("正在停止内核…"),
-            A::Reload => Self::Core("正在重载配置…"),
+            A::AuthorizeSmart { enable_tun: true } => {
+                Self::Core(Page::Tun, "授权网卡", "正在授权虚拟网卡…")
+            }
+            A::Restart => Self::Core(Page::Core, "重启内核", "正在重启内核…"),
+            A::Stop => Self::Core(Page::Core, "停止内核", "正在停止内核…"),
+            A::Reload => Self::Core(Page::Core, "重载配置", "正在重载配置…"),
             A::Check => Self::Check,
             A::View(Some(
                 page @ (Page::Proxies | Page::Providers | Page::Rules | Page::Traffic),
@@ -85,7 +87,7 @@ impl Intent {
             Self::Update(..) => "正在更新配置…",
             Self::Remove(_) => "正在删除…",
             Self::Restore => "正在恢复…",
-            Self::Core(label) => label,
+            Self::Core(_, _, message) => message,
             Self::Check => "正在检查配置…",
             Self::Load(_) => "正在加载…",
             Self::Test => "正在测速…",
@@ -97,6 +99,7 @@ impl Intent {
 pub(super) struct Feedback {
     serial: Stored<u64>,
     pending: Signal<Vec<(u64, Intent)>>,
+    phase: Signal<Option<(u64, CoreProgress)>>,
     pub submitting: Signal<Option<u64>>,
     pub form_notice: Signal<Option<(bool, String)>>,
     pub removal: Signal<Option<(u64, String)>>,
@@ -110,6 +113,7 @@ impl Feedback {
         Self {
             serial: stored(0),
             pending: signal(Vec::new()),
+            phase: signal(None),
             submitting: signal(None),
             form_notice: signal(None),
             removal: signal(None),
@@ -128,6 +132,7 @@ impl Feedback {
 
     pub fn reset(self) {
         self.pending.set(Vec::new());
+        self.phase.set(None);
         self.submitting.set(None);
         self.form_notice.set(None);
         self.removal.set(None);
@@ -142,10 +147,8 @@ impl Feedback {
                 (Load(_), Load(_)) => false, // changing views must still reach the backend
                 (Proxy(group, _), Proxy(g, _)) => group == g,
                 (Rule(i, _), Rule(j, _)) => i == j,
-                (Profile(_), Profile(_))
-                | (Core(_), Core(_))
-                | (Mode(_), Mode(_))
-                | (Remove(_), Remove(_)) => true,
+                (Core(a, ..), Core(b, ..)) => *a == Page::Core || *b == Page::Core || a == b,
+                (Profile(_), Profile(_)) | (Mode(_), Mode(_)) | (Remove(_), Remove(_)) => true,
                 _ => current == next,
             })
         })
@@ -176,12 +179,70 @@ impl Feedback {
             .with(|error| error.as_ref().is_some_and(|(p, _)| *p == page))
     }
 
+    pub fn switch_pending(self, target: Page) -> bool {
+        self.has(|i| matches!(i, Intent::Core(page, ..) if *page == target || *page == Page::Core))
+    }
+
+    // Network changes run in dispatch order. A queued switch must not
+    // replace the progress of the operation still owning the core.
+    fn current_core(self) -> Option<(u64, &'static str, &'static str)> {
+        self.pending.with(|v| {
+            v.iter().find_map(|(id, intent)| match intent {
+                Intent::Core(_, title, message) => Some((*id, *title, *message)),
+                _ => None,
+            })
+        })
+    }
+
     pub fn core_pending(self) -> bool {
-        self.has(|intent| matches!(intent, Intent::Core(_)))
+        self.current_core().is_some()
+    }
+
+    pub fn core_message(self) -> Option<&'static str> {
+        self.current_core().map(|(_, _, message)| message)
+    }
+
+    pub fn update_phase(self, id: u64, phase: CoreProgress) {
+        if self.current_core().is_some_and(|(key, ..)| key == id) {
+            self.phase.set(Some((id, phase)));
+        }
+    }
+
+    fn phase_title(self) -> Option<&'static str> {
+        Some(match self.phase.get()?.1 {
+            CoreProgress::Releasing => "释放端口",
+            CoreProgress::WaitingPort { .. } => "等待端口",
+            CoreProgress::Activating => "启用端口",
+            CoreProgress::ApplyingProxy => "设置代理",
+        })
+    }
+
+    pub fn core_title(self) -> Option<&'static str> {
+        self.phase_title()
+            .or_else(|| self.current_core().map(|(_, title, _)| title))
+    }
+
+    pub fn port_wait(self) -> Option<String> {
+        match self.phase.get()?.1 {
+            CoreProgress::WaitingPort { port, seconds } => Some(format!("{port} · {seconds} 秒")),
+            _ => None,
+        }
     }
 
     pub fn progress(self) -> Option<&'static str> {
         self.find(|i| Some(i.message()))
+    }
+
+    pub fn status_progress(self) -> Option<String> {
+        if let Some(title) = self.phase_title() {
+            return Some(match self.port_wait() {
+                Some(detail) => format!("{title} {detail}"),
+                None => format!("正在{title}…"),
+            });
+        }
+        self.core_message()
+            .or_else(|| self.progress())
+            .map(str::to_owned)
     }
 
     pub fn updating(self, kind: Kind, id: &str) -> bool {
@@ -199,6 +260,9 @@ impl State {
             }
         });
         let Some(intent) = done else { return };
+        if f.phase.get_untracked().is_some_and(|(key, _)| key == id) {
+            f.phase.set(None);
+        }
         let from_form = f.submitting.get_untracked() == Some(id);
         if from_form {
             f.submitting.set(None)
@@ -305,7 +369,7 @@ impl State {
             let mut previous = f.cleared.replace(VecDeque::new());
             self.logs.update(|logs| {
                 logs.append(&mut previous);
-                logs.truncate(600);
+                logs.truncate(LOG_HISTORY);
             });
             f.can_restore_logs.set(false);
         } else if let Some((revision, _)) = f.removal.get_untracked() {

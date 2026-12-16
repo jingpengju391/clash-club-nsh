@@ -2,7 +2,7 @@
 use super::smart_tun::SmartTun;
 use super::{
     api::{Api, Connections, Proxies, Summary},
-    events::{Action, Change, Editor, Event, Page, Provider, Status},
+    events::{Action, Change, CoreProgress, Editor, Event, Page, Provider, Status},
     installer,
     process::{CoreFiles, Occupied, Process},
     proxy::Lease,
@@ -39,6 +39,7 @@ use tokio::{
 #[derive(Clone)]
 pub struct Client {
     actions: mpsc::Sender<(Action, Option<u64>)>,
+    views: watch::Sender<Option<Page>>,
     stop: watch::Sender<bool>,
     done: watch::Receiver<bool>,
 }
@@ -51,6 +52,7 @@ impl Client {
         (
             Self {
                 actions,
+                views: watch::channel(None).0,
                 stop,
                 done,
             },
@@ -60,6 +62,7 @@ impl Client {
 
     pub fn start(root: PathBuf, assets: PathBuf) -> Result<(Self, mpsc::Receiver<Event>)> {
         let (actions, commands) = mpsc::channel(32);
+        let (views, visible) = watch::channel(None);
         let (events, rx) = mpsc::channel(48);
         let (stop, shutdown) = watch::channel(false);
         let (finished, done) = watch::channel(false);
@@ -72,7 +75,7 @@ impl Client {
                         .build()?;
                     rt.block_on(async {
                         let ws = Workspace::open(root)?;
-                        let mut service = Service::new(ws, assets, events.clone())?;
+                        let mut service = Service::new(ws, assets, events.clone(), visible)?;
                         tokio::select! {
                             biased;
                             _ = shutdown_requested(shutdown) => {},
@@ -91,6 +94,7 @@ impl Client {
         Ok((
             Self {
                 actions,
+                views,
                 stop,
                 done,
             },
@@ -103,9 +107,20 @@ impl Client {
     }
 
     pub(crate) fn dispatch(&self, cmd: Action, ticket: Option<u64>) -> Result<()> {
-        self.actions
-            .try_send((cmd, ticket))
-            .map_err(|_| anyhow::anyhow!("后台正在处理其他操作，请稍后重试"))
+        let permit = self
+            .actions
+            .try_reserve()
+            .map_err(|_| anyhow::anyhow!("后台正在处理其他操作，请稍后重试"))?;
+        // Keep the ordered request for the authoritative post-handoff refresh.
+        // Only the currently visible page needs an interim read during a handoff.
+        match cmd {
+            Action::ViewRoutes => self.views.send_replace(Some(Page::Overview)),
+            Action::View(Some(Page::Proxies)) => self.views.send_replace(Some(Page::Proxies)),
+            Action::View(_) => self.views.send_replace(None),
+            _ => None,
+        };
+        permit.send((cmd, ticket));
+        Ok(())
     }
     pub async fn shutdown(&self) {
         self.stop.send_replace(true);
@@ -129,11 +144,14 @@ pub(super) struct Service {
     removal: Option<crate::config::Removal>,
     pub page: Option<Page>,
     show_routes: bool,
+    views: watch::Receiver<Option<Page>>,
+    current_ticket: Option<u64>,
     pub events: mpsc::Sender<Event>,
     dns_guarded: bool,
     pub(super) mcp: super::mcp::Bridge,
     pub(super) proxy: Option<Lease>,
     streams: Streams,
+    logs: super::logs::Logs,
     sample_tx: mpsc::Sender<Sample>,
     sample_rx: mpsc::Receiver<Sample>,
     usage: Option<Recorder>,
@@ -191,7 +209,12 @@ fn isolate(cfg: &mut Value) {
 }
 
 impl Service {
-    fn new(ws: Workspace, assets: PathBuf, events: mpsc::Sender<Event>) -> Result<Self> {
+    fn new(
+        ws: Workspace,
+        assets: PathBuf,
+        events: mpsc::Sender<Event>,
+        views: watch::Receiver<Option<Page>>,
+    ) -> Result<Self> {
         let mut catalog = Catalog::load(&ws)?;
         if let Some(old) = catalog.fallback_core(&ws.root)? {
             // Keep the fallback stable after an optional download. Only an
@@ -219,11 +242,14 @@ impl Service {
             process: None,
             page: Some(Page::Overview),
             show_routes: false,
+            views,
+            current_ticket: None,
             events,
             dns_guarded: false,
             mcp: super::mcp::Bridge::new()?,
             proxy: None,
             streams: Streams::default(),
+            logs: super::logs::Logs::default(),
             sample_tx,
             sample_rx,
             usage: None,
@@ -284,7 +310,9 @@ impl Service {
                     if busy{self.emit(Event::Busy(true)).await}
                     let restart = matches!(action, Action::InstallAppUpdate(_));
                     let download = matches!(action,Action::Fetch(..) | Action::RefreshItem(..));
+                    self.current_ticket = ticket;
                     let result=self.handle_request(action,ticket).await;
+                    self.current_ticket = None;
                     if restart && result.is_ok() {
                         self.emit(Event::RestartApp).await;
                         break;
@@ -326,12 +354,19 @@ impl Service {
                 },
                 _=schedule.tick()=>self.scheduled(),
                 Some(sample)=self.sample_rx.recv()=>self.sample(sample).await,
+                logs=self.logs.next(), if self.page == Some(Page::Logs) => self.emit(logs).await,
             }
         }
     }
 
     pub async fn emit(&self, event: Event) {
         let _ = self.events.send(event).await;
+    }
+
+    fn progress(&self, phase: CoreProgress) {
+        if let Some(id) = self.current_ticket {
+            let _ = self.events.try_send(Event::CoreProgress(id, phase));
+        }
     }
     async fn respond(&self, result: Result<()>) {
         if let Err(e) = result {
@@ -383,10 +418,17 @@ impl Service {
                 self.page,
                 record,
                 self.catalog.app["traySpeed"] == true,
-                string(&self.catalog.control, "log-level"),
+            );
+            self.logs.sync(
+                &p.api,
+                &self.catalog,
+                self.page == Some(Page::Logs),
+                &self.ws.root,
+                &self.events,
             );
         } else {
-            self.streams.stop()
+            self.streams.stop();
+            self.logs.stop()
         }
     }
 
@@ -431,7 +473,7 @@ impl Service {
                     return;
                 }
             }
-            other => (other.ui(self.page, generation), Ok(())),
+            other => (other.ui(generation), Ok(())),
         };
         if let Err(e) = result {
             self.catalog.app["enableTrafficLogger"] = json!(false);
@@ -474,7 +516,9 @@ impl Service {
     }
 
     async fn start(&mut self) -> Result<()> {
-        self.start_core(false).await
+        self.start_core(false).await?;
+        self.refresh_after_change("内核已启动").await;
+        Ok(())
     }
 
     async fn start_core(&mut self, proxy_only: bool) -> Result<()> {
@@ -507,7 +551,6 @@ impl Service {
         self.dns_guarded = guarded;
         self.sync();
         self.status().await;
-        self.refresh_after_change("内核已启动").await;
         Ok(())
     }
 
@@ -544,7 +587,9 @@ impl Service {
         }
         let mut draft = self.catalog.draft();
         draft.catalog.control["tun"]["enable"] = json!(on);
-        self.apply_runtime(draft, true, on).await
+        self.apply_runtime(draft, true, on).await?;
+        self.refresh_after_change("配置已生效").await;
+        Ok(())
     }
 
     async fn enable_proxy(&mut self, interactive: bool) -> Result<()> {
@@ -552,6 +597,18 @@ impl Service {
             return Ok(());
         }
         Lease::preflight(&self.catalog, interactive).await?;
+        // Reconnect first. A slow list read must not extend the offline window
+        // between releasing the old listeners and applying the new OS settings.
+        let stopped = self.process.is_none();
+        let refresh = !self.listening();
+        let result = self.connect_proxy(interactive).await;
+        if refresh && (self.listening() || (stopped && self.process.is_some())) {
+            self.refresh_after_change("内核已启动").await;
+        }
+        result
+    }
+
+    async fn connect_proxy(&mut self, interactive: bool) -> Result<()> {
         if self.process.is_none() {
             self.start_core(true).await?;
         }
@@ -568,8 +625,10 @@ impl Service {
             .await?;
         // Keep the lease during the asynchronous OS operation, including
         // an app quit while the helper is replying.
+        self.progress(CoreProgress::ApplyingProxy);
         self.proxy = Some(Lease::prepare(&self.catalog, interactive).await?);
-        if let Err(error) = self.proxy.as_ref().unwrap().apply(&self.catalog).await {
+        let applying = self.proxy.as_ref().unwrap().apply(&self.catalog);
+        if let Err(error) = self.with_proxy_views(applying).await {
             let cleanup = self.proxy.as_ref().unwrap().rollback().await;
             if cleanup.is_ok() {
                 self.proxy = None;
@@ -593,6 +652,7 @@ impl Service {
     async fn stop(&mut self) -> Result<()> {
         let proxy = self.release().await;
         self.streams.stop();
+        self.logs.stop();
         if let Some(task) = self.delay.take() {
             task.abort();
         }
@@ -618,6 +678,11 @@ impl Service {
     }
 
     async fn view(&mut self, page: Option<Page>, show_routes: bool) -> Result<()> {
+        // A newer view may already be queued behind a pending activation.
+        let latest = *self.views.borrow_and_update();
+        if latest.is_some() && (latest != page || (page == Some(Page::Overview) && !show_routes)) {
+            self.views.mark_changed();
+        }
         self.page = page;
         self.show_routes = show_routes;
         if page == Some(Page::Core) {
@@ -630,6 +695,41 @@ impl Service {
     async fn refresh_preview(&mut self) {
         if self.page == Some(Page::Proxies) && self.process.is_none() {
             self.refresh_after_change("已停止").await;
+        }
+    }
+
+    async fn proxy_view(&self, page: Page) -> Result<Event> {
+        let api = self.api()?;
+        if page == Page::Proxies {
+            return Ok(Event::Proxies(Arc::new(api.proxies().await?)));
+        }
+        let mode = string(&self.catalog.control, "mode");
+        Ok(Event::Routes(if mode == "direct" {
+            None
+        } else {
+            api.proxies().await?.routes(mode)
+        }))
+    }
+
+    // The single writer must finish the transaction before the next mutation.
+    // Read-only views can use the private socket while public ports drain.
+    async fn with_proxy_views(&self, operation: impl Future<Output = Result<()>>) -> Result<()> {
+        let mut views = self.views.clone();
+        let preview = async {
+            while views.changed().await.is_ok() {
+                let page = *views.borrow_and_update();
+                if let Some(page) = page
+                    && let Ok(event) = self.proxy_view(page).await
+                {
+                    let _ = self.events.try_send(event);
+                }
+            }
+        };
+        tokio::pin!(operation);
+        tokio::select! {
+            biased;
+            result = &mut operation => result,
+            () = preview => operation.await,
         }
     }
 
@@ -647,18 +747,10 @@ impl Service {
         };
         let api = &process.api;
         match self.page {
-            Some(Page::Overview) if self.show_routes => {
-                let mode = string(&self.catalog.control, "mode");
-                let routes = if mode == "direct" {
-                    None
-                } else {
-                    api.proxies().await?.routes(mode)
-                };
-                self.emit(Event::Routes(routes)).await;
-            }
-            Some(Page::Proxies) => {
-                let proxies: Proxies = api.proxies().await?;
-                self.emit(Event::Proxies(Arc::new(proxies))).await;
+            Some(page @ (Page::Overview | Page::Proxies))
+                if self.show_routes || page == Page::Proxies =>
+            {
+                self.emit(self.proxy_view(page).await?).await;
             }
             Some(Page::Rules) => {
                 #[derive(serde::Deserialize)]
@@ -814,7 +906,12 @@ impl Service {
     }
 
     pub async fn apply(&mut self, draft: Draft, reload: bool) -> Result<()> {
-        self.apply_runtime(draft, reload, false).await
+        let reload = reload || draft.active_source_changed();
+        self.apply_runtime(draft, reload, false).await?;
+        if reload {
+            self.refresh_after_change("配置已生效").await;
+        }
+        Ok(())
     }
 
     async fn apply_runtime(
@@ -823,7 +920,6 @@ impl Service {
         reload: bool,
         activate: bool,
     ) -> Result<()> {
-        let reload = reload || draft.active_source_changed();
         if draft.catalog.core() != self.catalog.core() {
             let core = Core::from_id(draft.catalog.core())?;
             ensure!(
@@ -886,10 +982,15 @@ impl Service {
             let tx = self.ws.stage(&draft.changes)?;
             #[cfg(target_os = "macos")]
             if let Some(target) = conflict {
-                target.release(&files, &cfg).await?;
+                self.with_proxy_views(target.release(&files, &cfg, |phase| self.progress(phase)))
+                    .await?;
+            }
+            if activate && was_standby {
+                self.progress(CoreProgress::Activating);
             }
             if restart {
                 self.streams.stop();
+                self.logs.stop();
                 let process = self.process.take().unwrap();
                 let previous = process.files.clone();
                 process.stop().await?;
@@ -962,9 +1063,6 @@ impl Service {
         }
         self.sync();
         self.status().await;
-        if reload {
-            self.refresh_after_change("配置已生效").await;
-        }
         Ok(())
     }
 
@@ -1520,7 +1618,8 @@ mod tests {
         draft.save_indices(&before)?;
         ws.stage(&draft.changes)?.commit()?;
         let (tx, mut events) = mpsc::channel(48);
-        let mut s = Service::new(ws, storage::assets()?, tx)?;
+        let (client, mut queued) = Client::capture();
+        let mut s = Service::new(ws, storage::assets()?, tx, client.views.subscribe())?;
         s.page = Some(Page::Proxies);
         s.start().await?;
         let pid = s.process.as_ref().unwrap().id();
@@ -1550,6 +1649,38 @@ mod tests {
         while let Ok(event) = events.try_recv() {
             assert!(!matches!(event, Event::Notice(_) | Event::Failure(_)));
         }
+        // Reopening from the tray must not wait for the occupied public port.
+        // The ordered requests (and their tickets) still refresh after activation.
+        client.dispatch(Action::View(None), None)?;
+        client.dispatch(Action::ViewRoutes, Some(1))?;
+        let (hide, _) = queued.try_recv()?;
+        s.handle(hide).await?;
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            s.with_proxy_views(async {
+                let Some(Event::Routes(Some(route))) = events.recv().await else {
+                    anyhow::bail!("missing route during activation")
+                };
+                assert_eq!(route.name, "GLOBAL");
+                client.dispatch(Action::View(Some(Page::Proxies)), Some(2))?;
+                let Some(Event::Proxies(groups)) = events.recv().await else {
+                    anyhow::bail!("missing proxy groups during activation")
+                };
+                assert_eq!(groups.proxies["Local"].now, "REJECT");
+                assert_eq!(api.get::<Value>("/configs").await?["mixed-port"], 0);
+                Ok(())
+            }),
+        )
+        .await??;
+        assert!(matches!(
+            queued.try_recv(),
+            Ok((Action::ViewRoutes, Some(1)))
+        ));
+        let (groups, ticket) = queued.try_recv()?;
+        assert!(matches!(groups, Action::View(Some(Page::Proxies))));
+        assert_eq!(ticket, Some(2));
+        s.handle(groups).await?;
+        assert!(!s.views.has_changed()?);
         let revision = s.revision;
         #[cfg(target_os = "macos")]
         let error = super::super::proxy::with_test_proxy(s.handle(Action::SystemProxy(true)))
@@ -1568,7 +1699,25 @@ mod tests {
         super::super::proxy::with_test_proxy(async {
             assert!(s.enable_proxy(false).await.is_err());
             assert!(s.standby() && s.proxy.is_none());
-            s.handle(Action::SystemProxy(true)).await?;
+            while events.try_recv().is_ok() {}
+            s.catalog.app["autoStartCore"] = json!(false);
+            s.catalog.app["autoCheckUpdate"] = json!(false);
+            client.dispatch(Action::SystemProxy(true), Some(3))?;
+            drop(client);
+            s.run(queued).await;
+            assert!(s.current_ticket.is_none());
+            let mut steps = vec![];
+            while let Ok(event) = events.try_recv() {
+                match event {
+                    Event::CoreProgress(3, CoreProgress::Activating) => steps.push("activate"),
+                    Event::CoreProgress(3, CoreProgress::ApplyingProxy) => steps.push("apply"),
+                    Event::Ready(status) if status.system_proxy => steps.push("online"),
+                    Event::Proxies(_) => steps.push("refresh"),
+                    Event::Completed(3, Ok(())) => steps.push("done"),
+                    _ => {}
+                }
+            }
+            assert_eq!(steps, ["activate", "apply", "online", "refresh", "done"]);
             assert!(s.proxy.is_some());
             s.handle(Action::SystemProxy(false)).await?;
             assert!(s.proxy.is_none());
@@ -1596,6 +1745,40 @@ mod tests {
             Ok::<_, std::io::Error>(())
         })
         .await??;
+        // A real local connection produces a log while the window is hidden.
+        // No external request, controller port, OS proxy or TUN is required.
+        s.handle(Action::View(None)).await?;
+        api.patch(json!({"mode":"rule"})).await?;
+        let local = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let destination = local.local_addr()?.to_string();
+        let log_file = tmp.path().join("logs/core.log");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            use tokio::io::AsyncWriteExt;
+            let mut stream = tokio::net::TcpStream::connect(addr).await?;
+            stream
+                .write_all(
+                    format!("CONNECT {destination} HTTP/1.1\r\nHost: {destination}\r\n\r\n")
+                        .as_bytes(),
+                )
+                .await?;
+            let _connection = local.accept().await?;
+            while !std::fs::read_to_string(&log_file)
+                .unwrap_or_default()
+                .contains(&destination)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok::<_, std::io::Error>(())
+        })
+        .await
+        .context("hidden Smart log did not reach disk")??;
+        s.handle(Action::View(Some(Page::Logs))).await?;
+        let history = tokio::time::timeout(Duration::from_secs(1), s.logs.next()).await?;
+        assert!(match history {
+            Event::Log(log) => log.text.contains(&destination),
+            Event::LogHistory(logs) => logs.iter().any(|log| log.text.contains(&destination)),
+            _ => false,
+        });
         s.stop().await?;
         assert!(api.version().await.is_err());
         #[cfg(target_os = "macos")]

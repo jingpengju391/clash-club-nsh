@@ -307,6 +307,8 @@ fn entry(s: State, c: &Catalog, kind: Kind, position: usize, expanded: Signal<St
         )
         .child(when(selected, move || {
             row()
+                .transition_colors()
+                .duration(transitions::RESPONSE)
                 .gap(px(6.))
                 .rounded(px(6.))
                 .px(px(7.))
@@ -356,6 +358,8 @@ fn entry(s: State, c: &Catalog, kind: Kind, position: usize, expanded: Signal<St
     let more_key = id.clone();
     card()
         .key(id)
+        .transition_colors()
+        .duration(transitions::RESPONSE)
         .p(px(15.))
         .gap(px(13.))
         .border_color(move || {

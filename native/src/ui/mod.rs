@@ -16,6 +16,7 @@ mod style;
 #[cfg(test)]
 mod tests;
 mod themes;
+mod transitions;
 
 use crate::{
     config::{Catalog, Document, Kind, array, string},
@@ -30,6 +31,7 @@ use serde_json::{Value, json};
 use state::Panel;
 pub(crate) use state::State;
 use style::*;
+use transitions::{Entrance, Indicator};
 
 impl Page {
     pub(super) fn title(self) -> &'static str {
@@ -128,17 +130,24 @@ pub(crate) fn tray(s: State) {
             } else {
                 "启动内核"
             })
+            .disabled(s.feedback.core_pending())
             .on_select(move || s.start_stop()),
         ];
         entries.push(
             MenuItem::new("系统代理")
                 .checked(proxy)
+                .disabled(s.feedback.switch_pending(Page::Proxy))
                 .on_select(move || s.toggle_proxy()),
         );
-        entries.push(MenuItem::new("虚拟网卡").checked(tun).on_select(move || {
-            s.show();
-            settings::toggle_tun(s)
-        }));
+        entries.push(
+            MenuItem::new("虚拟网卡")
+                .checked(tun)
+                .disabled(s.feedback.switch_pending(Page::Tun))
+                .on_select(move || {
+                    s.show();
+                    settings::toggle_tun(s)
+                }),
+        );
         if running {
             let mode = s
                 .config()
@@ -198,68 +207,66 @@ fn mode_strip(s: State, solid: bool) -> View {
             .w(|| px((window().width.0 * 0.21).clamp(181., 238.)))
             .rounded(px(9.))
     };
-    strip.bg(base).children(MODES.map(|(key, title)| {
-        let active = move || s.mode_is(key);
-        control(title, move || s.set_mode(key))
-            .tooltip(hint(match key {
-                "rule" => "按订阅的规则选择代理或直连",
-                "global" => "所有请求都使用全局代理组",
-                _ => "所有请求都直接连接",
-            }))
-            .disabled(move || s.feedback.has(|i| matches!(i, feedback::Intent::Mode(_))))
-            .accessibility_state(move || selected_state(active()))
-            .flex_1()
-            .h(move || {
-                if solid {
-                    px((window().width.0 * 0.032).clamp(34., 51.))
-                } else {
-                    px(29.)
-                }
-            })
-            .items_center()
-            .justify_center()
-            .bg(move || {
-                if active() {
-                    if solid { primary() } else { surface() }
-                } else {
-                    base
-                }
-            })
-            .rounded(px(if solid { 11. } else { 7. }))
-            .border_1()
-            .border_color(move || {
-                if active() {
-                    if solid { primary() } else { outline() }
-                } else {
-                    base
-                }
-            })
-            .hover(|h| h.opacity(0.8))
-            .child(
-                label(title)
-                    .font_weight(if solid {
-                        FontWeight::SEMIBOLD
+    let targets = MODES.map(|_| element_ref());
+    let selected = computed(move || MODES.iter().position(|(key, _)| s.mode_is(key)));
+    let inset = px(if solid { 0. } else { 3. });
+    let radius = px(if solid { 11. } else { 7. });
+    let normal = if solid { ink() } else { muted() };
+    let selected_text = if solid { on_primary() } else { accent() };
+    let highlight = Indicator::new();
+    let indicator = highlight
+        .background(selected, targets)
+        .top(inset)
+        .bottom(inset)
+        .rounded(radius)
+        .bg(if solid { primary() } else { surface() })
+        .border_1()
+        .border_color(if solid { primary() } else { outline() });
+    strip
+        .bg(base)
+        .child(indicator)
+        .children(MODES.into_iter().enumerate().map(|(index, (key, title))| {
+            let active = move || selected.get() == Some(index);
+            control(title, move || s.set_mode(key))
+                .element_ref(&targets[index])
+                .tooltip(hint(match key {
+                    "rule" => "按订阅的规则选择代理或直连",
+                    "global" => "所有请求都使用全局代理组",
+                    _ => "所有请求都直接连接",
+                }))
+                .disabled(move || s.feedback.has(|i| matches!(i, feedback::Intent::Mode(_))))
+                .accessibility_state(move || selected_state(active()))
+                .flex_1()
+                .h(move || {
+                    if solid {
+                        px((window().width.0 * 0.032).clamp(34., 51.))
                     } else {
-                        FontWeight::MEDIUM
-                    })
-                    .text_size(move || {
-                        if solid {
-                            px((window().width.0 * 0.0145).clamp(15., 22.))
+                        px(29.)
+                    }
+                })
+                .items_center()
+                .justify_center()
+                .rounded(radius)
+                .border_1()
+                .hover(|h| h.opacity(0.8))
+                .child(
+                    label(title)
+                        .text_color(move || if active() { selected_text } else { normal })
+                        .bind_color(&highlight.color(index as f32, normal, selected_text))
+                        .font_weight(if solid {
+                            FontWeight::SEMIBOLD
                         } else {
-                            px(13.)
-                        }
-                    })
-                    .text_color(move || {
-                        if solid {
-                            if active() { on_primary() } else { ink() }
-                        } else if active() {
-                            accent()
-                        } else {
-                            muted()
-                        }
-                    }),
-            )
-    }))
+                            FontWeight::MEDIUM
+                        })
+                        .text_size(move || {
+                            if solid {
+                                px((window().width.0 * 0.0145).clamp(15., 22.))
+                            } else {
+                                px(13.)
+                            }
+                        }),
+                )
+        }))
 }
 
 fn page_header(s: State, page: Page) -> View {
@@ -309,7 +316,7 @@ fn titlebar(s: State) -> View {
         .child(dot(move || if s.running() { good() } else { switch_off() }))
         .child(
             secondary(move || {
-                let progress = s.feedback.progress();
+                let progress = s.feedback.status_progress();
                 progress.unwrap_or_else(|| {
                     if s.testing.get() {
                         "正在测速…"
@@ -324,6 +331,7 @@ fn titlebar(s: State) -> View {
                     } else {
                         "等待订阅"
                     }
+                    .to_owned()
                 })
             })
             .text_color(move || {
@@ -402,7 +410,7 @@ fn status_line(error: bool, message: String, action: View) -> View {
     } else {
         line.child(text.flex_1())
     };
-    line.child(action)
+    transitions::appear(line.child(action))
 }
 
 fn feedback_bar(s: State) -> View {
@@ -465,7 +473,7 @@ fn feedback_bar(s: State) -> View {
                 let (_, name) = f.removal.get().unwrap();
                 format!("已删除「{name}」 · 下次修改配置前可撤销")
             };
-            bars = bars.child(
+            bars = bars.child(transitions::appear(
                 row()
                     .px_3()
                     .py_1()
@@ -489,7 +497,7 @@ fn feedback_bar(s: State) -> View {
                         muted(),
                         move || s.forget(),
                     )),
-            );
+            ));
         }
         bars
     }))
@@ -511,11 +519,14 @@ fn page_area(s: State, page: Page) -> View {
     let custom_home = page == Page::Overview && s.themes.has_dashboard();
     let mut area = view().flex_1().min_w(px(0.)).min_h(px(0.));
     if !custom_home {
-        area = area.child(page_header(s, page));
+        area = area.child(Entrance::stage(0).reveal(page_header(s, page), 4.));
     }
     let mut body = view().flex_1().min_h(px(0.));
     if !custom_home || !s.themes.full_bleed() {
         body = body.px(gutter).pb(px(12.));
+    }
+    if page != Page::Overview {
+        body = Entrance::stage(1).reveal(body, 7.);
     }
     area.child(body.child(untracked(|| page.content(s))))
 }

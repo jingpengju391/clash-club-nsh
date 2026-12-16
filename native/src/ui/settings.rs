@@ -180,7 +180,7 @@ fn core(s: State) -> View {
                     ))
                     .child(setting(
                         "日志级别",
-                        "",
+                        "日志文件保存在数据目录的 logs/core.log，静默时停止记录。",
                         chips(
                             s,
                             &[
@@ -232,7 +232,7 @@ fn tun(s: State) -> View {
     let exclude = signal(join(cfg, "route-exclude-address"));
     scrolled(stack()
         .child(section("TUN")
-            .child(setting("虚拟网卡","需要内核具备配置虚拟网卡和系统路由的权限",toggle("虚拟网卡",move||s.tun(),move||toggle_tun(s)).disabled(move || s.feedback.core_pending())))
+            .child(setting("虚拟网卡","需要内核具备配置虚拟网卡和系统路由的权限",toggle("虚拟网卡",move||s.tun(),move||toggle_tun(s)).disabled(move || s.feedback.switch_pending(Page::Tun))))
             .child(setting("协议栈","",row().children(["mixed","system","gvisor"].map(|stack|chip(stack,
                 move||s.config().is_some_and(|c|c.control["tun"]["stack"]==stack),
                 move||s.change(Change::Set(json!({"tun":{"stack":stack}}))))))))
@@ -280,7 +280,7 @@ fn proxy(s: State) -> View {
                     move || s.system_proxy(),
                     move || s.toggle_proxy(),
                 )
-                .disabled(move || s.feedback.core_pending()),
+                .disabled(move || s.feedback.switch_pending(Page::Proxy)),
             )
         } else if !s.config().is_some_and(|c| c.has_profile()) {
             setting(
@@ -303,7 +303,7 @@ fn proxy(s: State) -> View {
                     move || s.system_proxy(),
                     move || s.toggle_proxy(),
                 )
-                .disabled(move || s.feedback.core_pending()),
+                .disabled(move || s.feedback.switch_pending(Page::Proxy)),
             )
         }
     });

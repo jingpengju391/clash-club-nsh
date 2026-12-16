@@ -1,3 +1,4 @@
+use super::transitions::{self, RESPONSE};
 use nsh_base::input;
 use nsh_core::{AccessibilityState, Checked, element::ImageSrc, prelude::*};
 
@@ -77,7 +78,12 @@ pub fn divider() -> View {
 }
 
 pub fn dot(tone: impl IntoReactive<AdaptiveColor>) -> View {
-    view().size(px(7.)).rounded(px(4.)).bg(tone).flex_shrink_0()
+    view()
+        .size(px(7.))
+        .rounded(px(4.))
+        .bg(tone)
+        .flex_shrink_0()
+        .transition_colors()
 }
 
 pub fn bytes(n: u64) -> String {
@@ -181,6 +187,9 @@ pub fn control(title: impl Into<String>, click: impl Fn() + 'static) -> View {
         .border_2()
         .border_color(rgba(0))
         .rounded(px((nsh_base::theme().radius.0 * 0.67).min(12.)))
+        .transition()
+        .duration(RESPONSE)
+        .ease_out()
         .focus_visible(|s| s.outline(px(2.)).outline_color(accent()))
         .active(|s| s.opacity(0.72))
         .disabled_style(|s| s.opacity(0.50))
@@ -190,6 +199,7 @@ pub fn button(title: impl Into<String>, click: impl Fn() + 'static) -> View {
     let title = title.into();
     control(title.clone(), click)
         .px(px(11.))
+        .active(|s| s.scale(button_scale))
         .min_h(px(34.))
         .py(px(5.))
         .bg(surface())
@@ -205,6 +215,7 @@ pub fn primary_button(title: impl Into<String>, click: impl Fn() + 'static) -> V
     let title = title.into();
     control(title.clone(), click)
         .px(px(13.))
+        .active(|s| s.scale(button_scale))
         .min_h(px(35.))
         .py(px(5.))
         .bg(primary())
@@ -222,6 +233,7 @@ pub fn destructive(title: impl Into<String>, click: impl Fn() + 'static) -> View
     let title = title.into();
     control(title.clone(), click)
         .px(px(11.))
+        .active(|s| s.scale(button_scale))
         .min_h(px(34.))
         .py(px(5.))
         .bg(danger_bg())
@@ -235,6 +247,10 @@ pub fn destructive(title: impl Into<String>, click: impl Fn() + 'static) -> View
                 .font_weight(FontWeight::MEDIUM),
         )
 }
+fn button_scale() -> f32 {
+    if reduce_motion() { 1. } else { 0.975 }
+}
+
 pub fn chip(
     title: impl Into<String>,
     selected: impl Fn() -> bool + Copy + 'static,
@@ -261,7 +277,39 @@ pub fn chip(
         .child(
             label(title)
                 .font_weight(FontWeight::MEDIUM)
+                .transition_colors()
+                .duration(RESPONSE)
+                .ease_out()
                 .text_color(move || if selected() { accent() } else { muted() }),
+        )
+}
+
+pub fn switch_track(
+    enabled: impl Fn() -> bool + Copy + 'static,
+    (width, height, diameter): (f32, f32, f32),
+    on: AdaptiveColor,
+    off: AdaptiveColor,
+    on_thumb: AdaptiveColor,
+) -> View {
+    view()
+        .w(px(width))
+        .h(px(height))
+        .rounded(px(height / 2.))
+        .justify_center()
+        .bg(move || if enabled() { on } else { off })
+        .transition_colors()
+        .duration(165.)
+        .ease_out()
+        .child(
+            view()
+                .size(px(diameter))
+                .rounded(px(diameter / 2.))
+                .bg(move || if enabled() { on_thumb } else { thumb() })
+                .ml(px((height - diameter) / 2.))
+                .translate_x(move || px(if enabled() { width - height } else { 0. }))
+                .transition()
+                .duration(185.)
+                .ease_bezier(0.22, 0.75, 0.23, 1.),
         )
 }
 
@@ -280,23 +328,16 @@ pub fn toggle(
         .px(px(4.))
         .child(
             secondary(move || if enabled() { "已开启" } else { "已关闭" })
+                .transition_colors()
                 .text_color(move || if enabled() { good() } else { muted() }),
         )
-        .child(
-            view()
-                .w(px(34.))
-                .h(px(20.))
-                .rounded(px(10.))
-                .justify_center()
-                .bg(move || if enabled() { primary() } else { switch_off() })
-                .child(
-                    view()
-                        .size(px(14.))
-                        .rounded(px(7.))
-                        .bg(move || if enabled() { on_primary() } else { thumb() })
-                        .ml(move || px(if enabled() { 17. } else { 3. })),
-                ),
-        )
+        .child(switch_track(
+            enabled,
+            (34., 20., 14.),
+            primary(),
+            switch_off(),
+            on_primary(),
+        ))
 }
 
 pub fn setting(title: &'static str, detail: &'static str, action: impl IntoElement) -> View {
@@ -347,6 +388,9 @@ pub fn text_field(
         .bg(canvas())
         .border_1()
         .border_color(outline())
+        .transition_colors()
+        .duration(RESPONSE)
+        .ease_out()
         .focus_within(|s| s.border_color(accent()))
         .justify_center()
         .child(
@@ -374,6 +418,9 @@ pub fn area(title: &'static str, placeholder: &'static str, value: Signal<String
         .bg(inset())
         .border_1()
         .border_color(border())
+        .transition_colors()
+        .duration(RESPONSE)
+        .ease_out()
         .focus_within(|s| s.border_color(accent()))
         .child(
             input()
@@ -439,6 +486,10 @@ pub fn icon_button(
     color: impl IntoReactive<AdaptiveColor>,
     click: impl Fn() + 'static,
 ) -> View {
+    icon_control(title, click).child(icon(path, 16., color).transition_colors())
+}
+
+pub fn icon_control(title: impl Into<String>, click: impl Fn() + 'static) -> View {
     let title = title.into();
     control(title.clone(), click)
         .tooltip(hint(title))
@@ -446,8 +497,8 @@ pub fn icon_button(
         .items_center()
         .justify_center()
         .rounded(px(7.))
+        .active(|s| s.scale(|| if reduce_motion() { 1_f32 } else { 0.92 }))
         .hover(|h| h.bg(hover()))
-        .child(icon(path, 16., color))
 }
 
 pub fn hint(title: impl IntoReactive<SharedString>) -> View {
@@ -468,29 +519,28 @@ pub fn disclosure(
     toggle: impl Fn() + 'static,
 ) -> View {
     let name = title.into();
-    control(name.clone(), toggle)
-        .accessibility_state(move || AccessibilityState {
-            expanded: Some(expanded()),
-            ..Default::default()
-        })
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .gap(px(5.))
-        .min_h(px(34.))
-        .px(px(9.))
-        .bg(move || if expanded() { tint() } else { inset() })
-        .hover(|h| h.bg(hover()))
-        .child(label(name))
-        .child(dynamic(move || {
-            icon(
-                if expanded() {
-                    "M6 15l6-6 6 6"
-                } else {
-                    "M6 9l6 6 6-6"
-                },
-                14.,
-                muted(),
-            )
-        }))
+    control(name.clone(), move || {
+        transitions::disclosure();
+        toggle();
+    })
+    .accessibility_state(move || AccessibilityState {
+        expanded: Some(expanded()),
+        ..Default::default()
+    })
+    .flex_row()
+    .items_center()
+    .justify_center()
+    .gap(px(5.))
+    .min_h(px(34.))
+    .px(px(9.))
+    .bg(move || if expanded() { tint() } else { inset() })
+    .hover(|h| h.bg(hover()))
+    .child(label(name))
+    .child(
+        icon("M6 9l6 6 6-6", 14., muted())
+            .rotate(move || deg(if expanded() { 180. } else { 0. }))
+            .transition_transform()
+            .duration(185.)
+            .ease_out(),
+    )
 }

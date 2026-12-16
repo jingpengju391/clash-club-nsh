@@ -148,39 +148,41 @@ pub(super) fn preview_bar(s: State) -> impl IntoElement {
                 s.themes.cancel();
             }
         });
-        row()
-            .flex_shrink_0()
-            .bg(surface())
-            .border_1()
-            .border_color(selected_edge())
-            .rounded(px(10.))
-            .px(px(12.))
-            .py(px(7.))
-            .child(
-                view()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .child(
-                        label(format!("正在预览 · {}", plugin.name))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate(),
-                    )
-                    .child(secondary(title.clone()).truncate().tooltip(hint(title))),
-            )
-            .child(
-                when(
-                    move || s.page.get() == Page::Themes,
-                    move || button("查看概览", move || s.goto(Page::Overview)),
+        transitions::appear(
+            row()
+                .flex_shrink_0()
+                .bg(surface())
+                .border_1()
+                .border_color(selected_edge())
+                .rounded(px(10.))
+                .px(px(12.))
+                .py(px(7.))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(
+                            label(format!("正在预览 · {}", plugin.name))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate(),
+                        )
+                        .child(secondary(title.clone()).truncate().tooltip(hint(title))),
                 )
-                .otherwise(move || button("返回商店", move || s.goto(Page::Themes))),
-            )
-            .child(button("取消预览", move || s.themes.cancel()).disabled(move || pending(s)))
-            .child(
-                primary_button(action, move || {
-                    s.send(Action::SaveThemes(Arc::new(library.select(&plugin))));
-                })
-                .disabled(move || pending(s)),
-            )
+                .child(
+                    when(
+                        move || s.page.get() == Page::Themes,
+                        move || button("查看概览", move || s.goto(Page::Overview)),
+                    )
+                    .otherwise(move || button("返回商店", move || s.goto(Page::Themes))),
+                )
+                .child(button("取消预览", move || s.themes.cancel()).disabled(move || pending(s)))
+                .child(
+                    primary_button(action, move || {
+                        s.send(Action::SaveThemes(Arc::new(library.select(&plugin))));
+                    })
+                    .disabled(move || pending(s)),
+                ),
+        )
     })
 }
 

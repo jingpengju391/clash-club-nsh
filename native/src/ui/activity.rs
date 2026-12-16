@@ -24,6 +24,9 @@ pub(super) fn search(s: State, placeholder: &'static str, autofocus: bool) -> Vi
         .bg(inset())
         .border_2()
         .border_color(inset())
+        .transition_colors()
+        .duration(transitions::RESPONSE)
+        .ease_out()
         .focus_within(|h| h.border_color(accent()))
         .child(icon(SEARCH_ICON, 16., muted()))
         .child(
@@ -163,10 +166,7 @@ pub(super) fn only_running(s: State, content: impl Fn() -> View + 'static) -> Vi
         .min_h(px(0.))
         .child(when(move || s.running(), content).otherwise(move || {
             dynamic(move || {
-                if let Some(message) = s.feedback.find(|intent| match intent {
-                    feedback::Intent::Core(message) => Some(*message),
-                    _ => None,
-                }) {
+                if let Some(message) = s.feedback.core_message() {
                     return empty(message, "内核就绪后会自动显示此页。");
                 }
                 let ready = s.config().is_some_and(|c| c.has_profile());
@@ -315,7 +315,8 @@ pub(super) fn logs(s: State) -> View {
             .child(
                 table()
                     .child(
-                        secondary("仅在打开本页时接收内核日志，最多保留最近 600 条。").px(px(9.)),
+                        secondary("显示本次运行最近 600 条日志。暂停或清空列表不影响日志文件。")
+                            .px(px(9.)),
                     )
                     .child(
                         table_header()

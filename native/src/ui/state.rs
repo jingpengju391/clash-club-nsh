@@ -1,7 +1,7 @@
 use super::*;
 use crate::engine::{
     api::{Connections, Proxies, Rule, Speed, Summary},
-    events::{Editor, Event, Log, Provider, Status},
+    events::{Editor, Event, LOG_HISTORY, Log, Provider, Status},
     service::Client,
     update::State as UpdateState,
     usage::{Dimension, Range, Report},
@@ -196,7 +196,6 @@ impl State {
             Page::Connections => self.connections.set(Arc::default()),
             Page::Rules => self.rules.set(Arc::default()),
             Page::Logs => {
-                self.logs.set(VecDeque::new());
                 self.feedback.cleared.replace(VecDeque::new());
                 self.feedback.can_restore_logs.set(false);
             }
@@ -355,6 +354,20 @@ impl State {
             && !self.minimized.get_untracked()
     }
 
+    fn receive_logs(self, entries: impl DoubleEndedIterator<Item = Log>) {
+        if self.viewing(Page::Logs) && self.paused.get_untracked() {
+            return;
+        }
+        self.logs.update(|list| {
+            for entry in entries.rev() {
+                if list.len() >= LOG_HISTORY {
+                    list.pop_back();
+                }
+                list.push_front(entry);
+            }
+        });
+    }
+
     pub fn receive(self, event: Event) {
         // A previous view may still have one snapshot in the service queue.
         let page = match &event {
@@ -363,7 +376,6 @@ impl State {
             Event::Rules(_) => Some(Page::Rules),
             Event::Providers(_) => Some(Page::Providers),
             Event::Usage(_) => Some(Page::Traffic),
-            Event::Log(_) => Some(Page::Logs),
             Event::RefreshFailed(page, _) => Some(*page),
             _ => None,
         };
@@ -487,16 +499,8 @@ impl State {
                     self.connections.set(snapshot)
                 }
             }
-            Event::Log(log) => {
-                if !self.paused.get_untracked() {
-                    self.logs.update(|list| {
-                        if list.len() >= 600 {
-                            list.pop_back();
-                        }
-                        list.push_front(log)
-                    })
-                }
-            }
+            Event::Log(log) => self.receive_logs(std::iter::once(log)),
+            Event::LogHistory(logs) => self.receive_logs(logs.into_iter()),
             Event::Rules(rules) => {
                 self.counts.update(|counts| counts.1 = Some(rules.len()));
                 self.rules.set(rules);
@@ -518,6 +522,7 @@ impl State {
                 self.feedback.load_error.set(Some((page, message)));
             }
             Event::Failure(e) => self.error(e),
+            Event::CoreProgress(id, phase) => self.feedback.update_phase(id, phase),
             Event::Completed(id, result) => self.completed(id, result),
             Event::Notice(info) => self.notify(info),
             Event::Busy(flag) => self.busy.set(flag),

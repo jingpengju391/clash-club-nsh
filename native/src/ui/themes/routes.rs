@@ -19,6 +19,8 @@ fn unavailable(s: State) -> &'static str {
         "直连模式"
     } else if s.feedback.failed(Page::Overview) {
         "线路读取失败"
+    } else if s.feedback.core_pending() {
+        "等待线路就绪"
     } else if s
         .feedback
         .has(|i| matches!(i, Intent::Load(Page::Overview) | Intent::Mode(_)))
@@ -38,9 +40,9 @@ fn latency(ms: Option<u32>) -> String {
 }
 
 pub(super) fn current_route(s: State) -> View {
-    dynamic_view(move || {
+    let current = computed(move || {
         let routes = s.routes.get().filter(|_| !s.mode_is("direct"));
-        let (name, tooltip, ms) = if let Some(group) = routes {
+        if let Some(group) = routes {
             let name = pending(s, &group.name).unwrap_or_else(|| group.current.clone());
             let ms = s.delays.with(|d| d.get(&name).copied()).or_else(|| {
                 group
@@ -60,55 +62,65 @@ pub(super) fn current_route(s: State) -> View {
             )
         } else {
             (unavailable(s).into(), "查看代理组".into(), None)
-        };
-        control("查看全部节点", move || s.goto(Page::Proxies))
-            .tooltip(hint(tooltip))
-            .h(|| scaled(0.036, 38., 58.))
-            .flex_row()
-            .items_center()
-            .gap(px(12.))
-            .hover(|v| v.bg(surface().map(|c| c.alpha(0.56))))
-            .child(icon(
-                "M12 22S4 14 4 9a8 8 0 1 1 16 0c0 5-8 13-8 13M9 9a3 3 0 1 0 6 0 3 3 0 1 0-6 0",
-                23.,
-                ink(),
-            ))
-            .child(
-                heading(name)
-                    .text_size(|| scaled(0.022, 19., 34.))
-                    .font_weight(FontWeight::BOLD)
-                    .flex_1()
-                    .min_w(px(0.))
-                    .truncate(),
-            )
-            .child(
-                label(ms.map_or_else(String::new, |n| latency(Some(n))))
-                    .text_color(match ms {
-                        Some(0) => danger(),
-                        Some(n) if n > 400 => ink(),
-                        _ => good(),
-                    })
-                    .text_size(|| scaled(0.015, 16., 24.))
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
-            .child(icon("M4 7h16l-5-5M20 17H4l5 5", 20., ink()))
-    })
+        }
+    });
+    let delay = move || current.with(|(_, _, ms)| *ms);
+    control("查看全部节点", move || s.goto(Page::Proxies))
+        .tooltip(hint(move || current.with(|(_, help, _)| help.clone())))
+        .h(|| scaled(0.036, 38., 58.))
+        .flex_row()
+        .items_center()
+        .gap(px(12.))
+        .hover(|v| v.bg(surface().map(|c| c.alpha(0.56))))
+        .child(icon(
+            "M12 22S4 14 4 9a8 8 0 1 1 16 0c0 5-8 13-8 13M9 9a3 3 0 1 0 6 0 3 3 0 1 0-6 0",
+            23.,
+            ink(),
+        ))
+        .child(
+            heading(move || current.with(|(name, _, _)| name.clone()))
+                .text_size(|| scaled(0.022, 19., 34.))
+                .font_weight(FontWeight::BOLD)
+                .flex_1()
+                .min_w(px(0.))
+                .truncate(),
+        )
+        .child(
+            label(move || delay().map_or_else(String::new, |n| latency(Some(n))))
+                .transition_colors()
+                .duration(transitions::RESPONSE)
+                .text_color(move || match delay() {
+                    Some(0) => danger(),
+                    Some(n) if n > 400 => ink(),
+                    _ => good(),
+                })
+                .text_size(|| scaled(0.015, 16., 24.))
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .child(icon("M4 7h16l-5-5M20 17H4l5 5", 20., ink()))
 }
 
-fn route(s: State, group: &str, name: &str, ms: Option<u32>, selected: bool, busy: bool) -> View {
+fn route(s: State, group: &str, name: &str, current: Memo<String>, busy: Memo<bool>) -> View {
     let group_name = group.to_owned();
     let target = name.to_owned();
     let test = target.clone();
     let delay = target.clone();
-    let duration = computed(move || s.delays.with(|d| d.get(&delay).copied()).or(ms));
+    let duration = computed(move || {
+        s.delays.with(|d| d.get(&delay).copied()).or_else(|| {
+            s.routes
+                .with(|g| g.as_ref()?.choices.iter().find(|(n, _)| *n == delay)?.1)
+        })
+    });
+    let choice = target.clone();
+    let selected = computed(move || current.with(|n| *n == choice));
     let item = control(format!("选择 {group_name} · {name}"), move || {
-        if !selected {
+        if !selected.get_untracked() {
             s.send(Action::SelectProxy(group_name.clone(), target.clone()))
         }
     })
-    .accessibility_state(selected_state(selected))
+    .accessibility_state(move || selected_state(selected.get()))
     .tooltip(hint(format!("{group} · {name}")))
-    .disabled(busy)
+    .disabled(move || busy.get())
     .flex_1()
     .min_w(px(0.))
     .h_full()
@@ -123,21 +135,28 @@ fn route(s: State, group: &str, name: &str, ms: Option<u32>, selected: bool, bus
             .border_1()
             .items_center()
             .justify_center()
-            .border_color(if selected {
-                selected_edge()
-            } else {
-                switch_off()
+            .transition_colors()
+            .duration(transitions::RESPONSE)
+            .border_color(move || {
+                if selected.get() {
+                    selected_edge()
+                } else {
+                    switch_off()
+                }
             })
-            .bg(if selected {
-                selected_edge()
-            } else {
-                style::canvas()
+            .bg(move || {
+                if selected.get() {
+                    selected_edge()
+                } else {
+                    style::canvas()
+                }
             })
-            .child(if selected {
-                view().child(icon("M5 12l5 5 9-9", 15., thumb()))
-            } else {
-                view()
-            }),
+            .child(
+                icon("M5 12l5 5 9-9", 15., thumb())
+                    .opacity(move || if selected.get() { 1_f32 } else { 0. })
+                    .transition_opacity()
+                    .duration(transitions::RESPONSE),
+            ),
     )
     .child(
         label(name.to_owned())
@@ -163,6 +182,9 @@ fn route(s: State, group: &str, name: &str, ms: Option<u32>, selected: bool, bus
             .w(px(3.))
             .rounded(px(1.))
             .h(px(5. + i as f32 * 3.))
+            .transition_colors()
+            .duration(transitions::RESPONSE)
+            .delay(i as f32 * 18.)
             .bg(move || {
                 if duration
                     .get()
@@ -178,40 +200,69 @@ fn route(s: State, group: &str, name: &str, ms: Option<u32>, selected: bool, bus
         label(move || latency(duration.get()))
             .font_weight(FontWeight::MEDIUM)
             .text_size(|| scaled(0.0145, 15., 22.))
+            .transition_colors()
+            .duration(transitions::RESPONSE)
             .text_color(move || match duration.get() {
                 None => accent(),
                 Some(0) => danger(),
-                Some(n) if selected && n <= 400 => good(),
+                Some(n) if selected.get() && n <= 400 => good(),
                 _ => ink(),
             }),
     );
     row()
         .h(|| px((window().height.0 * 0.068).clamp(39., 76.)))
         .gap(px(2.))
-        .bg(if selected { tint() } else { style::canvas() })
-        .rounded(px(if selected { 12. } else { 0. }))
+        .transition_colors()
+        .duration(165.)
+        .ease_out()
+        .bg(move || {
+            if selected.get() {
+                tint()
+            } else {
+                style::canvas()
+            }
+        })
+        .rounded(px(12.))
         .border_b_1()
-        .border_color(if selected { tint() } else { border() })
+        .border_color(move || if selected.get() { tint() } else { border() })
         .hover(|v| v.bg(surface()))
         .child(item)
         .child(speed)
 }
 
 pub(super) fn choices(s: State) -> View {
+    // Keep the same controls and keyboard focus while selection or latency changes.
+    let choices = computed(move || {
+        s.routes.with(|routes| {
+            let group = routes
+                .as_ref()
+                .filter(|g| !g.choices.is_empty() && !s.mode_is("direct"))?;
+            let names = group
+                .choices
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect::<Vec<_>>();
+            Some((group.name.clone(), names))
+        })
+    });
     dynamic_view(move || {
         let mut list = view().gap(px(3.));
-        if let Some(group) = s
-            .routes
-            .get()
-            .filter(|g| !g.choices.is_empty() && !s.mode_is("direct"))
-        {
-            let proposed = pending(s, &group.name);
-            let current = proposed.as_ref().unwrap_or(&group.current);
-            let busy = proposed.is_some()
-                || s.feedback
-                    .has(|i| matches!(i, Intent::Mode(_) | Intent::Profile(_)));
-            for (name, delay) in &group.choices {
-                list = list.child(route(s, &group.name, name, *delay, current == name, busy));
+        if let Some((group, names)) = choices.get() {
+            let key = group.clone();
+            let proposed = computed(move || pending(s, &key));
+            let current = computed(move || {
+                proposed.get().unwrap_or_else(|| {
+                    s.routes
+                        .with(|g| g.as_ref().map(|v| v.current.clone()).unwrap_or_default())
+                })
+            });
+            let busy = computed(move || {
+                proposed.with(Option::is_some)
+                    || s.feedback
+                        .has(|i| matches!(i, Intent::Mode(_) | Intent::Profile(_)))
+            });
+            for name in names {
+                list = list.child(route(s, &group, &name, current, busy));
             }
             list
         } else {

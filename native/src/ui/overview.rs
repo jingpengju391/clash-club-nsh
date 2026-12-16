@@ -106,7 +106,7 @@ pub(super) fn page(s: State) -> View {
             move || s.config().is_some_and(|c| c.has_profile()),
             move || themes::overview(s),
         )
-        .otherwise(move || welcome(s)),
+        .otherwise(move || Entrance::stage(1).reveal(welcome(s), 7.)),
     )
 }
 
@@ -243,7 +243,7 @@ pub(super) fn controls(s: State) -> View {
                         move || s.system_proxy(),
                         move || s.toggle_proxy(),
                     )
-                    .disabled(move || s.feedback.core_pending()),
+                    .disabled(move || s.feedback.switch_pending(Page::Proxy)),
                 ))
                 .child(setting(
                     "虚拟网卡",
@@ -253,7 +253,7 @@ pub(super) fn controls(s: State) -> View {
                         move || s.tun(),
                         move || super::settings::toggle_tun(s),
                     )
-                    .disabled(move || s.feedback.core_pending()),
+                    .disabled(move || s.feedback.switch_pending(Page::Tun)),
                 )),
         )
         .child(
