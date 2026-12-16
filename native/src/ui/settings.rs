@@ -328,7 +328,18 @@ fn proxy(s: State) -> View {
                         || cfg!(target_os = "macos"),
                         move || {
                             row()
-                                .child(secondary("macOS 通过系统代理助手应用设置。").flex_1())
+                                .child(secondary(move || {
+                                    #[cfg(target_os = "macos")]
+                                    if !pac() && let Some(st) = s.status.get()
+                                        && st.config.core() == crate::config::core::Core::Smart.id() {
+                                        return if st.smart_authorized {
+                                            "已授权 Smart，可批量更新手动代理。切换 PAC 或其他端口时使用系统代理助手。"
+                                        } else {
+                                            "在内核设置中授权 Smart 可加快手动代理切换。未授权时使用系统代理助手。"
+                                        };
+                                    }
+                                    "macOS 通过系统代理助手应用设置。"
+                                }).flex_1())
                                 .child(button("打开助手安装包", move || {
                                     let Ok(path) = crate::storage::assets()
                                         .map(|p| p.join("files/ClashPartyHelper.pkg"))

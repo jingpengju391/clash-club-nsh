@@ -10,7 +10,7 @@ pub(super) fn authorize_smart(s: State) {
     };
     s.confirm(
         "授权 Smart",
-        format!("macOS 将请求安装 NSH 的授权组件。此版本的内置 Smart 每次都会以管理员权限运行，关闭虚拟网卡后也一样。{detail}"),
+        format!("macOS 将请求安装 NSH 的授权组件。此版本的内置 Smart 每次都会以管理员权限运行。开启手动代理时，组件可批量更新本机网络服务。{detail}"),
         Action::AuthorizeSmart { enable_tun: false },
     );
 }

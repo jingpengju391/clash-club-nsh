@@ -11,6 +11,8 @@
 #include <string.h>
 #include <unistd.h>
 
+extern int system_proxy(int argc, char **argv);
+
 static int parent_hash(char hash[41]) {
     pid_t pid = getppid();
     if (pid <= 1) return 0;
@@ -67,6 +69,8 @@ int main(int argc, char **argv) {
     snprintf(smart, sizeof(smart),
         "/Library/PrivilegedHelperTools/org.mihomo-party.clash-party.native.tun.%u/%s/mihomo-smart",
         getuid(), hash);
+    if (argc >= 2 && !strcmp(argv[1], "--system-proxy") && access(smart, X_OK) == 0)
+        return system_proxy(argc, argv);
     if (argc == 4 && !strcmp(argv[1], "--check-tcp") && access(smart, X_OK) == 0)
         return check_tcp(argv[2], argv[3]);
     if (argc != 5 || strcmp(argv[1], "-d") || argv[2][0] != '/' ||

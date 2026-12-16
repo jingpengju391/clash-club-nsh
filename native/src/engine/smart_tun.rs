@@ -215,6 +215,10 @@ impl SmartTun {
             && protected(&self.installed.join(SMART), false, 0o555)
     }
 
+    pub(super) fn proxy_gate(&self) -> Option<PathBuf> {
+        self.ready().then(|| self.installed.join(GATE))
+    }
+
     pub fn use_admin(ready: bool, tun: bool) -> Result<bool> {
         ensure!(
             !tun || ready,
@@ -232,7 +236,7 @@ impl SmartTun {
     pub async fn set(&self, grant: bool) -> Result<bool> {
         let mut cmd = Command::new("/usr/bin/osascript");
         cmd.args(["-e", PROMPT]).arg(if grant {
-            "Clash Party NSH 请求为当前用户安装内置 Smart 的管理员启动组件。授权后每次启动 Smart 都将使用管理员权限。"
+            "Clash Party NSH 请求为当前用户安装内置 Smart 的管理员启动组件。授权后 Smart 以管理员权限运行，并可批量开关本机手动代理。"
         } else {
             "Clash Party NSH 请求移除当前用户的 Smart 管理员启动组件。"
         });

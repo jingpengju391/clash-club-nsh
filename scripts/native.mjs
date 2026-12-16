@@ -92,7 +92,10 @@ function sidecars(dir) {
     'Security',
     '-framework',
     'CoreFoundation',
+    '-framework',
+    'SystemConfiguration',
     join(native, 'macos', 'smart-tun.c'),
+    join(native, 'macos', 'system-proxy.c'),
     '-o',
     gate
   ])

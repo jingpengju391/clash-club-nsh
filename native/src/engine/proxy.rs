@@ -13,7 +13,14 @@ enum Setting {
     Other,
 }
 
+pub(super) enum Backend {
+    Platform,
+    #[cfg(target_os = "macos")]
+    Smart(platform::Batch),
+}
+
 pub struct Lease {
+    backend: Backend,
     setting: Setting,
     previous: Setting,
     server: Option<JoinHandle<()>>,
@@ -97,18 +104,41 @@ fn can_replace(current: &Setting, interactive: bool) -> Result<()> {
 }
 
 impl Lease {
-    pub async fn preflight(c: &Catalog, interactive: bool) -> Result<()> {
+    pub(super) async fn preflight(
+        c: &Catalog,
+        interactive: bool,
+        #[cfg(target_os = "macos")] smart: Option<&super::smart_tun::SmartTun>,
+    ) -> Result<Backend> {
+        let current = platform::current().await?;
+        #[cfg(not(target_os = "macos"))]
         mixed_port(c)?;
-        can_replace(&platform::current().await?, interactive)?;
+        can_replace(&current, interactive)?;
         #[cfg(target_os = "macos")]
-        platform::check_helper().await?;
-        Ok(())
+        {
+            let port = mixed_port(c)?;
+            if c.core() == crate::config::core::Core::Smart.id()
+                && c.app["sysProxy"]["mode"] != "auto"
+                && (current == Setting::Off || current == Setting::Manual(port))
+                && let Some(gate) = smart.and_then(|access| access.proxy_gate())
+            {
+                return Ok(Backend::Smart(platform::Batch::new(gate, port)));
+            }
+            platform::check_helper().await?;
+        }
+        Ok(Backend::Platform)
     }
 
-    pub async fn prepare(c: &Catalog, interactive: bool) -> Result<Self> {
+    pub(super) async fn prepare(c: &Catalog, interactive: bool, backend: Backend) -> Result<Self> {
         let port = mixed_port(c)?;
         let previous = platform::current().await?;
         can_replace(&previous, interactive)?;
+        #[cfg(target_os = "macos")]
+        if let Backend::Smart(_) = backend {
+            ensure!(
+                previous == Setting::Off || previous == Setting::Manual(port),
+                "系统代理已更改，请重新开启"
+            );
+        }
         timeout(
             Duration::from_secs(2),
             tokio::net::TcpStream::connect(("127.0.0.1", port)),
@@ -121,12 +151,14 @@ impl Lease {
             Self {
                 setting: Setting::Pac(url),
                 previous,
+                backend,
                 server: Some(server),
             }
         } else {
             Self {
                 setting: Setting::Manual(port),
                 previous,
+                backend,
                 server: None,
             }
         };
@@ -155,11 +187,15 @@ impl Lease {
         ) {
             platform::set(&Setting::Off, &[]).await?;
         }
-        platform::set(
-            &self.setting,
-            if bypass.is_empty() { &default } else { &bypass },
-        )
-        .await?;
+        let bypass: &[&str] = if bypass.is_empty() { &default } else { &bypass };
+        match &self.backend {
+            Backend::Platform => platform::set(&self.setting, bypass).await?,
+            #[cfg(target_os = "macos")]
+            Backend::Smart(batch) => {
+                batch.write(true, bypass).await?;
+                return platform::verify_state(&self.setting, true).await;
+            }
+        }
         ensure!(
             platform::current().await? == self.setting,
             "系统未应用代理设置"
@@ -168,6 +204,11 @@ impl Lease {
     }
 
     pub async fn release(&self) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        if let Backend::Smart(batch) = &self.backend {
+            // The gate checks ownership under the preferences lock for each service.
+            return batch.release().await;
+        }
         if platform::current().await? == self.setting {
             platform::set(&Setting::Off, &[]).await?;
         }
@@ -204,6 +245,93 @@ mod platform {
     use serde_json::json;
 
     const HELPER: &str = "/tmp/mihomo-party-helper.sock";
+
+    pub(in crate::engine) struct Batch {
+        gate: std::path::PathBuf,
+        port: u16,
+        // The lock also records ownership. A failed validation must not cause a
+        // subsequent rollback to switch off another application using this port.
+        owns_proxy: std::sync::Arc<tokio::sync::Mutex<bool>>,
+    }
+
+    impl Batch {
+        pub(super) fn new(gate: std::path::PathBuf, port: u16) -> Self {
+            Self {
+                gate,
+                port,
+                owns_proxy: Default::default(),
+            }
+        }
+
+        pub(super) async fn release(&self) -> Result<()> {
+            // Keep the lease retryable until the live system confirms removal.
+            if self.write(false, &[]).await? {
+                verify_state(&Setting::Manual(self.port), false).await?;
+                *self.owns_proxy.lock().await = false;
+            }
+            Ok(())
+        }
+
+        pub(super) async fn write(&self, enable: bool, bypass: &[&str]) -> Result<bool> {
+            let mut command = tokio::process::Command::new(&self.gate);
+            command
+                .env_clear()
+                .args(["--system-proxy", if enable { "on" } else { "off" }])
+                .arg(self.port.to_string())
+                .args(bypass)
+                .stdin(std::process::Stdio::null());
+            // Shutdown can drop the caller in the middle of applying a proxy.
+            // Keep the lock until the child exits so cleanup always runs last.
+            let mut owned = self.owns_proxy.clone().lock_owned().await;
+            if !enable && !*owned {
+                return Ok(false);
+            }
+            tokio::spawn(async move {
+                for attempt in 0..=6 {
+                    let code = command
+                        .status()
+                        .await
+                        .context("无法启动 Smart 授权组件，请重新授权")?
+                        .code();
+                    match code {
+                        Some(0) => {
+                            if enable {
+                                *owned = true;
+                            }
+                            return Ok(true);
+                        }
+                        Some(2) => anyhow::bail!("请检查代理端口和绕过地址列表"),
+                        Some(3) if attempt < 6 => {
+                            tokio::time::sleep(Duration::from_millis(50)).await
+                        }
+                        Some(3) => anyhow::bail!("macOS 正在更改网络配置，请稍后重试"),
+                        Some(4) => {
+                            // Preferences were committed. Cleanup must run even if
+                            // configd did not publish them to the live network.
+                            *owned = true;
+                            anyhow::bail!("macOS 未应用代理设置，请检查网络服务");
+                        }
+                        _ => anyhow::bail!("无法更新手动代理，请检查 Smart 授权和网络设置"),
+                    }
+                }
+                unreachable!()
+            })
+            .await?
+        }
+    }
+
+    // configd updates the effective proxy after accepting the new preferences.
+    pub(super) async fn verify_state(ours: &Setting, enable: bool) -> Result<()> {
+        for wait in [0, 25, 50, 100, 150, 250, 400] {
+            if wait != 0 {
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+            }
+            if (current().await? == *ours) == enable {
+                return Ok(());
+            }
+        }
+        anyhow::bail!("系统未应用代理设置，请检查 macOS 网络设置")
+    }
 
     pub(super) async fn check_helper() -> Result<()> {
         #[cfg(test)]
@@ -451,6 +579,84 @@ mod tests {
     use super::*;
     #[cfg(target_os = "macos")]
     #[test]
+    fn macos_gate_batches_preferences_and_protects_other_services() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mock = tmp.path().join("mock-proxy");
+        let compiled = std::process::Command::new("/usr/bin/clang")
+            .args([
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-framework",
+                "CoreFoundation",
+                "-framework",
+                "SystemConfiguration",
+                "tests/system-proxy.c",
+                "-o",
+            ])
+            .arg(&mock)
+            .status()?;
+        assert!(compiled.success());
+        assert!(std::process::Command::new(mock).status()?.success());
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn batch_skips_unowned_cleanup_and_serializes_shutdown_after_enable() -> Result<()> {
+        use std::{fs, os::unix::fs::PermissionsExt, sync::Arc};
+        let tmp = tempfile::tempdir()?;
+        let gate = tmp.path().join("mock");
+        let log = tmp.path().join("mock.log");
+        fs::write(
+            &gate,
+            r#"#!/bin/sh
+[ "$1" = --system-proxy ] && [ "$3" = 7890 ] || exit 1
+case "$4" in
+    invalid) exit 2;;
+    committed) exit 4;;
+    '*.local')
+        if [ ! -f "$0.busy" ]; then : > "$0.busy"; exit 3; fi
+        echo starting >> "$0.log"
+        /bin/sleep .12;;
+esac
+echo "$2" >> "$0.log"
+"#,
+        )?;
+        fs::set_permissions(&gate, fs::Permissions::from_mode(0o700))?;
+        let batch = Arc::new(platform::Batch::new(gate, 7890));
+        assert!(batch.write(true, &["invalid"]).await.is_err());
+        assert!(!batch.write(false, &[]).await?);
+        assert!(!log.exists());
+        assert!(batch.write(true, &["committed"]).await.is_err());
+        assert!(batch.write(false, &[]).await?);
+        assert_eq!(fs::read_to_string(&log)?, "off\n");
+        let writer = batch.clone();
+        let pending = tokio::spawn(async move { writer.write(true, &["*.local"]).await });
+        timeout(Duration::from_secs(3), async {
+            while !fs::read_to_string(&log)
+                .unwrap_or_default()
+                .contains("starting")
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+        pending.abort();
+        with_test_proxy(async {
+            platform::set(&Setting::Manual(7890), &[]).await?;
+            assert!(batch.release().await.is_err());
+            platform::set(&Setting::Off, &[]).await?;
+            batch.release().await?;
+            batch.release().await
+        })
+        .await?;
+        assert_eq!(fs::read_to_string(&log)?, "off\nstarting\non\noff\noff\n");
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn detects_local_and_unmanaged_proxy_settings() {
         assert_eq!(
             platform::parse("HTTPEnable : 1\n HTTPProxy : 127.0.0.1\n HTTPPort : 7890"),
@@ -480,6 +686,7 @@ mod tests {
     async fn rollback_preserves_existing_and_subsequently_changed_settings() -> Result<()> {
         with_test_proxy(async {
             let mut lease = Lease {
+                backend: Backend::Platform,
                 previous: Setting::Manual(8000),
                 setting: Setting::Manual(8000),
                 server: None,

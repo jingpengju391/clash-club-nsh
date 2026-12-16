@@ -604,19 +604,29 @@ impl Service {
         if self.proxy.is_some() {
             return Ok(());
         }
-        Lease::preflight(&self.catalog, interactive).await?;
+        let backend = Lease::preflight(
+            &self.catalog,
+            interactive,
+            #[cfg(target_os = "macos")]
+            self.smart_tun.as_ref(),
+        )
+        .await?;
         // Reconnect first. A slow list read must not extend the offline window
         // between releasing the old listeners and applying the new OS settings.
         let stopped = self.process.is_none();
         let refresh = !self.listening();
-        let result = self.connect_proxy(interactive).await;
+        let result = self.connect_proxy(interactive, backend).await;
         if refresh && (self.listening() || (stopped && self.process.is_some())) {
             self.refresh_after_change("内核已启动").await;
         }
         result
     }
 
-    async fn connect_proxy(&mut self, interactive: bool) -> Result<()> {
+    async fn connect_proxy(
+        &mut self,
+        interactive: bool,
+        backend: super::proxy::Backend,
+    ) -> Result<()> {
         if self.process.is_none() {
             self.start_core(true).await?;
         }
@@ -634,7 +644,7 @@ impl Service {
         // Keep the lease during the asynchronous OS operation, including
         // an app quit while the helper is replying.
         self.progress(CoreProgress::ApplyingProxy);
-        self.proxy = Some(Lease::prepare(&self.catalog, interactive).await?);
+        self.proxy = Some(Lease::prepare(&self.catalog, interactive, backend).await?);
         let applying = self.proxy.as_ref().unwrap().apply(&self.catalog);
         if let Err(error) = self.with_proxy_views(applying).await {
             let cleanup = self.proxy.as_ref().unwrap().rollback().await;
