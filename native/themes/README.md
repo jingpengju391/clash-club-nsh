@@ -13,7 +13,7 @@
 
 ## 一个可直接导入的例子
 
-这个例子把导航放到窗口底部，概览显示实时速度、下载曲线和开关。文件只调用一次 `defineTheme`。
+这个例子把导航放到窗口底部，概览显示实时速度、下载曲线、开关和服务状态。宽窗口一行显示四项，紧凑窗口改用两列并隐藏 IP。
 
 ```js
 /* global defineTheme */
@@ -48,7 +48,14 @@ defineTheme({
     return [
       ui.row(ui.counter('download'), ui.counter('upload'), ui.counter('connections')),
       ui.chart('area', compact ? 90 : 160),
-      ui.card(ui.slot('segments'), ui.slot('network'))
+      ui.card(ui.slot('segments'), ui.slot('network')),
+      ui.slot('services', {
+        items: ['github', 'youtube', 'chatgpt', 'claude'],
+        columns: compact ? 2 : 4,
+        showIp: !compact,
+        showRegion: true,
+        gap: compact ? 8 : 12
+      })
     ]
   }
 })
@@ -77,9 +84,22 @@ defineTheme({
 - `ui.nav(page, style)` 生成可点击的导航，样式可选 `tab`、`pill`、`icon`、`tile`、`button`。页面名、颜色和读数的完整列表见 [theme-api.d.ts](theme-api.d.ts)。
 - `ui.banner('sunset', content)` 在概览中叠放内置风景插画与原生前景。每个布局最多一个横幅。目前只支持随应用提供的 `sunset` 插画，不接受路径、网址或外部资源。
 - `ui.slot(name)` 嵌入原生操作区域。`engine` 控制内核，`segments` 切换模式，`network` 显示系统代理和虚拟网卡，`quota` 显示订阅及配额。`currentRoute` 和 `routes` 仅用于概览，按需读取手动选择组。规则模式使用第一个可见选择组，全局模式使用 `GLOBAL`。每个布局中同一个插槽只能出现一次。
-- 概览还可以使用 3 个插槽。`node` 只读显示当前节点和内核状态，`exit` 显示出口地区、网络类型、六档风险评级和 IP，点击进入代理组。`services` 显示带服务图标的四张状态卡片和全部服务入口，适合放在宽度约 40% 的纵向容器中。`quota` 可以独立使用。
+- 概览还可以使用 3 个插槽。`node` 只读显示当前节点和内核状态，`exit` 显示出口地区、网络类型、六档风险评级和 IP，点击进入代理组。`services` 显示服务状态卡片和全部服务入口。`quota` 可以独立使用。
 - 可见的 `exit` 和 `services` 会通过内核的混合端口检测固定的公开站点。主题无法指定检测网址或读取响应数据。预览、未启动或尚未监听时不发起检测。见[出口与服务检测](../README.md#出口与服务检测)。
 - `ui.chart(style, height, stretch)` 选择图表、指定高度并决定是否占用额外空间。省略 `style` 时用顶层图表。
+
+### 服务状态布局
+
+`ui.slot('services')` 默认两列，依次显示 ChatGPT、Claude、Discord 和 Bilibili。第二个参数可以传入布局选项，示例见本页开头。每个概览布局只能放一个服务区域。建议全宽区域用四列，侧栏用一到两列。
+
+| 选项                               | 用途                                                                                                                                                                                |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `items`                            | 按数组顺序排列 1–13 个服务，不能重复。可选 `chatgpt`、`claude`、`discord`、`bilibili`、`google`、`github`、`youtube`、`gemini`、`netflix`、`disney`、`prime`、`spotify`、`tiktok`。 |
+| `columns`                          | 每行 1–4 项。末行未满时靠左对齐。                                                                                                                                                   |
+| `showIp`、`showRegion`、`showIcon` | 默认均为 `true`。关闭 IP 时只显示地区，关闭地区时只显示 IP 或替代它的节点名。两项都关闭时省略第二行。                                                                               |
+| `gap`、`iconSize`、`fontSize`      | 卡片间距 0–64、图标大小 12–40、卡片字号 10–24，单位为逻辑像素。省略时随窗口大小调整。                                                                                               |
+
+切换布局只补查缺少的服务。点击卡片或「全部」可查看完整的 13 项服务及其出口信息。隐藏字段只影响概览卡片，详情仍显示完整数据。
 
 ### 自定义曲线
 

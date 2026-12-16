@@ -446,3 +446,42 @@ fn theme_preferences_follow_stable_ids_and_are_removed_with_the_plugin() -> Resu
     assert_eq!(removed.plugins, [fork]);
     Ok(())
 }
+
+#[test]
+fn service_layout_round_trips_and_only_accepts_builtin_services() -> Result<()> {
+    use crate::engine::probe::Target;
+    let source = Example::Sunset.source();
+    let compile = |options: &str| {
+        compiler::compile(&source.replace(
+            "ui.slot('services')",
+            &format!("ui.slot('services', {options})"),
+        ))
+    };
+    let all = serde_json::to_string(&Target::SERVICES)?;
+    let theme = compile(&format!(
+        "{{ items: {all}, columns: 4, showRegion: false, iconSize: 20, fontSize: 14 }}"
+    ))?;
+    let dir = tempfile::tempdir()?;
+    let store = Store::default().select(&theme);
+    store.save(dir.path())?;
+    assert_eq!(Store::load(dir.path())?, store);
+    for invalid in [
+        "{items: []}",
+        "{items: ['github', 'github']}",
+        "{items: ['exit']}",
+        "{items: ['https://example.org']}",
+        "{columns: 0}",
+        "{columns: 5}",
+        "{gap: 65}",
+        "{iconSize: 0}",
+        "{fontSize: 25}",
+        "{showIP: false}",
+    ] {
+        assert!(compile(invalid).is_err(), "{invalid}");
+    }
+    assert!(
+        compiler::compile(&source.replace("ui.slot('node')", "ui.slot('node', {columns: 2})"))
+            .is_err()
+    );
+    Ok(())
+}

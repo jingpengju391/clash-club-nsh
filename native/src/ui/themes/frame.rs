@@ -1,5 +1,5 @@
 use super::*;
-use crate::themes::{Nav, Slot, Widget};
+use crate::themes::{Nav, ServiceLayout, Slot, Widget};
 
 pub(super) fn compact() -> bool {
     window().width.0 < 1050.
@@ -271,12 +271,12 @@ fn power(s: State) -> View {
     })
 }
 
-pub(super) fn slot(s: State, name: Slot) -> View {
+pub(super) fn slot(s: State, name: Slot, options: Option<&ServiceLayout>) -> View {
     match name {
         Slot::Engine => displays::engine(s, false),
         Slot::Node => displays::engine(s, true),
         Slot::Exit => services::exit(s),
-        Slot::Services => services::card(s),
+        Slot::Services => services::card(s, options.unwrap_or(&services::DEFAULT_LAYOUT)),
         Slot::Network => displays::network(s),
         Slot::Segments => mode_strip(s, true),
         Slot::CurrentRoute => routes::current_route(s),

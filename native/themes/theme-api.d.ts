@@ -75,6 +75,30 @@ type ThemeSlot =
   | 'exit'
   | 'services'
   | 'quota'
+type ThemeService =
+  | 'chatgpt'
+  | 'claude'
+  | 'discord'
+  | 'bilibili'
+  | 'google'
+  | 'github'
+  | 'youtube'
+  | 'gemini'
+  | 'netflix'
+  | 'disney'
+  | 'prime'
+  | 'spotify'
+  | 'tiktok'
+interface ThemeServiceLayout {
+  items?: readonly ThemeService[]
+  columns?: 1 | 2 | 3 | 4
+  showIp?: boolean
+  showRegion?: boolean
+  showIcon?: boolean
+  gap?: number
+  iconSize?: number
+  fontSize?: number
+}
 type ThemeToken =
   | 'background'
   | 'foreground'
@@ -154,6 +178,7 @@ interface ThemeUI {
   chart(style?: ThemePlot, height?: number, stretch?: boolean): ThemeWidget
   nav(page: ThemeDestination, style?: 'icon' | 'tab' | 'tile' | 'button' | 'pill'): ThemeWidget
   slot(name: ThemeSlot): ThemeWidget
+  slot(name: 'services', options: ThemeServiceLayout): ThemeWidget
   when(condition: ThemeCondition, yes: ThemeWidget, no: ThemeWidget): ThemeWidget
   spacer(): ThemeWidget
   page(): ThemeWidget

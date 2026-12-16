@@ -69,7 +69,7 @@ globalThis.compileTheme = function (source) {
     preview: (kind) => ({ type: 'preview', kind }),
     navOrder: () => ({ type: 'navOrder' }),
     setting: (key) => ({ type: 'setting', key }),
-    slot: (name) => ({ type: 'slot', name }),
+    slot: (name, options) => ({ type: 'slot', name, options }),
     when: (condition, yes, no) => ({
       type: 'when',
       condition: condition.startsWith('setting:') ? { setting: condition.slice(8) } : condition,

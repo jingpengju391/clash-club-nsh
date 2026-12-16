@@ -1,4 +1,5 @@
 use super::*;
+use crate::engine::probe::Target;
 use crate::themes::{Align as Cross, BoxStyle, Condition, Justify, Reading, Slot, Tone, Widget};
 
 fn condition_met(s: State, condition: &Condition) -> bool {
@@ -14,17 +15,36 @@ fn condition_met(s: State, condition: &Condition) -> bool {
 
 // Network requests must follow the same responsive layout and conditional
 // branch as the dashboard, including switches defined by a third-party theme.
-pub(super) fn visible_slot(s: State, w: &Widget, slot: Slot) -> bool {
+pub(super) fn visible_probes(s: State, w: &Widget, targets: &mut Vec<Target>) {
     match w {
-        Widget::Slot { name } => *name == slot,
+        Widget::Slot {
+            name: Slot::Exit, ..
+        } => targets.push(Target::Exit),
+        Widget::Slot {
+            name: Slot::Services,
+            options,
+        } => {
+            targets.extend_from_slice(
+                &options
+                    .as_deref()
+                    .unwrap_or(&services::DEFAULT_LAYOUT)
+                    .items,
+            );
+        }
         Widget::Row { children, .. }
         | Widget::Stack { children, .. }
-        | Widget::Card { children, .. } => children.iter().any(|w| visible_slot(s, w, slot)),
-        Widget::Banner { content, .. } => visible_slot(s, content, slot),
-        Widget::When { condition, yes, no } => {
-            visible_slot(s, if condition_met(s, condition) { yes } else { no }, slot)
+        | Widget::Card { children, .. } => {
+            for child in children {
+                visible_probes(s, child, targets);
+            }
         }
-        _ => false,
+        Widget::Banner { content, .. } => visible_probes(s, content, targets),
+        Widget::When { condition, yes, no } => visible_probes(
+            s,
+            if condition_met(s, condition) { yes } else { no },
+            targets,
+        ),
+        _ => {}
     }
 }
 
@@ -234,7 +254,7 @@ pub(super) fn widget(s: State, item: &Widget) -> View {
         Widget::Preview { kind } => previews::preview(s, *kind),
         Widget::NavOrder => pages::nav_order(s),
         Widget::Setting { key } => pages::setting(s, key),
-        Widget::Slot { name } => frame::slot(s, *name),
+        Widget::Slot { name, options } => frame::slot(s, *name, options.as_deref()),
         Widget::When { condition, yes, no } => {
             let condition = condition.clone();
             let growth = |w: &Widget| match w {

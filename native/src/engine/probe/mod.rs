@@ -11,8 +11,12 @@ use reqwest::{Client, Proxy, redirect::Policy};
 use std::{net::IpAddr, time::Duration};
 use tokio::{sync::mpsc, task::JoinSet, time::timeout};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
 pub enum Target {
+    #[serde(skip)]
     Exit,
     ChatGpt,
     Claude,

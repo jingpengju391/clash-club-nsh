@@ -1,5 +1,5 @@
 use super::{Plot, Plugin, valid_label};
-use crate::engine::events::Page;
+use crate::engine::{events::Page, probe::Target};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -254,6 +254,59 @@ pub struct BoxStyle {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServiceLayout {
+    pub items: Vec<Target>,
+    pub columns: u8,
+    pub show_ip: bool,
+    pub show_region: bool,
+    pub show_icon: bool,
+    pub gap: Option<u8>,
+    pub icon_size: Option<u8>,
+    pub font_size: Option<u8>,
+}
+
+impl Default for ServiceLayout {
+    fn default() -> Self {
+        Self {
+            items: Target::SERVICES[..4].to_vec(),
+            columns: 2,
+            show_ip: true,
+            show_region: true,
+            show_icon: true,
+            gap: None,
+            icon_size: None,
+            font_size: None,
+        }
+    }
+}
+
+impl ServiceLayout {
+    fn validate(&self) -> Result<()> {
+        let mut seen = std::collections::BTreeSet::new();
+        ensure!(
+            !self.items.is_empty()
+                && self
+                    .items
+                    .iter()
+                    .all(|t| Target::SERVICES.contains(t) && seen.insert(t)),
+            "服务列表需要 1–13 个不同的内置服务"
+        );
+        ensure!((1..=4).contains(&self.columns), "服务卡片列数范围 1–4");
+        ensure!(self.gap.is_none_or(|n| n <= 64), "服务卡片间距最多 64");
+        ensure!(
+            self.icon_size.is_none_or(|n| (12..=40).contains(&n)),
+            "服务图标大小范围 12–40"
+        );
+        ensure!(
+            self.font_size.is_none_or(|n| (10..=24).contains(&n)),
+            "服务字号范围 10–24"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Widget {
     Row {
@@ -311,6 +364,8 @@ pub enum Widget {
     },
     Slot {
         name: Slot,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        options: Option<Box<ServiceLayout>>,
     },
     When {
         condition: Condition,
@@ -343,7 +398,8 @@ impl Widget {
                         | Slot::CurrentRoute
                         | Slot::Node
                         | Slot::Exit
-                        | Slot::Services
+                        | Slot::Services,
+                    ..
                 }
             )
         })
@@ -363,6 +419,7 @@ impl Widget {
             }
             | Self::Slot {
                 name: Slot::Traffic | Slot::Status,
+                ..
             } => true,
             _ => false,
         })
@@ -479,7 +536,11 @@ impl Check {
                     "每个布局最多 3 个图表，高度 32–360"
                 );
             }
-            Widget::Slot { name } => {
+            Widget::Slot { name, options } => {
+                if let Some(layout) = options {
+                    ensure!(*name == Slot::Services, "只有服务状态插槽支持布局参数");
+                    layout.validate()?;
+                }
                 ensure!(
                     self.dashboard
                         || !matches!(

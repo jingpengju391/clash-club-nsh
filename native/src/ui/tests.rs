@@ -1846,6 +1846,23 @@ fn sunset_shows_per_service_flags_addresses_and_refreshes_shared_results() -> Re
     app.wait_for("🇭🇰  192.0.2.90")?;
     for (width, height) in [(892., 600.), (1050., 600.), (1120., 740.), (1586., 992.)] {
         app.set_viewport(size(px(width), px(height)))?;
+        let card = app
+            .screen()
+            .layout("label:查看 Claude 服务状态")?
+            .unwrap()
+            .bounds;
+        let address = app
+            .screen()
+            .layout("🇯🇵  2001:db8:ffff:ffff:ffff:ffff:ffff:ffff")?
+            .unwrap();
+        assert!(
+            !address.hidden
+                && !address.clipped
+                && address.bounds.size.width.0 > 0.
+                && address.bounds.origin.x.0 + address.bounds.size.width.0
+                    <= card.origin.x.0 + card.size.width.0 - 8.,
+            "{width} {card:?} {address:?}"
+        );
         for label in [
             tile,
             all,
@@ -1892,5 +1909,115 @@ fn sunset_shows_per_service_flags_addresses_and_refreshes_shared_results() -> Re
     app.wait_for("代理组与节点")?;
     app.press("label:网络概览")?;
     app.wait_for(updated)?;
+    Ok(())
+}
+
+#[component]
+fn ServiceLayoutFixture() -> impl IntoElement {
+    use crate::engine::probe::{Report, Support, Target};
+    let s = running_state();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("services.theme.js");
+    std::fs::write(
+        &file,
+        r#"defineTheme({
+        apiVersion: 1, id: 'test.services', name: 'Services', version: '1.0.0', author: 'Test',
+        cssVars: { theme: { primary: '#ff924e' } },
+        dashboard({ui, compact}) {
+            return [ui.slot('exit'), ui.when('running', ui.slot('services', {
+                items: ['github', 'youtube', 'chatgpt', compact ? 'spotify' : 'claude', 'netflix'],
+                columns: compact ? 2 : 4, showIp: !compact, showRegion: compact,
+                showIcon: !compact, gap: 10, iconSize: 18, fontSize: 13
+            }), ui.spacer())]
+        }
+    })"#,
+    )
+    .unwrap();
+    let plugin = crate::themes::inspect(&file).unwrap();
+    s.themes
+        .saved(Arc::new(crate::themes::Store::default().select(&plugin)));
+    let (client, mut actions) = crate::engine::service::Client::capture();
+    s.client.replace(Some(client));
+    let handle = spawn(async move {
+        use Target::*;
+        let mut batch = 0;
+        while let Some((action, _)) = actions.recv().await {
+            let Action::Probe(request) = action else {
+                continue;
+            };
+            batch += 1;
+            match batch {
+                1 => assert_eq!(
+                    request.targets,
+                    [Exit, GitHub, YouTube, ChatGpt, Claude, Netflix]
+                ),
+                2 => assert_eq!(request.targets, [Spotify]),
+                3 => assert_eq!(
+                    request.targets,
+                    [Discord, Bilibili, Google, Gemini, Disney, Prime, TikTok]
+                ),
+                _ => panic!("redundant probes"),
+            }
+            for t in request.targets {
+                let tw = matches!(t, Exit | Spotify);
+                let report = Report {
+                    support: Support::Reachable,
+                    country: Some(if tw { "TW" } else { "JP" }.into()),
+                    ip: Some(if tw { "192.0.2.1" } else { "192.0.2.2" }.parse().unwrap()),
+                    score: (t == Exit).then_some(100),
+                    ..Default::default()
+                };
+                s.receive(Event::Probe(request.id, t, report));
+            }
+        }
+    });
+    cleanup(move || handle.cancel());
+    on_key("f5", move |_| s.receive(Event::Summary(Default::default())));
+    s.goto(Page::Overview);
+    crate::window(s)
+}
+
+#[test]
+fn service_layout_follows_visible_cards_and_reuses_cached_probes() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<ServiceLayoutFixture>(),
+        nsh_core::platform::Os::MacOs,
+        1120.,
+        740.,
+    );
+    app.wait_for("台湾")?;
+    app.wait_for("0% 极度纯净")?;
+    app.wait_for("192.0.2.2")?;
+    let flag = "label:台湾旗";
+    let item = app.screen().layout(flag)?.unwrap();
+    assert!(!item.clipped && !item.hidden && item.bounds.size.width.0 > 0.);
+    assert!(!app.shows("🇯🇵  192.0.2.2"));
+    let bounds = |app: &Headless, name: &str| {
+        app.screen()
+            .layout(&format!("label:查看 {name} 服务状态"))
+            .unwrap()
+            .unwrap()
+            .bounds
+    };
+    let first = bounds(&app, "GitHub");
+    let fourth = bounds(&app, "Claude");
+    let last = bounds(&app, "Netflix");
+    assert_eq!(first.origin.y, fourth.origin.y);
+    assert!(fourth.origin.x > first.origin.x && last.origin.y > first.origin.y);
+    assert_eq!(first.origin.x, last.origin.x);
+    assert!((first.size.width.0 - last.size.width.0).abs() <= 1.);
+    app.set_viewport(size(px(892.), px(600.)))?;
+    app.press_key("f5")?;
+    app.wait_for("台湾")?;
+    assert_eq!(app.screen().count(flag)?, 2);
+    assert!(!app.shows("192.0.2.2") && !app.shows("Claude"));
+    assert!(bounds(&app, "Spotify").origin.y > bounds(&app, "GitHub").origin.y);
+    app.press("label:查看全部服务")?;
+    app.wait_for("role:dialog")?;
+    app.wait_for("TikTok")?;
+    app.wait_for("192.0.2.2")?;
+    app.wait_for_gone("检测中", Duration::from_secs(2))?;
+    app.wait_for(flag)?;
+    assert!(!app.shows("🇹🇼 台湾"));
     Ok(())
 }

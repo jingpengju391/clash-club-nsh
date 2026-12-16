@@ -1,7 +1,7 @@
 use super::{displays::scaled, *};
 use crate::{
     engine::probe::{Network, Report, Request, Support, Target},
-    themes::Slot,
+    themes::ServiceLayout,
 };
 use nsh_core::element::ImageSrc;
 use std::{
@@ -9,7 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const SHOWN: usize = 4;
+pub(super) static DEFAULT_LAYOUT: std::sync::LazyLock<ServiceLayout> =
+    std::sync::LazyLock::new(ServiceLayout::default);
 
 fn service_icon(target: Target) -> Svg {
     use Target::*;
@@ -91,12 +92,6 @@ impl Results {
     fn due(&self) -> bool {
         self.started
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(300))
-    }
-
-    pub fn needs_check(&self) -> bool {
-        // A theme may reveal another slot on resize or after a preference
-        // changes, before the current batch reaches its five-minute expiry.
-        self.due() || self.reports.len() + self.pending.len() < SHOWN + 1
     }
 
     pub(super) fn exit_node(&self) -> Option<String> {
@@ -187,57 +182,50 @@ impl State {
             return;
         };
         let Some(pid) = status.pid else { return };
-        let slots = self.themes.current(|p| {
-            let has = |name| {
-                p.layouts.as_ref().is_some_and(|layouts| {
-                    layouts
-                        .at(dashboard::compact(self))
-                        .iter()
-                        .any(|w| dashboard::visible_slot(self, w, name))
-                })
-            };
-            (has(Slot::Exit), has(Slot::Services))
+        let mut targets = Vec::new();
+        self.themes.current(|p| {
+            if let Some(layouts) = &p.layouts {
+                for widget in layouts.at(dashboard::compact(self)) {
+                    dashboard::visible_probes(self, widget, &mut targets);
+                }
+            }
         });
-        if !slots.0 && !slots.1 {
+        if targets.is_empty() {
             return;
         }
-        let full = self
+        if self
             .panel
-            .with_untracked(|p| matches!(p, Some(Panel::Services)));
+            .with_untracked(|p| matches!(p, Some(Panel::Services)))
+        {
+            targets.clear();
+            targets.push(Target::Exit);
+            targets.extend(Target::SERVICES);
+        }
         let selection = self
             .routes
             .with_untracked(|v| v.as_ref().map(|v| v.selection));
-        let mut results = self.probes.get_untracked();
-        if refresh || results.selection != selection || results.due() {
-            results = Results {
-                selection,
-                started: Some(Instant::now()),
-                ..Default::default()
-            };
-        }
-        let count = if full {
-            Target::SERVICES.len()
-        } else if slots.1 {
-            SHOWN
-        } else {
-            0
-        };
-        let targets: Vec<_> = (slots.0 || full)
-            .then_some(Target::Exit)
-            .into_iter()
-            .chain(Target::SERVICES.into_iter().take(count))
-            .filter(|t| !results.reports.contains_key(t) && results.pending.insert(*t))
-            .collect();
-        if targets.is_empty() {
-            if results.id == 0 && !results.reports.is_empty() {
-                results.id = self.feedback.next();
-                self.probes.set(results);
+        // Wide and compact layouts can show different services with the same count.
+        let Some(mut results) = self.probes.with_untracked(|v| {
+            if refresh || v.selection != selection || v.due() {
+                return Some(Results {
+                    selection,
+                    started: Some(Instant::now()),
+                    ..Default::default()
+                });
             }
+            targets.retain(|t| !v.reports.contains_key(t) && !v.pending.contains(t));
+            (!targets.is_empty() || v.id == 0).then(|| v.clone())
+        }) else {
             return;
-        }
+        };
         if results.id == 0 {
             results.id = self.feedback.next();
         }
+        if targets.is_empty() {
+            self.probes.set(results);
+            return;
+        }
+        results.pending.extend(targets.iter().copied());
         let request = Request {
             id: results.id,
             targets,
@@ -561,13 +549,20 @@ impl Row {
         }
     }
 
-    fn caption(&self) -> String {
+    fn caption(&self, show_ip: bool, show_region: bool) -> String {
+        if !show_ip {
+            return if self.region.is_empty() {
+                "—".into()
+            } else {
+                self.region.clone()
+            };
+        }
         let value = if self.ip == "未返回 IP" && !self.node.is_empty() {
             &self.node
         } else {
             &self.ip
         };
-        if self.region.is_empty() {
+        if !show_region || self.region.is_empty() {
             return value.clone();
         }
         let flag = self.region.split_once(' ').map_or("", |v| v.0);
@@ -575,10 +570,20 @@ impl Row {
     }
 }
 
-fn tile(s: State, target: Target) -> View {
+fn tile(s: State, target: Target, layout: &ServiceLayout) -> View {
     let data = computed(move || Row::read(s, target));
     let name = target.name();
-    control(format!("查看 {name} 服务状态"), move || {
+    let (show_ip, show_region) = (layout.show_ip, layout.show_region);
+    let font = layout.font_size;
+    let mut title = row().gap(px(5.));
+    if layout.show_icon {
+        let size = layout.icon_size;
+        title = title.child(
+            service_icon(target)
+                .size(move || size.map_or_else(|| scaled(0.016, 17., 24.), |n| px(n as f32))),
+        );
+    }
+    let tile = control(format!("查看 {name} 服务状态"), move || {
         s.open_services()
     })
     .min_w(px(0.))
@@ -590,12 +595,12 @@ fn tile(s: State, target: Target) -> View {
     .bg(surface())
     .hover(|v| v.bg(hover()))
     .child(
-        row()
-            .gap(px(5.))
-            .child(service_icon(target).size(|| scaled(0.016, 17., 24.)))
+        title
             .child(
                 heading(name)
-                    .text_size(|| scaled(0.0125, 13., 19.))
+                    .text_size(move || {
+                        font.map_or_else(|| scaled(0.0125, 13., 19.), |n| px(n as f32))
+                    })
                     .min_w(px(0.))
                     .flex_1()
                     .truncate(),
@@ -604,22 +609,29 @@ fn tile(s: State, target: Target) -> View {
                 label(move || data.with(|v| v.status))
                     .text_color(move || data.with(Row::color))
                     .transition_colors()
-                    .text_size(|| scaled(0.011, 11., 16.)),
+                    .text_size(move || {
+                        font.map_or_else(|| scaled(0.011, 11., 16.), |n| px(n as f32))
+                    }),
             ),
-    )
-    .child(
-        secondary(move || data.with(Row::caption))
-            .text_size(|| scaled(0.0115, 12., 17.))
-            .truncate(),
-    )
+    );
+    if !show_ip && !show_region {
+        return tile;
+    }
+    tile.child(regional_label(
+        move || data.with(|v| v.caption(show_ip, show_region)),
+        move || font.map_or_else(|| scaled(0.0115, 12., 17.), |n| px(n as f32)),
+        secondary,
+    ))
 }
 
 fn cannot_refresh(s: State) -> bool {
     s.probe_unavailable().is_some() || s.probes.with(|v| !v.pending.is_empty())
 }
 
-pub(super) fn card(s: State) -> View {
-    let mut block = view().flex_grow(1.).gap(|| scaled(0.007, 7., 12.)).child(
+pub(super) fn card(s: State, layout: &ServiceLayout) -> View {
+    let gap = layout.gap;
+    let spacing = move || gap.map_or_else(|| scaled(0.007, 7., 12.), |n| px(n as f32));
+    let block = view().min_w(px(0.)).flex_grow(1.).gap(spacing).child(
         row()
             .gap(px(6.))
             .child(heading("服务状态").text_size(|| scaled(0.014, 14., 21.)))
@@ -641,16 +653,16 @@ pub(super) fn card(s: State) -> View {
                     .child(icon("M9 5l7 7-7 7", 14., accent())),
             ),
     );
-    for pair in Target::SERVICES[..SHOWN].chunks(2) {
-        block = block.child(
-            row()
-                .items_stretch()
-                .flex_grow(1.)
-                .gap(|| scaled(0.007, 7., 12.))
-                .children(pair.iter().map(|&target| tile(s, target))),
-        );
-    }
-    block
+    let columns = usize::from(layout.columns).min(layout.items.len());
+    block.child(
+        view()
+            .grid()
+            .grid_cols(columns as u16)
+            .items_stretch()
+            .flex_grow(1.)
+            .gap(spacing)
+            .children(layout.items.iter().map(|&target| tile(s, target, layout))),
+    )
 }
 
 pub(in crate::ui) fn service_panel(s: State) -> View {

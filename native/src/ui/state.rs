@@ -538,10 +538,7 @@ impl State {
                 // A settings-only revision does not produce a new Routes event.
                 // Reuse the visible dashboard heartbeat for expiry, with no timer
                 // or traffic while the window is closed or minimized.
-                if self.viewing(Page::Overview)
-                    && self.probes.with_untracked(themes::Results::needs_check)
-                    && self.needs_routes()
-                {
+                if self.viewing(Page::Overview) && self.needs_routes() {
                     untracked(|| self.check_services(false));
                 }
             }
