@@ -112,8 +112,8 @@ pub(crate) fn tray(s: State) {
     let icon = logo(true);
     effect(move || {
         let running = s.running();
-        let proxy = s.system_proxy();
-        let tun = s.tun();
+        let proxy = s.switch_on(Page::Proxy);
+        let tun = s.switch_on(Page::Tun);
         let speed = if s.tray_speed.get() && running {
             let v = s.speed.get();
             Some(TrayTitleRun::new(format!(

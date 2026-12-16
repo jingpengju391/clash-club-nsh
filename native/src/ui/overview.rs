@@ -240,7 +240,7 @@ pub(super) fn controls(s: State) -> View {
                     "使用混合端口",
                     toggle(
                         "切换系统代理",
-                        move || s.system_proxy(),
+                        move || s.switch_on(Page::Proxy),
                         move || s.toggle_proxy(),
                     )
                     .disabled(move || s.feedback.switch_pending(Page::Proxy)),
@@ -250,7 +250,7 @@ pub(super) fn controls(s: State) -> View {
                     "TUN · 接管系统路由",
                     toggle(
                         "切换虚拟网卡",
-                        move || s.tun(),
+                        move || s.switch_on(Page::Tun),
                         move || super::settings::toggle_tun(s),
                     )
                     .disabled(move || s.feedback.switch_pending(Page::Tun)),

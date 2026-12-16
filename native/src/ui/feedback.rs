@@ -16,7 +16,7 @@ pub(super) enum Intent {
     Update(Kind, String),
     Remove(String),
     Restore,
-    Core(Page, &'static str, &'static str),
+    Core(Page, &'static str, &'static str, Option<bool>),
     Check,
     Load(Page),
     Test,
@@ -51,18 +51,22 @@ impl Intent {
             A::SelectProxy(group, node) => Self::Proxy(group.clone(), node.clone()),
             A::ToggleRule(id, disabled) => Self::Rule(*id, *disabled),
             A::UndoRemoval(_) => Self::Restore,
-            A::Start => Self::Core(Page::Core, "启动内核", "正在启动内核…"),
-            A::SystemProxy(true) => Self::Core(Page::Proxy, "开启代理", "正在开启系统代理…"),
-            A::SystemProxy(false) => Self::Core(Page::Proxy, "关闭代理", "正在关闭系统代理…"),
-            A::Tun(true) => Self::Core(Page::Tun, "开启网卡", "正在开启虚拟网卡…"),
-            A::Tun(false) => Self::Core(Page::Tun, "关闭网卡", "正在关闭虚拟网卡…"),
+            A::Start => Self::Core(Page::Core, "启动内核", "正在启动内核…", None),
+            A::SystemProxy(true) => {
+                Self::Core(Page::Proxy, "开启代理", "正在开启系统代理…", Some(true))
+            }
+            A::SystemProxy(false) => {
+                Self::Core(Page::Proxy, "关闭代理", "正在关闭系统代理…", Some(false))
+            }
+            A::Tun(true) => Self::Core(Page::Tun, "开启网卡", "正在开启虚拟网卡…", Some(true)),
+            A::Tun(false) => Self::Core(Page::Tun, "关闭网卡", "正在关闭虚拟网卡…", Some(false)),
             #[cfg(target_os = "macos")]
             A::AuthorizeSmart { enable_tun: true } => {
-                Self::Core(Page::Tun, "授权网卡", "正在授权虚拟网卡…")
+                Self::Core(Page::Tun, "授权网卡", "正在授权虚拟网卡…", Some(true))
             }
-            A::Restart => Self::Core(Page::Core, "重启内核", "正在重启内核…"),
-            A::Stop => Self::Core(Page::Core, "停止内核", "正在停止内核…"),
-            A::Reload => Self::Core(Page::Core, "重载配置", "正在重载配置…"),
+            A::Restart => Self::Core(Page::Core, "重启内核", "正在重启内核…", None),
+            A::Stop => Self::Core(Page::Core, "停止内核", "正在停止内核…", None),
+            A::Reload => Self::Core(Page::Core, "重载配置", "正在重载配置…", None),
             A::Check => Self::Check,
             A::View(Some(
                 page @ (Page::Proxies | Page::Providers | Page::Rules | Page::Traffic),
@@ -87,7 +91,7 @@ impl Intent {
             Self::Update(..) => "正在更新配置…",
             Self::Remove(_) => "正在删除…",
             Self::Restore => "正在恢复…",
-            Self::Core(_, _, message) => message,
+            Self::Core(_, _, message, _) => message,
             Self::Check => "正在检查配置…",
             Self::Load(_) => "正在加载…",
             Self::Test => "正在测速…",
@@ -183,12 +187,39 @@ impl Feedback {
         self.has(|i| matches!(i, Intent::Core(page, ..) if *page == target || *page == Page::Core))
     }
 
+    fn switch_target(self, page: Page) -> Option<bool> {
+        self.find(|i| match i {
+            Intent::Core(p, _, _, target) if *p == page => *target,
+            _ => None,
+        })
+    }
+
+    pub fn switch_progress(self, page: Page) -> &'static str {
+        let Some(on) = self.switch_target(page) else {
+            return "";
+        };
+        if self.pending.with(|v| {
+            v.iter()
+                .find_map(|(_, intent)| match intent {
+                    Intent::Core(p, ..) => Some(*p != page),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        }) {
+            "排队中"
+        } else if on {
+            "开启中"
+        } else {
+            "关闭中"
+        }
+    }
+
     // Network changes run in dispatch order. A queued switch must not
     // replace the progress of the operation still owning the core.
     fn current_core(self) -> Option<(u64, &'static str, &'static str)> {
         self.pending.with(|v| {
             v.iter().find_map(|(id, intent)| match intent {
-                Intent::Core(_, title, message) => Some((*id, *title, *message)),
+                Intent::Core(_, title, message, _) => Some((*id, *title, *message)),
                 _ => None,
             })
         })
@@ -251,6 +282,18 @@ impl Feedback {
 }
 
 impl State {
+    // Only the switch thumb follows the request. Actions and configuration
+    // continue to read the last status confirmed by the engine.
+    pub fn switch_on(self, page: Page) -> bool {
+        self.feedback
+            .switch_target(page)
+            .unwrap_or_else(|| match page {
+                Page::Proxy => self.system_proxy(),
+                Page::Tun => self.tun(),
+                _ => false,
+            })
+    }
+
     pub(super) fn completed(self, id: u64, result: Result<(), String>) {
         let f = self.feedback;
         let mut done = None;

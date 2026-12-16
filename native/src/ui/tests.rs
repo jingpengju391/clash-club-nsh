@@ -616,13 +616,37 @@ fn network_switches_queue_independently_in_click_order() -> Result<(), String> {
         (proxy, tun, "关闭代理", "关闭网卡", "f5"),
     ] {
         app.press(first)?;
+        let expected = if title == "关闭代理" {
+            nsh_core::Checked::False
+        } else {
+            nsh_core::Checked::True
+        };
+        assert_eq!(
+            app.screen().accessibility_state(first)?.checked,
+            Some(expected)
+        );
         assert!(!app.screen().enabled(first)? && app.screen().enabled(second)?);
         app.press(second)?;
+        assert_eq!(
+            app.screen().accessibility_state(second)?.checked,
+            Some(expected)
+        );
+        app.wait_for("排队中")?;
         assert!(!app.screen().enabled(first)? && !app.screen().enabled(second)?);
         app.wait_for(title)?;
         app.press_key("f7")?; // Other entry points cannot enqueue duplicates or a stop.
         app.press_key(finish)?;
         app.wait_for(next)?;
+        if finish == "f6" {
+            assert_eq!(
+                app.screen().accessibility_state(first)?.checked,
+                Some(nsh_core::Checked::False)
+            );
+            assert_eq!(
+                app.screen().accessibility_state(second)?.checked,
+                Some(nsh_core::Checked::True)
+            );
+        }
         assert!(app.screen().enabled(first)? && !app.screen().enabled(second)?);
         app.press_key(finish)?;
         app.wait_for("运行中")?;

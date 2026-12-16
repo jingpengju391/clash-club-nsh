@@ -34,8 +34,8 @@ fn toggle(s: State, page: Page, title: &'static str) -> View {
         _ => "",
     };
     let active = move || match page {
-        Proxy => s.system_proxy(),
-        Tun => s.tun(),
+        Proxy => s.switch_on(Page::Proxy),
+        Tun => s.switch_on(Page::Tun),
         _ => s.config().is_some_and(|c| c.app[key] == true),
     };
     let toggle = move || match page {

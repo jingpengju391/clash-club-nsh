@@ -303,7 +303,7 @@ pub(super) fn slot(s: State, name: Slot) -> View {
                 row().child(label("系统代理")).child(spacer()).child(
                     toggle(
                         "切换系统代理",
-                        move || s.system_proxy(),
+                        move || s.switch_on(Page::Proxy),
                         move || s.toggle_proxy(),
                     )
                     .disabled(move || s.feedback.switch_pending(Page::Proxy)),
@@ -313,7 +313,7 @@ pub(super) fn slot(s: State, name: Slot) -> View {
                 row().child(label("虚拟网卡")).child(spacer()).child(
                     toggle(
                         "切换虚拟网卡",
-                        move || s.tun(),
+                        move || s.switch_on(Page::Tun),
                         move || settings::toggle_tun(s),
                     )
                     .disabled(move || s.feedback.switch_pending(Page::Tun)),

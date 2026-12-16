@@ -141,11 +141,13 @@ pub(super) fn engine(s: State) -> View {
 }
 
 fn switch(
+    s: State,
+    page: Page,
     title: &'static str,
     path: &'static str,
-    enabled: impl Fn() -> bool + Copy + 'static,
     click: impl Fn() + 'static,
 ) -> View {
+    let enabled = move || s.switch_on(page);
     control(format!("切换{title}"), click)
         .role(AccessibilityRole::Switch)
         .accessibility_state(move || switch_state(enabled()))
@@ -161,6 +163,7 @@ fn switch(
                 .font_weight(FontWeight::SEMIBOLD),
         )
         .child(spacer())
+        .child(secondary(move || s.feedback.switch_progress(page)).text_size(px(12.)))
         .child(switch_track(
             enabled,
             (46., 24., 20.),
@@ -176,9 +179,10 @@ pub(super) fn network(s: State) -> View {
         .gap(px(3.))
         .child(
             switch(
+                s,
+                Page::Proxy,
                 "系统代理",
                 "M3 4h18v13H3zM7 21h10",
-                move || s.system_proxy(),
                 move || s.toggle_proxy(),
             )
             .disabled(move || s.feedback.switch_pending(Page::Proxy))
@@ -186,9 +190,10 @@ pub(super) fn network(s: State) -> View {
         )
         .child(
             switch(
+                s,
+                Page::Tun,
                 "虚拟网卡",
                 "M2 5h20v13h-5l-1 3H8l-1-3H2zM6 10h1m4 0h1m4 0h1",
-                move || s.tun(),
                 move || settings::toggle_tun(s),
             )
             .disabled(move || s.feedback.switch_pending(Page::Tun)),
