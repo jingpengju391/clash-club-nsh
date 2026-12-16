@@ -502,10 +502,18 @@ pub(super) fn rail_view(s: State) -> View {
     use Page::*;
     let brand = row()
         .window_drag(true)
-        .h(|| px(if compact() { 48. } else { 56. }))
+        .h(|| {
+            px(if os() == nsh_core::platform::Os::MacOs {
+                TITLE_BAR_HEIGHT
+            } else if compact() {
+                48.
+            } else {
+                56.
+            })
+        })
         .flex_shrink_0()
         .gap(px(8.))
-        .pl(px(if cfg!(target_os = "macos") { 77. } else { 18. }))
+        .pl(title_bar_padding)
         .child(image(logo(false)).size(px(26.)).rounded(px(7.)))
         .child(
             heading("Clash Party")

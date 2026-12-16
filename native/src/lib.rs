@@ -63,8 +63,7 @@ fn window(state: ui::State) -> impl IntoElement {
     if cfg!(target_os = "macos") {
         let mut bar = TitleBarOptions::default();
         bar.style = TitleBarStyle::Hidden;
-        bar.height = Some(px(38.));
-        bar.controls_offset = Some(point(px(17.), px(14.)));
+        bar.height = Some(px(ui::TITLE_BAR_HEIGHT));
         attrs.title_bar = Some(bar);
     }
     app_window()

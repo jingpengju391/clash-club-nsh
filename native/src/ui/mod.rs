@@ -33,6 +33,17 @@ pub(crate) use state::State;
 use style::*;
 use transitions::{Entrance, Indicator};
 
+pub(crate) const TITLE_BAR_HEIGHT: f32 = 58.;
+
+fn title_bar_padding() -> Points {
+    if os() == nsh_core::platform::Os::MacOs {
+        // NSH includes 8 pt beyond the green button and updates the inset in full screen.
+        let inset = nsh_core::element::desktop::title_bar().left.0;
+        return px((inset + 10.).max(18.));
+    }
+    px(18.)
+}
+
 impl Page {
     pub(super) fn title(self) -> &'static str {
         match self {

@@ -251,7 +251,7 @@ pub(super) fn compact(s: State) -> bool {
         0.
     };
     frame::compact()
-        || (s.themes.full_bleed() && window().height.0 < frame::TOP_HEIGHT + preview + 605.)
+        || (s.themes.full_bleed() && window().height.0 < TITLE_BAR_HEIGHT + preview + 605.)
 }
 
 pub(in crate::ui) fn overview(s: State) -> View {

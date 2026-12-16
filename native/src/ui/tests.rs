@@ -302,6 +302,54 @@ fn sunset_state() -> State {
     s
 }
 
+#[test]
+fn macos_title_bar_centers_the_brand_and_tracks_the_window_controls() -> Result<(), String> {
+    use nsh_core::{Edges, EventKind, EventPayload, ROOT_ID, desktop::WindowEvent};
+    let mut app = fixture_on(
+        Root::of::<ThemePagesFixture>(),
+        nsh_core::platform::Os::MacOs,
+        892.,
+        600.,
+    );
+    app.wait_for("label:更多")?;
+    let window = app
+        .screen()
+        .layout_nodes()
+        .into_iter()
+        .find(|n| n.parent == ROOT_ID)
+        .unwrap()
+        .id;
+    for inset in [77., 85., 0., 77.] {
+        app.engine().control().dispatch_event(
+            window,
+            EventKind::Window,
+            EventPayload::Window(Box::new(WindowEvent::TitleBar(Edges {
+                top: px(TITLE_BAR_HEIGHT),
+                left: px(inset),
+                ..Default::default()
+            }))),
+        );
+        app.settle();
+        let brand = app.screen().layout("Clash Party")?.unwrap();
+        let bounds = brand.bounds;
+        let center = bounds.origin.y.0 + bounds.size.height.0 / 2.;
+        assert!((center - TITLE_BAR_HEIGHT / 2.).abs() <= 1., "{brand:?}");
+        // The 27 pt logo and 8 pt gap precede the title.
+        let logo = bounds.origin.x.0 - 35.;
+        assert!(
+            (logo - (inset + 10.).max(18.)).abs() <= 1.,
+            "{inset}: {brand:?}"
+        );
+        let first = app.screen().layout("label:网络概览")?.unwrap();
+        assert!(bounds.origin.x + bounds.size.width < first.bounds.origin.x);
+        for label in ["更多", "应用设置", "命令面板"] {
+            let item = app.screen().layout(&format!("label:{label}"))?.unwrap();
+            assert!(!item.hidden && !item.clipped, "{item:?}");
+        }
+    }
+    Ok(())
+}
+
 #[component]
 fn ThemePagesFixture() -> impl IntoElement {
     saving_theme_window(sunset_state(), false)

@@ -1,8 +1,6 @@
 use super::*;
 use crate::themes::{Nav, Slot, Widget};
 
-pub(super) const TOP_HEIGHT: f32 = 58.;
-
 pub(super) fn compact() -> bool {
     window().width.0 < 1050.
 }
@@ -17,13 +15,9 @@ pub(in crate::ui) fn workspace(s: State) -> Option<View> {
     // route back to the store even if a plugin mis-sizes its body.
     let top = row()
         .window_drag(true)
-        .h(px(TOP_HEIGHT))
+        .h(px(TITLE_BAR_HEIGHT))
         .flex_shrink_0()
-        .pl(px(if os() == nsh_core::platform::Os::MacOs {
-            78.
-        } else {
-            18.
-        }))
+        .pl(title_bar_padding)
         .pr(px(15.))
         .bg(surface())
         .border_b_1()
