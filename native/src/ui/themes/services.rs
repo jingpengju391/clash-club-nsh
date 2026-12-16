@@ -265,6 +265,40 @@ fn flag(country: &str) -> String {
         .collect()
 }
 
+// Some system emoji fonts draw the TW sequence as a crossed box.
+const TW_PREFIX: &str = "🇹🇼 ";
+
+fn regional_label(
+    text: impl Fn() -> String + 'static,
+    size: impl Fn() -> Points + Copy + 'static,
+    style: fn(String) -> Text,
+) -> View {
+    dynamic_view(move || {
+        let text = text();
+        let mut line = row().gap(px(5.)).min_w(px(0.));
+        let value = if let Some(rest) = text.strip_prefix(TW_PREFIX) {
+            line = line.child(
+                svg(ImageSrc::svg_markup(include_str!("../../../assets/tw.svg")))
+                    .label("台湾旗")
+                    .flex_shrink_0()
+                    .w(move || px(size().0 * 1.2))
+                    .h(move || px(size().0 * 0.8)),
+            );
+            rest.trim_start().to_owned()
+        } else {
+            text
+        };
+        line.child(
+            style(value)
+                .flex_1()
+                .min_w(px(0.))
+                .text_size(size)
+                .truncate(),
+        )
+    })
+    .min_w(px(0.))
+}
+
 fn place(code: &str) -> &str {
     match code {
         "US" => "美国",
@@ -300,54 +334,125 @@ fn place(code: &str) -> &str {
     }
 }
 
-fn attributes(r: &Report) -> String {
-    let mut parts = Vec::new();
-    if let Some(code) = &r.country {
-        parts.push(format!("{} {}", flag(code), place(code)));
-    }
-    if let Some(kind) = r.network {
-        parts.push(
-            match kind {
-                Network::Business => "商业网络",
-                Network::Hosting => "机房网络",
-                Network::Residential => "住宅网络",
-                Network::Mobile => "移动网络",
-            }
-            .to_owned(),
-        );
-    }
-    if let Some(score) = r.score {
-        let level = match score {
-            80.. => "良好",
-            50.. => "一般",
-            _ => "有风险",
-        };
-        parts.push(format!("{level} {score}"));
-    }
-    if parts.is_empty() {
-        "出口属性未知".into()
-    } else {
-        parts.join(" · ")
+fn locality(name: &str) -> &str {
+    match name {
+        "Beijing" => "北京",
+        "Shanghai" => "上海",
+        "Chongqing" => "重庆",
+        "Tianjin" => "天津",
+        "Guangdong" => "广东",
+        "Shenzhen" => "深圳",
+        "Guangzhou" => "广州",
+        "Dongguan" => "东莞",
+        "Foshan" => "佛山",
+        "Zhejiang" => "浙江",
+        "Hangzhou" => "杭州",
+        "Jiangsu" => "江苏",
+        "Nanjing" => "南京",
+        "Suzhou" => "苏州",
+        "Fujian" => "福建",
+        "Xiamen" => "厦门",
+        "Sichuan" => "四川",
+        "Chengdu" => "成都",
+        "Hong Kong" => "香港",
+        "Taipei" | "Taipei City" => "台北",
+        "Singapore" => "新加坡",
+        "Tokyo" => "东京",
+        "Osaka" => "大阪",
+        "Seoul" => "首尔",
+        "Los Angeles" => "洛杉矶",
+        "San Jose" => "圣何塞",
+        "New York" | "New York City" => "纽约",
+        "California" => "加利福尼亚",
+        other => other,
     }
 }
 
-fn exit_info(s: State) -> (String, String) {
+fn location(r: &Report) -> String {
+    let mut parts = Vec::new();
+    if let Some(code) = r.country.as_deref() {
+        parts.push(place(code));
+    }
+    for name in [r.region.as_deref(), r.city.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(locality)
+    {
+        if !parts.contains(&name) {
+            parts.push(name);
+        }
+    }
+    let name = parts.join(" · ");
+    match &r.country {
+        Some(code) => format!("{} {name}", flag(code)),
+        None if name.is_empty() => "出口位置未知".into(),
+        None => name,
+    }
+}
+
+fn network_name(kind: Network) -> &'static str {
+    match kind {
+        Network::Business => "商业网络",
+        Network::Hosting => "机房网络",
+        Network::Residential => "住宅网络",
+        Network::Mobile => "移动网络",
+    }
+}
+
+fn exit_risk(quality: u8) -> (String, u32) {
+    let risk = 100u8.saturating_sub(quality);
+    let (level, color) = match risk {
+        0..15 => ("极度纯净", 0x166534ff),
+        15..25 => ("纯净", 0x269444ff),
+        25..40 => ("中性", 0x9acb19ff),
+        40..50 => ("轻度风险", 0xeab308ff),
+        50..70 => ("中度风险", 0xf97316ff),
+        _ => ("极度风险", 0xdc2626ff),
+    };
+    (format!("{risk}% {level}"), color)
+}
+
+fn with_risk(line: View, score: Option<u8>) -> View {
+    let Some(quality) = score else { return line };
+    let (text, color) = exit_risk(quality);
+    let bg = Hsla::from(rgba(color));
+    line.child(
+        view()
+            .flex_shrink_0()
+            .rounded(px(5.))
+            .px(px(6.))
+            .py(px(2.))
+            .bg(bg)
+            .child(
+                label(text)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(|| scaled(0.0115, 11., 16.))
+                    .text_color(bg.readable_text()),
+            ),
+    )
+}
+
+fn exit_info(s: State) -> (String, Option<String>, Option<u8>) {
     if let Some(reason) = s.probe_unavailable() {
-        return (reason.to_owned(), "查看代理组".into());
+        return (reason.to_owned(), None, None);
     }
     s.probes.with(|v| {
         if let Some(r) = v.get(Target::Exit) {
             if let Some(ip) = r.ip {
-                return (attributes(r), ip.to_string());
+                let detail = match r.network {
+                    Some(kind) => format!("{} · {ip}", network_name(kind)),
+                    None => ip.to_string(),
+                };
+                return (location(r), Some(detail), r.score);
             }
-            return ("出口查询失败".into(), "查看代理组".into());
+            return ("出口查询失败".into(), None, None);
         }
         let status = if v.pending.contains(&Target::Exit) {
             "正在查询出口…"
         } else {
             "等待检测"
         };
-        (status.into(), "查看代理组".into())
+        (status.into(), None, None)
     })
 }
 
@@ -364,16 +469,21 @@ pub(super) fn exit(s: State) -> View {
                 .min_w(px(0.))
                 .flex_1()
                 .gap(px(2.))
+                .child(dynamic_view(move || {
+                    let (name, _, score) = info.get();
+                    let line = row().gap(px(7.)).child(regional_label(
+                        move || name.clone(),
+                        || scaled(0.0145, 14., 22.),
+                        heading,
+                    ));
+                    with_risk(line, score)
+                }))
                 .child(
-                    heading(move || info.with(|v| v.0.clone()))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(|| scaled(0.0145, 14., 22.))
-                        .truncate(),
-                )
-                .child(
-                    secondary(move || info.with(|v| v.1.clone()))
-                        .text_size(|| scaled(0.012, 12., 18.))
-                        .truncate(),
+                    secondary(move || {
+                        info.with(|v| v.1.as_deref().unwrap_or("查看代理组").to_owned())
+                    })
+                    .text_size(|| scaled(0.012, 12., 18.))
+                    .truncate(),
                 ),
         )
         .child(icon("M4 7h16l-4-4M20 17H4l4 4", 19., ink()))
@@ -563,9 +673,8 @@ pub(in crate::ui) fn service_panel(s: State) -> View {
                         .transition_colors(),
                 )
                 .child(
-                    label(move || data.with(|v| v.region.clone()))
-                        .w(px(98.))
-                        .truncate(),
+                    regional_label(move || data.with(|v| v.region.clone()), || px(13.), label)
+                        .w(px(98.)),
                 )
                 .child(
                     label(move || data.with(|v| v.ip.clone()))
@@ -588,13 +697,17 @@ pub(in crate::ui) fn service_panel(s: State) -> View {
             .flex_1()
             .min_h(px(0.))
             .gap(px(10.))
-            .child(secondary(move || {
-                let (name, ip) = exit_info(s);
-                if ip.parse::<std::net::IpAddr>().is_ok() {
-                    format!("出口 IP   {ip}     {name}")
+            .child(dynamic_view(move || {
+                let (name, detail, score) = exit_info(s);
+                let text = if let Some(detail) = detail {
+                    format!(
+                        "出口 IP   {} · {detail}",
+                        name.trim_start_matches(TW_PREFIX)
+                    )
                 } else {
                     name
-                }
+                };
+                with_risk(row().child(secondary(text).min_w(px(0.)).truncate()), score)
             }))
             .child(
                 row()
@@ -620,6 +733,26 @@ pub(in crate::ui) fn service_panel(s: State) -> View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exit_risk_inverts_quality_and_uses_six_bands() {
+        for (risk, level) in [
+            (0, "极度纯净"),
+            (14, "极度纯净"),
+            (15, "纯净"),
+            (24, "纯净"),
+            (25, "中性"),
+            (39, "中性"),
+            (40, "轻度风险"),
+            (49, "轻度风险"),
+            (50, "中度风险"),
+            (69, "中度风险"),
+            (70, "极度风险"),
+            (100, "极度风险"),
+        ] {
+            assert_eq!(exit_risk(100 - risk).0, format!("{risk}% {level}"));
+        }
+    }
 
     #[test]
     fn service_addresses_are_scoped_to_route_country_and_generation() {

@@ -123,6 +123,8 @@ pub enum Network {
 pub struct Report {
     pub support: Support,
     pub country: Option<String>,
+    pub region: Option<String>,
+    pub city: Option<String>,
     pub ip: Option<IpAddr>,
     pub network: Option<Network>,
     pub score: Option<u8>,
@@ -323,13 +325,14 @@ async fn check(client: &Client, api: &Api, target: Target) -> Report {
             }
         }
         Target::Exit => {
-            if result.ip.is_none() {
-                result = query("https://api.ipquery.io/?format=json").await;
-            }
             if result.network.is_none() {
                 // A different HTTPS host can follow a different Smart route.
                 // Ask only about its own observed address, never send an IP as input.
                 let alternate = query("https://iplocate.io/api/lookup/").await;
+                result = parse::supplement(result, alternate);
+            }
+            if result.ip.is_none() || result.score.is_none() || result.country.is_none() {
+                let alternate = query("https://api.ipquery.io/?format=json").await;
                 result = parse::supplement(result, alternate);
             }
         }

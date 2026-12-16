@@ -1770,6 +1770,8 @@ fn ServicesFixture() -> impl IntoElement {
                     country: (!region.is_empty()).then(|| region.to_owned()),
                     ip: ip.parse().ok(),
                     node: (!node.is_empty()).then(|| node.to_owned()),
+                    region: (t == Target::Exit).then(|| "Tokyo".into()),
+                    city: (t == Target::Exit).then(|| "Tokyo".into()),
                     network: (t == Target::Exit).then_some(Network::Business),
                     score: (t == Target::Exit).then_some(90),
                 };
@@ -1796,7 +1798,8 @@ fn hovering_controls_does_not_add_floating_text() -> Result<(), String> {
     config.viewport = config.environment.window;
     config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
     let mut app = Headless::start(config).unwrap();
-    app.wait_for("🇯🇵 日本 · 商业网络 · 良好 90")?;
+    app.wait_for("🇯🇵 日本 · 东京")?;
+    app.wait_for("10% 极度纯净")?;
     app.pause_clock()?;
     app.run_for(Duration::from_secs(1))?;
     let before = app
@@ -1837,7 +1840,8 @@ fn sunset_shows_per_service_flags_addresses_and_refreshes_shared_results() -> Re
     app.wait_for(tile)?;
     app.wait_for(first)?;
     assert!(!app.shows("Offline") && !app.shows("本地配置"));
-    app.wait_for("🇯🇵 日本 · 商业网络 · 良好 90")?;
+    app.wait_for("🇯🇵 日本 · 东京")?;
+    app.wait_for("10% 极度纯净")?;
     app.wait_for("🇸🇬  203.0.113.32")?;
     app.wait_for("🇭🇰  192.0.2.90")?;
     for (width, height) in [(892., 600.), (1050., 600.), (1120., 740.), (1586., 992.)] {
@@ -1852,6 +1856,9 @@ fn sunset_shows_per_service_flags_addresses_and_refreshes_shared_results() -> Re
             "Bilibili",
             "label:查看 Bilibili 服务状态",
             "label:查看全部节点",
+            "🇯🇵 日本 · 东京",
+            "商业网络 · 192.0.2.8",
+            "10% 极度纯净",
             "Example A",
             first,
         ] {

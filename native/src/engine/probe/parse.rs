@@ -97,6 +97,16 @@ fn quality(risk: &Value, network: Option<Network>) -> Option<u8> {
     Some(score)
 }
 
+fn locality(value: &Value) -> Option<String> {
+    let text = value.as_str()?.trim();
+    (!text.is_empty()
+        && text.chars().count() <= 48
+        && text
+            .chars()
+            .all(|c| c.is_alphabetic() || " .-'’·".contains(c)))
+    .then(|| text.to_owned())
+}
+
 fn exit(data: &Value) -> Option<Report> {
     let addr = ip(data["ip"].as_str()?)?;
     let risk = ["risk", "privacy"]
@@ -114,21 +124,51 @@ fn exit(data: &Value) -> Option<Report> {
             .as_str()
             .or_else(|| data["country_code"].as_str())
             .and_then(country),
+        region: locality(&data["location"]["state"])
+            .or_else(|| locality(&data["subdivision"]))
+            .or_else(|| locality(&data["region"])),
+        city: locality(&data["location"]["city"]).or_else(|| locality(&data["city"])),
         node: None,
     })
 }
 
 pub(super) fn supplement(mut primary: Report, extra: Report) -> Report {
-    if primary.ip.is_none() && extra.ip.is_some() {
-        return extra;
+    if extra.ip.is_none() {
+        return primary;
     }
-    if primary.ip.is_some() && primary.ip == extra.ip && primary.network.is_none() {
-        primary.network = extra.network;
+    if primary.ip != extra.ip {
+        // A limited IP lookup can omit classification entirely. Use a complete
+        // alternative as a unit, never its city or ISP on the original IP.
+        return if primary.ip.is_none()
+            || (primary.network.is_none()
+                && primary.score.is_none()
+                && extra.country.is_some()
+                && extra.score.is_some())
+        {
+            extra
+        } else {
+            primary
+        };
+    }
+    if primary.country.is_none() || primary.country == extra.country {
         primary.country = primary.country.or(extra.country);
+        primary.region = primary.region.or(extra.region);
+        primary.city = primary.city.or(extra.city);
+    }
+    if primary.network.is_none() {
+        primary.network = extra.network;
         primary.score = primary
             .score
-            .map(|s| s.saturating_sub(network_penalty(extra.network)))
-            .or(extra.score);
+            .map(|s| s.saturating_sub(network_penalty(extra.network)));
+    }
+    if primary.score.is_none() && (primary.network == extra.network || extra.network.is_none()) {
+        primary.score = extra.score.map(|score| {
+            if extra.network.is_none() {
+                score.saturating_sub(network_penalty(primary.network))
+            } else {
+                score
+            }
+        });
     }
     primary
 }

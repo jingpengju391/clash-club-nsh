@@ -275,6 +275,36 @@ fn exit_quality_requires_observed_risk_flags_and_clamps_each_penalty() {
 }
 
 #[test]
+fn exit_uses_one_complete_location_and_isp_record() {
+    let lookup = |v: serde_json::Value| parse::response(Target::Exit, 200, &v.to_string());
+    let limited = lookup(json!({
+        "ip":"203.0.113.1", "company":"ISP", "region":"Guangdong", "city":"Shenzhen"
+    }));
+    assert_eq!(limited.region.as_deref(), Some("Guangdong"));
+    assert_eq!(limited.city.as_deref(), Some("Shenzhen"));
+    let complete = lookup(json!({
+        "ip":"2001:db8::1", "country_code":"CN", "subdivision":"Shanghai", "city":"Shanghai",
+        "company":{"type":"isp"}, "privacy":{"is_proxy":false,"is_vpn":false,"is_tor":false}
+    }));
+    assert_eq!(complete.network, Some(Network::Residential));
+    assert_eq!(complete.score, Some(100));
+    assert_eq!(complete.region.as_deref(), Some("Shanghai"));
+    assert_eq!(
+        parse::supplement(limited.clone(), complete.clone()),
+        complete
+    );
+    let nested = lookup(json!({
+        "ip":"203.0.113.1", "location":{"country_code":"CN", "state":"Guangdong", "city":"Guangzhou"},
+        "risk":{"is_proxy":false,"is_vpn":true,"is_tor":false}
+    }));
+    assert_eq!(nested.city.as_deref(), Some("Guangzhou"));
+    let same = parse::supplement(limited, nested);
+    assert_eq!(same.city.as_deref(), Some("Shenzhen"));
+    assert_eq!(same.score, Some(85));
+    assert_eq!(same.country.as_deref(), Some("CN"));
+}
+
+#[test]
 fn supplemental_exit_metadata_never_crosses_smart_egress_addresses() {
     let first = parse::response(
         Target::Exit,
