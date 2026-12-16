@@ -1609,6 +1609,12 @@ fn sunset_preview_keeps_navigation_and_services_in_view() -> Result<(), String> 
                     && delay.origin.y + delay.size.height <= apply.origin.y
             );
         }
+        for card in ["label:查看上传详情", "label:查看下载详情"] {
+            app.press(card)?;
+            app.wait_for("域名")?;
+            app.press("label:网络概览")?;
+            app.wait_for("label:查看 ChatGPT 服务状态")?;
+        }
         app.press("label:查看连接详情")?;
         app.wait_for("label:筛选")?;
         app.press("label:网络概览")?;
@@ -1727,9 +1733,71 @@ fn navigation_and_search_stay_interactive_during_transitions() -> Result<(), Str
     Ok(())
 }
 #[component]
+fn TrafficSessionFixture() -> impl IntoElement {
+    let s = sunset_state();
+    let snapshot = move || {
+        s.receive(Event::Summary(crate::engine::api::Summary {
+            upload_total: 1024,
+            download_total: 4096,
+            ..Default::default()
+        }))
+    };
+    snapshot();
+    for (key, pid) in [
+        ("f5", Some(1)),
+        ("f6", Some(2)),
+        ("f7", None),
+        ("f8", Some(3)),
+    ] {
+        on_key(key, move |_| {
+            let mut status = s.status.get_untracked().unwrap();
+            status.revision += 1;
+            status.pid = pid;
+            s.receive(Event::Ready(status));
+        });
+    }
+    on_key("f9", move |_| snapshot());
+    crate::window(s)
+}
+
+#[test]
+fn traffic_cards_only_count_the_current_core_session() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<TrafficSessionFixture>(),
+        nsh_core::platform::Os::MacOs,
+        1120.,
+        740.,
+    );
+    app.wait_for("本次累计 1.0 KiB")?;
+    app.press_key("f5")?;
+    app.wait_for("本次累计 4.0 KiB")?;
+    app.press_key("f6")?;
+    app.wait_for("本次累计 0 B")?;
+    assert_eq!(app.screen().count("本次累计 0 B")?, 2);
+    app.press_key("f9")?;
+    app.wait_for("本次累计 1.0 KiB")?;
+    app.press_key("f7")?;
+    app.wait_for("本次累计 —")?;
+    app.press_key("f8")?;
+    app.wait_for("本次累计 0 B")?;
+    assert_eq!(app.screen().count("本次累计 0 B")?, 2);
+    Ok(())
+}
+
+#[component]
 fn ServicesFixture() -> impl IntoElement {
     use crate::engine::probe::{Network, Report, Support, Target};
     let s = sunset_state();
+    s.receive(Event::Speed(crate::engine::api::Speed {
+        up: 6144,
+        down: 1_073_636_966,
+    }));
+    s.summary.set(crate::engine::api::Summary {
+        count: 42,
+        upload_total: 3 << 20,
+        download_total: 5 << 30,
+        ..Default::default()
+    });
     let (client, mut actions) = crate::engine::service::Client::capture();
     s.client.replace(Some(client));
     let handle = spawn(async move {
@@ -1855,6 +1923,56 @@ fn sunset_shows_per_service_flags_addresses_and_refreshes_shared_results() -> Re
             .screen()
             .layout("🇯🇵  2001:db8:ffff:ffff:ffff:ffff:ffff:ffff")?
             .unwrap();
+        let down = app.screen().layout("label:下载速率")?.unwrap();
+        let up = app.screen().layout("label:上传速率")?.unwrap();
+        for graph in [&down, &up] {
+            assert!(
+                !graph.hidden && !graph.clipped && graph.bounds.size.height.0 >= 44.,
+                "{width} {graph:?}"
+            );
+        }
+        assert!(up.bounds.origin.x.0 + up.bounds.size.width.0 < down.bounds.origin.x.0);
+        for (graph, card, total, speed, unit) in [
+            (
+                &up,
+                "label:查看上传详情",
+                "本次累计 3.0 MiB",
+                "6.0",
+                "KiB/s",
+            ),
+            (
+                &down,
+                "label:查看下载详情",
+                "本次累计 5.0 GiB",
+                "1023.9",
+                "MiB/s",
+            ),
+        ] {
+            let bounds = app.screen().layout(card)?.unwrap().bounds;
+            let number = app.screen().layout(speed)?.unwrap().bounds;
+            let suffix = app.screen().layout(unit)?.unwrap().bounds;
+            assert!(number.origin.y < app.screen().layout(total)?.unwrap().bounds.origin.y);
+            assert!(number.origin.x + number.size.width <= suffix.origin.x);
+            assert!(
+                bounds.origin.x.0 + bounds.size.width.0 - suffix.origin.x.0 - suffix.size.width.0
+                    <= 30.,
+                "{width} {bounds:?} {number:?} {suffix:?}"
+            );
+            for text in [total, speed, unit] {
+                let item = app.screen().layout(text)?.unwrap();
+                assert!(
+                    !item.clipped
+                        && !item.hidden
+                        && item.bounds.origin.x >= bounds.origin.x
+                        && item.bounds.origin.x + item.bounds.size.width
+                            <= bounds.origin.x + bounds.size.width
+                        && item.bounds.origin.y + item.bounds.size.height <= graph.bounds.origin.y,
+                    "{width} {text} {item:?}"
+                );
+            }
+        }
+        assert!(app.shows("42 个连接"));
+        assert!((down.bounds.size.width.0 - up.bounds.size.width.0).abs() <= 1.);
         assert!(
             !address.hidden
                 && !address.clipped

@@ -82,6 +82,7 @@ pub enum Plot {
     Bars,
     Wave,
     Area,
+    UploadArea,
     Sunset,
     Matrix,
     Scope,
@@ -209,6 +210,12 @@ impl Plugin {
             }
             ("example.sunset", "1.1.1") => {
                 "dede2307d6561f1a64ce7dc1781863bd92770c8743adcd839962a6328c8dbf5e"
+            }
+            ("example.sunset", "1.2.0") => {
+                "e4a528ba352ddf5b103fbc3cf308f7e0372fbd792b5a5a4422f2166d14d4c084"
+            }
+            ("example.sunset", "1.2.1") => {
+                "f109d762a0980d2ddd26e1fd5e004d5be9970a2cc0cc70858568d33f9670217b"
             }
             _ => return Ok(false),
         };

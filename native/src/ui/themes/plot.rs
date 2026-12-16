@@ -10,6 +10,7 @@ pub(super) fn label(style: &Plot) -> &'static str {
         Plot::Bars => "双列柱状图",
         Plot::Wave => "冰蓝波浪",
         Plot::Area => "下载速率",
+        Plot::UploadArea => "上传速率",
         Plot::Sunset => "日落剪影",
         Plot::Matrix => "荧光点阵",
         Plot::Scope => "示波器",
@@ -27,14 +28,15 @@ pub(in crate::ui) fn chart(s: State, series: impl Fn() -> Vec<(u64, u64)> + 'sta
 
 pub(super) fn live(style: Plot, series: impl Fn() -> Vec<(u64, u64)> + 'static) -> View {
     let entrance = Entrance::meter();
-    if style == Plot::Area {
+    if matches!(style, Plot::Area | Plot::UploadArea) {
+        let title = label(&style);
         return graph(
             style,
             [selected_edge(), upload(), border()],
             entrance,
             series,
         )
-        .label("下载速率");
+        .label(title);
     }
     graph(style, [download(), upload(), border()], entrance, series)
 }
@@ -180,14 +182,17 @@ fn paint(
     h: f32,
 ) -> Painter {
     let mut p = backdrop(style, painter, colors, w, h);
+    let area = match style {
+        Plot::Area => Some(0),
+        Plot::UploadArea => Some(1),
+        _ => None,
+    };
     let max = data
         .iter()
-        .map(|(up, down)| {
-            if *style == Plot::Area {
-                down
-            } else {
-                up.max(down)
-            }
+        .map(|(up, down)| match area {
+            Some(0) => down,
+            Some(_) => up,
+            None => up.max(down),
         })
         .copied()
         .max()
@@ -217,7 +222,7 @@ fn paint(
     let count = data.len().saturating_sub(1).max(1) as f32;
     let bottom = h - 4.;
     for channel in [1, 0] {
-        if *style == Plot::Area && channel == 1 {
+        if area.is_some_and(|selected| selected != channel) {
             continue;
         }
         let color = colors[channel];
@@ -255,7 +260,7 @@ fn paint(
                 let y = bottom - height(value) * scale;
                 p = if i == 0 {
                     p.move_to(x, y)
-                } else if *style == Plot::Area {
+                } else if area.is_some() {
                     // Monotone Hermite tangents pass through each sample without
                     // inventing negative traffic or peaks between readings.
                     let slope = |a: f32, b: f32| if a * b > 0. { 2. * a * b / (a + b) } else { 0. };
@@ -289,7 +294,7 @@ fn paint(
             p = p.stroke();
             if layer == 0 && data.len() > 1 && !matches!(style, Plot::Scope | Plot::Orbit) {
                 let opacity = match style {
-                    Plot::Area => 0.75,
+                    Plot::Area | Plot::UploadArea => 0.75,
                     Plot::Ribbon => 0.52,
                     Plot::Wave | Plot::Sunset | Plot::Mist => 0.32,
                     _ => 0.18,

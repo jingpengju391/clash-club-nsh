@@ -206,6 +206,9 @@ pub enum Counter {
     Download,
     Upload,
     Connections,
+    DownloadCard,
+    UploadCard,
+    ConnectionsInline,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -415,7 +418,11 @@ impl Widget {
                     | Reading::UploadTotal
             ),
             Self::Counter {
-                key: Counter::Connections,
+                key:
+                    Counter::Connections
+                    | Counter::ConnectionsInline
+                    | Counter::DownloadCard
+                    | Counter::UploadCard,
             }
             | Self::Slot {
                 name: Slot::Traffic | Slot::Status,
@@ -526,6 +533,12 @@ impl Check {
                 "文字限 1–120 字，字号 10–96"
             ),
             Widget::Value { size, .. } => ensure!((10..=96).contains(size), "字号范围 10–96"),
+            Widget::Counter {
+                key: Counter::DownloadCard | Counter::UploadCard,
+            } => {
+                self.charts += 1;
+                ensure!(self.charts <= 3, "每个布局最多 3 个图表");
+            }
             Widget::Chart { height, style, .. } => {
                 if let Some(style) = style {
                     style.validate()?;

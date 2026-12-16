@@ -245,18 +245,24 @@ pub(super) fn network(s: State) -> View {
 
 pub(super) fn counter(s: State, key: Counter) -> View {
     let (name, path, page) = match key {
-        Counter::Download => ("下载", "M12 3v18M4 13l8 8 8-8", Page::Traffic),
-        Counter::Upload => ("上传", "M12 21V3M4 11l8-8 8 8", Page::Traffic),
-        Counter::Connections => ("连接", Page::Connections.path(), Page::Connections),
+        Counter::Download | Counter::DownloadCard => {
+            ("下载", "M12 3v18M4 13l8 8 8-8", Page::Traffic)
+        }
+        Counter::Upload | Counter::UploadCard => ("上传", "M12 21V3M4 11l8-8 8 8", Page::Traffic),
+        Counter::Connections | Counter::ConnectionsInline => {
+            ("连接", Page::Connections.path(), Page::Connections)
+        }
     };
+    let action = control(format!("查看{name}详情"), move || s.goto(page));
+    let is_card = matches!(key, Counter::UploadCard | Counter::DownloadCard);
     let value = computed(move || {
         if !s.running() {
             return ("—".to_owned(), String::new());
         }
         let bytes = match key {
-            Counter::Download => s.speed.get().down,
-            Counter::Upload => s.speed.get().up,
-            Counter::Connections => {
+            Counter::Download | Counter::DownloadCard => s.speed.get().down,
+            Counter::Upload | Counter::UploadCard => s.speed.get().up,
+            Counter::Connections | Counter::ConnectionsInline => {
                 return (s.summary.with(|v| v.count.to_string()), String::new());
             }
         };
@@ -264,39 +270,118 @@ pub(super) fn counter(s: State, key: Counter) -> View {
         let (n, unit) = rate.split_once(' ').unwrap_or((&rate, ""));
         (n.to_owned(), unit.to_owned())
     });
-    control(format!("查看{name}详情"), move || s.goto(page))
-        .flex_1()
-        .min_w(px(0.))
-        .gap(px(4.))
-        .hover(|v| v.bg(surface()))
+    if key == Counter::ConnectionsInline {
+        return action
+            .flex_row()
+            .items_center()
+            .h(px(28.))
+            .gap(px(4.))
+            .hover(|v| v.bg(hover()))
+            .child(icon(path, 15., accent()))
+            .child(label(move || value.with(|(n, _)| format!("{n} 个连接"))).text_color(accent()))
+            .child(icon("M9 5l7 7-7 7", 14., accent()));
+    }
+    let action = action.flex_1().min_w(px(0.));
+    let number = row()
+        .items_baseline()
+        .gap(px(6.))
         .child(
-            row()
-                .gap(px(9.))
-                .child(icon(path, 20., ink()))
-                .child(heading(name).text_size(|| scaled(0.015, 16., 24.))),
+            heading(move || value.with(|(n, _)| n.clone()))
+                .font_weight(FontWeight::BOLD)
+                .text_size(move || {
+                    // Keep the unit visible at the top of a range, e.g. 1023.9 MiB/s.
+                    let chars =
+                        value.with(|(n, unit)| n.len() + if unit.is_empty() { 0 } else { 2 });
+                    let size = if is_card {
+                        scaled(0.031, 27., 48.)
+                    } else {
+                        scaled(0.039, 30., 62.)
+                    };
+                    px(size.0 * 6. / chars.max(6) as f32)
+                })
+                .truncate(),
         )
         .child(
-            row()
-                .items_baseline()
-                .min_h(|| scaled(0.046, 36., 74.))
-                .gap(px(6.))
+            secondary(move || value.with(|(_, unit)| unit.clone()))
+                .font_weight(FontWeight::MEDIUM)
+                .flex_shrink_0()
+                .text_size(move || {
+                    if is_card {
+                        scaled(0.013, 13., 19.)
+                    } else {
+                        scaled(0.015, 12., 22.)
+                    }
+                }),
+        );
+    if !is_card {
+        return action
+            .gap(px(4.))
+            .hover(|v| v.bg(surface()))
+            .child(
+                row()
+                    .gap(px(9.))
+                    .child(icon(path, 20., ink()))
+                    .child(heading(name).text_size(|| scaled(0.015, 16., 24.))),
+            )
+            .child(number.min_h(|| scaled(0.046, 36., 74.)));
+    }
+    let uploading = key == Counter::UploadCard;
+    let (chart, color) = if uploading {
+        (Plot::UploadArea, upload())
+    } else {
+        (Plot::Area, selected_edge())
+    };
+    let padding = || scaled(0.018, 15., 28.);
+    action
+        .bg(surface())
+        .rounded(|| scaled(0.021, 18., 30.))
+        .overflow_hidden()
+        .hover(|v| v.bg(hover()))
+        .child(
+            view()
+                .px(padding)
+                .pt(padding)
+                .gap(px(5.))
                 .child(
-                    heading(move || value.with(|(n, _)| n.clone()))
-                        .font_weight(FontWeight::BOLD)
-                        .text_size(move || {
-                            // Keep the unit visible at the top of a range, e.g. 1023.9 MiB/s.
-                            let chars = value
-                                .with(|(n, unit)| n.len() + if unit.is_empty() { 0 } else { 2 });
-                            px(scaled(0.039, 30., 62.).0 * 6. / chars.max(6) as f32)
-                        })
-                        .truncate(),
+                    row()
+                        .justify_between()
+                        .min_h(|| scaled(0.038, 34., 59.))
+                        .child(
+                            row()
+                                .gap(px(7.))
+                                .flex_shrink_0()
+                                .child(icon(path, 18., color))
+                                .child(
+                                    heading(name)
+                                        .text_color(muted())
+                                        .text_size(|| scaled(0.014, 14., 20.)),
+                                ),
+                        )
+                        .child(number),
                 )
                 .child(
-                    secondary(move || value.with(|(_, unit)| unit.clone()))
-                        .font_weight(FontWeight::MEDIUM)
-                        .flex_shrink_0()
-                        .text_size(|| scaled(0.015, 12., 22.)),
+                    secondary(move || {
+                        if !s.running() {
+                            return "本次累计 —".to_owned();
+                        }
+                        let total = s.summary.with(|v| {
+                            if uploading {
+                                v.upload_total
+                            } else {
+                                v.download_total
+                            }
+                        });
+                        format!("本次累计 {}", bytes(total))
+                    })
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(|| scaled(0.012, 12., 17.))
+                    .truncate(),
                 ),
+        )
+        .child(
+            plot::live(chart, move || overview::history(s))
+                .flex_1()
+                .min_h(px(44.)),
         )
 }
 

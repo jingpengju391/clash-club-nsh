@@ -73,7 +73,7 @@ defineTheme({
 | `pages`                      | 按 ID 添加主题自己的页面，在顶部栏、卡片或命令面板中打开。                                                                                                                                    |
 | `settings`                   | 声明主题的布尔开关和默认值。                                                                                                                                                                  |
 | `nodes({ compact })`         | 返回 `{ columns: 3, fields: ['state', 'name', 'protocol'], solid: false }`。列数 1–5，三个字段各一次。手动指定的列数优先。搜索、选点、测速和虚拟列表由宿主处理。                              |
-| `chart`                      | 顶层默认图表。可以用 `'area'` 绘制下载速率，`'wave'` 绘制双曲线，或传入绘图函数。                                                                                                             |
+| `chart`                      | 顶层默认图表。可以用 `'area'` 绘制下载速率，`'uploadArea'` 绘制上传速率，`'wave'` 绘制双曲线，或传入绘图函数。                                                                                |
 
 布局函数分别生成宽版和紧凑版。窗口宽度小于 1050 时采用紧凑版。全宽概览在可用高度不足 605 时也采用紧凑版。各入口均可省略，未定义的部分沿用原生布局。宿主始终保留命令面板、主题商店、弹窗、错误提示和撤销入口。
 
@@ -81,6 +81,7 @@ defineTheme({
 
 - `ui.row`、`ui.stack`、`ui.card` 的第一个参数可以是样式对象，其余参数是子组件。支持 `gap`、`padding`、`radius`、`bg`、`border`、`align`、`justify`、`grow`、`width`、`widthPercent` 和 `height`。固定宽度与百分比宽度二选一。`ui.spacer()` 占据剩余空间。
 - `ui.text` 放置静态文字，`ui.value`、`ui.metric`、`ui.counter` 显示实时值。`ui.when('running', yes, no)` 由宿主根据状态切换内容，也支持 `configured`、`dark`、`systemProxy`、`tun`。`ui.page()` 不能放进条件分支。
+- `ui.counter('uploadCard')` 和 `ui.counter('downloadCard')` 分别显示实时速率、本次内核运行的累计流量及最近 60 个采样。每张卡占用一个图表名额。可在标题行使用 `ui.counter('connectionsInline')` 显示活动连接数。
 - `ui.nav(page, style)` 生成可点击的导航，样式可选 `tab`、`pill`、`icon`、`tile`、`button`。页面名、颜色和读数的完整列表见 [theme-api.d.ts](theme-api.d.ts)。
 - `ui.banner('sunset', content)` 在概览中叠放内置风景插画与原生前景。每个布局最多一个横幅。目前只支持随应用提供的 `sunset` 插画，不接受路径、网址或外部资源。
 - `ui.slot(name)` 嵌入原生操作区域。`engine` 控制内核，`segments` 切换模式，`network` 显示系统代理和虚拟网卡，`quota` 显示订阅及配额。`currentRoute` 和 `routes` 仅用于概览，按需读取手动选择组。规则模式使用第一个可见选择组，全局模式使用 `GLOBAL`。每个布局中同一个插槽只能出现一次。

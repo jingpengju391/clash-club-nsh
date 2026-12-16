@@ -506,13 +506,16 @@ impl State {
                     self.expanded.set(None);
                     self.show_hidden.set(false);
                 }
-                if status.pid.is_none() {
+                // Mihomo's totals and speed samples belong to one core process.
+                if pid_changed || status.pid.is_none() {
                     self.speed.set(Speed::default());
                     self.summary.set(Summary::default());
+                    self.history.set(VecDeque::new());
+                }
+                if status.pid.is_none() {
                     self.connections.set(Arc::default());
                     self.rules.set(Arc::default());
                     self.providers.set(Arc::default());
-                    self.history.set(VecDeque::new());
                     self.testing.set(false);
                 }
                 self.tray_speed.set(status.config.app["traySpeed"] == true);

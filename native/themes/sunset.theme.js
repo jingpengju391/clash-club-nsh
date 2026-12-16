@@ -4,7 +4,7 @@ defineTheme({
   apiVersion: 1,
   id: 'example.sunset',
   name: '日落橘猫',
-  version: '1.2.0',
+  version: '1.2.2',
   author: 'Clash Party',
   fullBleed: true,
   chart: 'area',
@@ -137,30 +137,21 @@ defineTheme({
     )
     const divider = ui.stack({ width: 1, bg: 'border' }, ui.spacer())
     const traffic = ui.stack(
-      { grow: true, gap: compact ? 14 : 24 },
+      { grow: true, gap: compact ? 7 : 8 },
       ui.row(
-        { align: 'stretch', gap: compact ? 10 : 20 },
-        ui.counter('download'),
-        divider,
-        ui.counter('upload'),
-        divider,
-        ui.counter('connections')
+        { height: 28 },
+        ui.when(
+          'running',
+          ui.text('实时流量', 'ink', 16, true),
+          ui.text('暂无实时流量', 'muted', 15)
+        ),
+        ui.spacer(),
+        ui.counter('connectionsInline')
       ),
-      ui.when(
-        'running',
-        ui.chart('area', compact ? 86 : 110, true),
-        ui.stack(
-          {
-            bg: 'surface',
-            radius: 12,
-            height: compact ? 84 : 116,
-            gap: 6,
-            justify: 'center',
-            align: 'center'
-          },
-          ui.text('暂无实时流量', 'ink', 16, true),
-          ui.text('启动内核后显示下载速率曲线', 'muted', 13)
-        )
+      ui.row(
+        { align: 'stretch', gap: compact ? 10 : 14, grow: true },
+        ui.counter('uploadCard'),
+        ui.counter('downloadCard')
       )
     )
     const services = ui.stack({ widthPercent: 40 }, ui.slot('services'))

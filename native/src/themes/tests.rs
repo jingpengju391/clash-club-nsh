@@ -2,9 +2,65 @@ use super::*;
 
 const TIDE: &str = include_str!("../../themes/tidal.theme.js");
 
+fn sunset_121() -> String {
+    let source = Example::Sunset.source();
+    let traffic = source.rfind("    const traffic = ui.stack(").unwrap()
+        ..source.find("    const services =").unwrap();
+    source.replace("'1.2.2'", "'1.2.1'").replace(
+        &source[traffic],
+        r#"    const curves = ui.row(
+      { align: 'stretch', gap: compact ? 12 : 20, grow: true },
+      ui.stack({ grow: true }, ui.chart('area', compact ? 86 : 110, true)),
+      divider,
+      ui.stack({ grow: true }, ui.chart('uploadArea', compact ? 86 : 110, true))
+    )
+    const traffic = ui.stack(
+      { grow: true, gap: compact ? 14 : 24 },
+      ui.row(
+        { align: 'stretch', gap: compact ? 10 : 20 },
+        ui.counter('download'),
+        divider,
+        ui.counter('upload'),
+        divider,
+        ui.counter('connections')
+      ),
+      ui.when(
+        'running',
+        curves,
+        ui.stack(
+          {
+            bg: 'surface',
+            radius: 12,
+            height: compact ? 84 : 116,
+            gap: 6,
+            justify: 'center',
+            align: 'center'
+          },
+          ui.text('暂无实时流量', 'ink', 16, true),
+          ui.text('启动内核后显示下载和上传速率曲线', 'muted', 13)
+        )
+      )
+    )
+"#,
+    )
+}
+
+fn sunset_120() -> String {
+    let source = sunset_121();
+    let curves = source.find("    const curves =").unwrap()
+        ..source.rfind("    const traffic = ui.stack(").unwrap();
+    source
+        .replace(&source[curves], "")
+        .replace("'1.2.1'", "'1.2.0'")
+        .replace(
+            "        curves,",
+            "        ui.chart('area', compact ? 86 : 110, true),",
+        )
+        .replace("下载和上传速率曲线", "下载速率曲线")
+}
+
 pub(crate) fn sunset_111() -> String {
-    Example::Sunset
-        .source()
+    sunset_120()
         .replace("'1.2.0'", "'1.1.1'")
         .replace("ui.slot('node')", "ui.slot('engine')")
         .replace("ui.slot('exit')", "ui.slot('currentRoute')")
@@ -208,6 +264,12 @@ fn only_unmodified_sunset_gets_the_new_pages() -> Result<()> {
     let tidal = compiler::compile(TIDE)?;
     assert!(has_logs(&tidal.shell.as_ref().unwrap().wide));
     let base = Store::default().select(&tidal);
+    let dual_chart = compiler::compile(&sunset_121())?;
+    base.select(&dual_chart).save(dir.path())?;
+    assert_eq!(Store::load(dir.path())?, base.select(&current));
+    let single_chart = compiler::compile(&sunset_120())?;
+    base.select(&single_chart).save(dir.path())?;
+    assert_eq!(Store::load(dir.path())?, base.select(&current));
     let published = compiler::compile(&sunset_111())?;
     base.select(&published).save(dir.path())?;
     assert_eq!(Store::load(dir.path())?, base.select(&current));
@@ -279,7 +341,11 @@ fn sunset_round_trips_and_validates_layout_extensions() -> Result<()> {
         ("ui.slot('brand')", "ui.slot('services')"),
         ("ui.slot('exit')", "ui.slot('services')"),
         ("ui.slot('node')", "ui.banner('sunset', ui.slot('engine'))"),
-        ("ui.counter('upload')", "ui.counter('profile')"),
+        ("ui.counter('uploadCard')", "ui.counter('profile')"),
+        (
+            "ui.counter('uploadCard')",
+            "ui.counter('uploadCard'), ui.chart('area'), ui.chart('area')",
+        ),
     ] {
         let js = source.replace(from, to);
         assert_ne!(source, js);

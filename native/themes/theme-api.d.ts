@@ -129,6 +129,7 @@ type ThemePlot =
   | 'bars'
   | 'wave'
   | 'area'
+  | 'uploadArea'
   | 'sunset'
   | 'matrix'
   | 'scope'
@@ -171,7 +172,9 @@ interface ThemeUI {
   setting(key: string): ThemeWidget
   navOrder(): ThemeWidget
   banner(artwork: 'sunset', content: ThemeWidget): ThemeWidget
-  counter(key: 'download' | 'upload' | 'connections'): ThemeWidget
+  counter(
+    key: 'download' | 'upload' | 'connections' | 'uploadCard' | 'downloadCard' | 'connectionsInline'
+  ): ThemeWidget
   text(text: string, tone?: ThemeTone, size?: number, bold?: boolean): ThemeWidget
   value(key: ThemeMetric, tone?: ThemeTone, size?: number, bold?: boolean): ThemeWidget
   metric(key: ThemeMetric): ThemeWidget
