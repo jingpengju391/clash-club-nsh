@@ -628,7 +628,7 @@ fn settings(s: State) -> View {
             .child(row().flex_wrap().child(button("WebDAV 设置",move||s.panel.set(Some(Panel::WebDav))))
                 .child(button("上传备份",move||s.confirm("上传到 WebDAV","将上传包含订阅和节点配置的备份，覆盖远程目录中的 native.zip。",Action::Upload)))
                 .child(button("恢复备份",move||s.confirm("从 WebDAV 恢复","请确认信任备份中的脚本。将替换订阅、覆写和规则。替换前会自动备份。",Action::Restore)))))
-        .child(section("关于").child(secondary(concat!("Clash Party   ",env!("CARGO_PKG_VERSION"),"    ·    NSH 0.9.0    ·    Rust")))
+        .child(section("关于").child(secondary(concat!("Clash Party   ",env!("CARGO_PKG_VERSION"),"    ·    NSH 0.10.0    ·    Rust")))
             .child(row().child(button("编辑应用 YAML",move||s.send(Action::Read(Document::App)))))))
 }
 

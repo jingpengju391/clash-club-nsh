@@ -1,5 +1,5 @@
 {
-  "nsh": ">=0.9.0",
+  "nsh": ">=0.10.0",
   "name": "Clash Party",
   "id": "org.mihomo-party.clash-party.native",
   "version": "3.2.0",
