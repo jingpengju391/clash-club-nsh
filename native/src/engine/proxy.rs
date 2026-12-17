@@ -109,13 +109,6 @@ impl Lease {
         let port = mixed_port(c)?;
         let previous = platform::current().await?;
         can_replace(&previous, interactive)?;
-        timeout(
-            Duration::from_secs(2),
-            tokio::net::TcpStream::connect(("127.0.0.1", port)),
-        )
-        .await
-        .context("连接本机混合端口超时")?
-        .context("混合端口不可用")?;
         let lease = if c.app["sysProxy"]["mode"] == "auto" {
             let (url, server) = serve_pac(pac_script(c, port)).await?;
             Self {

@@ -9,7 +9,7 @@ use crate::{
     storage::{Workspace, atomic_write, child, private_dir},
 };
 use anyhow::{Context, Result, bail, ensure};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     fs,
     io::Write,
@@ -124,90 +124,30 @@ pub struct Process {
     _socket_dir: tempfile::TempDir,
 }
 
-#[cfg(not(target_os = "macos"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Port {
-    number: u16,
-    udp: bool,
+pub(super) enum MixedPort {
+    Optional,
+    Required,
+    /// Only an explicit request to enable the system proxy retries a failed bind.
+    RetryOnce,
 }
-
-#[cfg(not(target_os = "macos"))]
-impl std::fmt::Display for Port {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let protocol = if self.udp { "UDP" } else { "TCP" };
-        write!(f, "{protocol} 端口 {}", self.number)
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-#[derive(Debug)]
-pub(super) struct Occupied(Vec<Port>);
-
-#[cfg(not(target_os = "macos"))]
-impl std::fmt::Display for Occupied {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} 已被占用，请关闭占用程序或在「内核设置」更换端口",
-            self.0[0]
-        )
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-impl std::error::Error for Occupied {}
 
 impl Process {
-    // Mihomo can report a version even when a listener failed to bind.
-    // Check new ports before activation and the live configuration afterwards.
-    #[cfg(not(target_os = "macos"))]
-    pub fn preflight(cfg: &Value, previous: Option<&Value>) -> Result<()> {
-        let mut occupied = Vec::new();
-        for k in ["mixed-port", "port", "socks-port"] {
-            let Some(p) = cfg[k].as_u64().filter(|n| *n > 0) else {
-                continue;
-            };
-            if previous.is_some_and(|old| {
-                ["mixed-port", "port", "socks-port"]
-                    .iter()
-                    .any(|key| old[*key] == p)
-            }) {
-                continue;
-            }
-            let port = u16::try_from(p)?;
-            let addr = if cfg["allow-lan"] == true {
-                "0.0.0.0"
-            } else {
-                "127.0.0.1"
-            };
-            // Check every requested listener before releasing another
-            // core. A second port could belong to an unrelated application.
-            let mut check = |udp, result: std::io::Result<()>| -> Result<()> {
-                let endpoint = Port { number: port, udp };
-                match result {
-                    Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => occupied.push(endpoint),
-                    other => other.with_context(|| format!("{endpoint} 不可用，请修改内核设置"))?,
-                }
-                Ok(())
-            };
-            check(false, std::net::TcpListener::bind((addr, port)).map(drop))?;
-            if k != "port" {
-                check(true, std::net::UdpSocket::bind((addr, port)).map(drop))?;
-            }
-        }
-        if !occupied.is_empty() {
-            return Err(Occupied(occupied).into());
-        }
-        Ok(())
-    }
-
-    pub(super) async fn reload_verified(&mut self, cfg: &Value, require_mixed: bool) -> Result<()> {
+    pub(super) async fn reload_verified(&mut self, cfg: &Value, mixed: MixedPort) -> Result<()> {
         self.api.reload(&self.files.config()).await?;
-        self.verify(cfg, require_mixed).await
+        self.verify(cfg, mixed).await
     }
 
-    pub(super) async fn verify(&mut self, cfg: &Value, require_mixed: bool) -> Result<()> {
-        let current: Value = self.api.get("/configs").await?;
+    pub(super) async fn verify(&mut self, cfg: &Value, mixed: MixedPort) -> Result<()> {
+        self.mixed_ready = false;
+        let port = u16::try_from(cfg["mixed-port"].as_u64().unwrap_or(0))?;
+        let mut current: Value = self.api.get("/configs").await?;
+        // Mihomo reports zero on a failed bind. Retry only this listener, keeping
+        // the current groups, routes and other working listeners intact.
+        if mixed == MixedPort::RetryOnce && port != 0 && current["mixed-port"] == 0 {
+            self.api.patch(json!({"mixed-port": port})).await?;
+            current = self.api.get("/configs").await?;
+        }
         if cfg["tun"]["enable"] == true && current["tun"]["enable"] != true {
             #[cfg(target_os = "macos")]
             if CoreFiles::authorized(&self.files.binary) {
@@ -220,48 +160,36 @@ impl Process {
             #[cfg(not(target_os = "macos"))]
             anyhow::bail!("虚拟网卡未启用，请检查系统权限");
         }
-        // On macOS Mihomo keeps the controller alive if an individual listener fails.
-        // Check the actual mixed listener only when it will carry system traffic.
-        #[cfg(not(target_os = "macos"))]
-        for key in ["mixed-port", "port", "socks-port"] {
-            if let Some(port) = cfg[key].as_u64().filter(|n| *n > 0) {
-                ensure!(current[key] == port, "内核未启用 {key} 端口 {port}");
-                if cfg["allow-lan"] != true
-                    || matches!(
-                        cfg["bind-address"].as_str(),
-                        None | Some("*" | "127.0.0.1" | "0.0.0.0")
-                    )
-                {
-                    timeout(
-                        Duration::from_millis(750),
-                        tokio::net::TcpStream::connect(("127.0.0.1", port as u16)),
-                    )
-                    .await
-                    .with_context(|| format!("连接本机内核端口 {port} 超时"))?
-                    .with_context(|| format!("内核未能监听端口 {port}"))?;
-                }
-            }
+        // A TCP connection alone could reach another client. Check our private
+        // controller first, even when the previous snapshot reported success.
+        let bound = port != 0 && current["mixed-port"] == port;
+        let loopback = !current["allow-lan"]
+            .as_bool()
+            .unwrap_or(cfg["allow-lan"] == true)
+            || matches!(
+                current["bind-address"]
+                    .as_str()
+                    .or_else(|| cfg["bind-address"].as_str()),
+                None | Some("*" | "127.0.0.1" | "0.0.0.0")
+            );
+        if mixed != MixedPort::Optional {
+            ensure!(
+                bound,
+                "内核未能监听混合端口 {port}。请释放该端口后重试，或在「内核设置」中更换端口。"
+            );
+            ensure!(
+                loopback,
+                "混合端口 {port} 未绑定到本机回环地址，请检查绑定地址或关闭「允许局域网连接」。"
+            );
+            timeout(
+                Duration::from_secs(2),
+                tokio::net::TcpStream::connect(("127.0.0.1", port)),
+            )
+            .await
+            .with_context(|| format!("连接本机混合端口 {port} 超时"))?
+            .with_context(|| format!("本机混合端口 {port} 不可用"))?;
         }
-        // A successful TCP connection can belong to another client. The private
-        // controller reports zero when Mihomo failed to bind the requested port.
-        let port = cfg["mixed-port"].as_u64().unwrap_or(0);
-        let ready = port > 0 && current["mixed-port"] == port;
-        #[cfg(target_os = "macos")]
-        let ready = ready
-            && (!current["allow-lan"]
-                .as_bool()
-                .unwrap_or(cfg["allow-lan"] == true)
-                || matches!(
-                    current["bind-address"]
-                        .as_str()
-                        .or_else(|| cfg["bind-address"].as_str()),
-                    None | Some("*" | "127.0.0.1" | "0.0.0.0")
-                ));
-        self.mixed_ready = ready;
-        ensure!(
-            !require_mixed || ready,
-            "Mihomo 未能监听本机混合端口 {port}，请检查端口占用和绑定地址后重试"
-        );
+        self.mixed_ready = bound && loopback;
         Ok(())
     }
 
@@ -269,7 +197,7 @@ impl Process {
         files: CoreFiles,
         cfg: &Value,
         standby: bool,
-        require_mixed: bool,
+        mixed: MixedPort,
         #[cfg(target_os = "macos")] output: CoreOutput,
     ) -> Result<Self> {
         let mut process = Self::spawn(
@@ -279,7 +207,7 @@ impl Process {
         )
         .await?;
         process.standby = standby;
-        if let Err(error) = process.verify(cfg, require_mixed).await {
+        if let Err(error) = process.verify(cfg, mixed).await {
             // Wait for the failed candidate to release its ports and routes
             // before starting the previous core.
             process.stop().await?;

@@ -1,10 +1,8 @@
-#[cfg(not(target_os = "macos"))]
-use super::process::Occupied;
 use super::{
     api::{Api, Connections, Proxies, Rule, Summary},
     events::{Action, Change, CoreProgress, Editor, Event, Page, Provider, Status},
     installer,
-    process::{CoreFiles, Process},
+    process::{CoreFiles, MixedPort, Process},
     proxy::Lease,
     streams::{Sample, Streams},
     update::{State as UpdateState, Updater},
@@ -576,13 +574,6 @@ impl Service {
         // A stopped core may still have TUN saved. Keep it inactive until the
         // proxy-only configuration has passed validation and can be committed.
         let standby = proxy_only && cfg["tun"]["enable"] == true;
-        #[cfg(not(target_os = "macos"))]
-        let standby = standby
-            || match Process::preflight(&cfg, None) {
-                Ok(()) => false,
-                Err(error) if error.is::<Occupied>() => true,
-                Err(error) => return Err(error),
-            };
         #[cfg(target_os = "macos")]
         let standby = standby
             || (cfg["tun"]["enable"] == true
@@ -599,7 +590,7 @@ impl Service {
                 files,
                 &cfg,
                 standby,
-                false,
+                MixedPort::Optional,
                 #[cfg(target_os = "macos")]
                 self.logs.output(&self.catalog, &self.ws.root, &self.events),
             )
@@ -666,7 +657,11 @@ impl Service {
         // between releasing the old listeners and applying the new OS settings.
         let stopped = self.process.is_none();
         let refresh = !self.listening();
+        let was_ready = self.mixed_available();
         let result = self.connect_proxy(interactive).await;
+        if result.is_err() && was_ready != self.mixed_available() {
+            self.status().await;
+        }
         if refresh && (self.listening() || (stopped && self.process.is_some())) {
             self.refresh_after_change("内核已启动").await;
         }
@@ -678,18 +673,21 @@ impl Service {
             self.start_core(true).await?;
         }
         if self.standby() {
-            ensure!(interactive, "本地代理端口尚未释放，请重新开启系统代理");
+            ensure!(interactive, "内核处于待机状态，请手动开启系统代理");
             let mut draft = self.catalog.draft();
             draft.catalog.control["tun"]["enable"] = json!(false);
             self.apply_runtime(draft, true, true).await?;
         }
-        let process = self.process.as_mut().unwrap();
-        #[cfg(target_os = "macos")]
-        if interactive && !process.mixed_ready {
-            // Retry the same port after the user has closed the other client.
-            process.api.reload(&process.files.config()).await?;
-        }
-        process.verify(&self.catalog.control, true).await?;
+        let mixed = if interactive {
+            MixedPort::RetryOnce
+        } else {
+            MixedPort::Required
+        };
+        self.process
+            .as_mut()
+            .unwrap()
+            .verify(&self.catalog.control, mixed)
+            .await?;
         // Keep the lease during the asynchronous OS operation, including
         // an app quit while the helper is replying.
         self.progress(CoreProgress::ApplyingProxy);
@@ -1049,8 +1047,11 @@ impl Service {
                 .context("工作目录路径无效")?
                 .replace('\\', "/");
             draft.changes.insert(path, Some(text));
-            #[cfg(not(target_os = "macos"))]
-            Process::preflight(&cfg, (!was_standby).then_some(&self.catalog.control))?;
+            let mixed = if self.proxy.is_some() {
+                MixedPort::Required
+            } else {
+                MixedPort::Optional
+            };
             // Stage on disk before interrupting a working connection. A full
             // disk or invalid candidate must leave the existing client alone.
             let tx = self.ws.stage(&draft.changes)?;
@@ -1070,7 +1071,7 @@ impl Service {
                     files,
                     &cfg,
                     standby,
-                    self.proxy.is_some(),
+                    mixed,
                     #[cfg(target_os = "macos")]
                     self.logs
                         .output(&draft.catalog, &self.ws.root, &self.events),
@@ -1088,7 +1089,7 @@ impl Service {
                             previous,
                             &old,
                             was_standby,
-                            self.proxy.is_some(),
+                            mixed,
                             #[cfg(target_os = "macos")]
                             self.logs.output(&self.catalog, &self.ws.root, &self.events),
                         )
@@ -1110,14 +1111,13 @@ impl Service {
                 }
             } else {
                 let process = self.process.as_mut().unwrap();
-                let require_mixed = self.proxy.is_some();
-                if let Err(e) = process.reload_verified(&cfg, require_mixed).await {
+                if let Err(e) = process.reload_verified(&cfg, mixed).await {
                     tx.rollback()?;
                     let mut old = self.catalog.control.clone();
                     if was_standby {
                         isolate(&mut old);
                     }
-                    if let Err(error) = process.reload_verified(&old, require_mixed).await {
+                    if let Err(error) = process.reload_verified(&old, mixed).await {
                         process.mixed_ready = false;
                         let _ = self.release().await;
                         self.status().await;
@@ -1664,18 +1664,21 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires the prepared Smart sidecar, only uses ephemeral loopback ports"]
-    async fn standby_reloads_without_losing_the_selected_node() -> Result<()> {
+    async fn mixed_port_conflict_keeps_other_listeners_and_selected_node() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let ws = Workspace::open(tmp.path().to_owned())?;
         let other = std::net::TcpListener::bind(("127.0.0.1", 0))?;
         let addr = other.local_addr()?;
         let udp = std::net::UdpSocket::bind(addr)?;
+        // Leave SOCKS occupied even after the mixed port becomes available.
+        let socks = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        let http = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?;
         let before = Catalog::load(&ws)?;
         let mut draft = before.draft();
         draft.catalog.app["enableTrafficLogger"] = json!(false);
         draft.catalog.control["mixed-port"] = json!(addr.port());
-        draft.catalog.control["port"] = json!(0);
-        draft.catalog.control["socks-port"] = json!(0);
+        draft.catalog.control["port"] = json!(http.port());
+        draft.catalog.control["socks-port"] = json!(socks.local_addr()?.port());
         draft.add(Kind::Profile, json!({"name":"isolated"}),
             "proxy-groups: [{name: Local, type: select, proxies: [DIRECT, REJECT]}]\nrules: ['MATCH,DIRECT']\n".into())?;
         draft.save_indices(&before)?;
@@ -1687,21 +1690,25 @@ mod tests {
         s.start().await?;
         let pid = s.process.as_ref().unwrap().id();
         let api = s.api()?.clone();
-        assert_eq!(s.standby(), !cfg!(target_os = "macos"));
+        assert!(s.listening());
         assert!(!s.mixed_available() && s.proxy.is_none());
         assert_eq!(
             s.process.as_ref().unwrap().files.binary,
             Core::Smart.binary(&s.ws.root, &s.assets)?
         );
         assert_eq!(s.catalog.core(), Core::Smart.id());
-        assert_eq!(api.get::<Value>("/configs").await?["mixed-port"], 0);
+        let live: Value = api.get("/configs").await?;
+        assert_eq!(live["mixed-port"], 0);
+        assert_eq!(live["port"], http.port());
+        tokio::net::TcpStream::connect(http).await?;
         assert!(api.proxies().await?.groups().contains(&"Local".to_owned()));
         api.select("Local", "REJECT").await?;
         s.change(Change::Set(json!({"mode":"global"}))).await?;
-        assert_eq!(s.standby(), !cfg!(target_os = "macos"));
+        assert!(s.listening());
         assert!(!s.mixed_available());
         let live: Value = api.get("/configs").await?;
         assert_eq!(live["mixed-port"], 0);
+        assert_eq!(live["port"], http.port());
         assert_eq!(live["mode"], "global");
         assert_eq!(live["tun"]["enable"], false);
         assert_eq!(s.catalog.control["mixed-port"], addr.port());
@@ -1757,12 +1764,12 @@ mod tests {
             .unwrap_err();
         #[cfg(not(target_os = "macos"))]
         let error = s
-            .apply_runtime(s.catalog.draft(), true, true)
+            .process
+            .as_mut()
+            .unwrap()
+            .verify(&s.catalog.control, MixedPort::RetryOnce)
             .await
             .unwrap_err();
-        #[cfg(not(target_os = "macos"))]
-        assert!(error.is::<Occupied>() && s.standby());
-        #[cfg(target_os = "macos")]
         assert!(
             error.to_string().contains(&addr.port().to_string()) && !s.standby(),
             "{error:#}"
@@ -1770,7 +1777,22 @@ mod tests {
         assert!(!s.mixed_available() && s.proxy.is_none());
         assert_eq!(api.get::<Value>("/configs").await?["mixed-port"], 0);
         assert_eq!(api.proxies().await?.proxies["Local"].now, "REJECT");
+        other.set_nonblocking(true)?;
+        assert_eq!(
+            other.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
         drop((other, udp));
+        // Automatic recovery must not reclaim the port after the other app exits.
+        assert!(
+            s.process
+                .as_mut()
+                .unwrap()
+                .verify(&s.catalog.control, MixedPort::Required)
+                .await
+                .is_err()
+        );
+        assert_eq!(api.get::<Value>("/configs").await?["mixed-port"], 0);
         #[cfg(target_os = "macos")]
         super::super::proxy::with_test_proxy(async {
             assert!(s.enable_proxy(false).await.is_err());
@@ -1811,15 +1833,19 @@ mod tests {
         })
         .await?;
         #[cfg(not(target_os = "macos"))]
-        s.apply_runtime(s.catalog.draft(), true, true).await?;
+        s.process
+            .as_mut()
+            .unwrap()
+            .verify(&s.catalog.control, MixedPort::RetryOnce)
+            .await?;
         assert_eq!(s.revision, revision);
         assert_eq!(s.portrait.snapshot().flights(), 1);
         assert!(s.listening() && s.mixed_available() && !s.standby());
         assert_eq!(s.process.as_ref().unwrap().id(), pid);
-        assert_eq!(
-            api.get::<Value>("/configs").await?["mixed-port"],
-            addr.port()
-        );
+        let live: Value = api.get("/configs").await?;
+        assert_eq!(live["mixed-port"], addr.port());
+        assert_eq!(live["port"], http.port());
+        assert_eq!(live["socks-port"], 0);
         assert_eq!(api.proxies().await?.proxies["Local"].now, "REJECT");
         // A listening socket alone does not prove Smart is serving the mixed port.
         tokio::time::timeout(Duration::from_secs(2), async {

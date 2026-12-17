@@ -165,9 +165,12 @@ async fn lifecycle() -> Result<()> {
     let ws = Workspace::open(root.into())?;
     let catalog = Catalog::load(&ws)?;
     let mut draft = catalog.draft();
-    for key in ["port", "mixed-port", "socks-port"] {
-        draft.catalog.control[key] = json!(0)
-    }
+    // The fake core reports zero for a mixed port already held by another app.
+    let occupied = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    let mixed = occupied.local_addr()?.port();
+    draft.catalog.control["mixed-port"] = json!(mixed);
+    draft.catalog.control["port"] = json!(0);
+    draft.catalog.control["socks-port"] = json!(0);
     draft.catalog.app["enableTrafficLogger"] = json!(false);
     draft.catalog.app["autoCloseConnection"] = json!(false);
     let original = "rules: ['MATCH,DIRECT']\n";
@@ -184,6 +187,8 @@ async fn lifecycle() -> Result<()> {
     assert_eq!(initial.config.app["autoStartCore"], true);
     let state = result(&mut rx).await?;
     assert_eq!(state.version.as_deref(), Some("offline-fixture"));
+    assert!(!state.standby && !state.mixed_ready && !state.system_proxy);
+    assert_eq!(state.config.control["mixed-port"], mixed);
     assert_eq!(state.rule_preview[0].proxy, "DIRECT");
     client.send(Action::View(Some(Page::Custom(0))))?;
     // Only a visible dashboard requesting route widgets reads the selector.
