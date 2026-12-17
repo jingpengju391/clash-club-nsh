@@ -6,6 +6,7 @@ const SUNSET_SERVICES: &str = "ui.slot('services', { limit: 4 })";
 fn sunset_130() -> String {
     Example::Sunset
         .source()
+        .replace("\r\n", "\n")
         .replace("'1.4.0'", "'1.3.0'")
         .replace("  dashboardScroll: false,\n", "")
         .replace(SUNSET_SERVICES, "ui.slot('services')")
