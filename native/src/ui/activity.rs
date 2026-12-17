@@ -6,6 +6,15 @@ use crate::engine::{
 };
 
 pub(super) fn search(s: State, placeholder: &'static str, autofocus: bool) -> View {
+    search_field(s, placeholder, placeholder, autofocus)
+}
+
+fn search_field(
+    s: State,
+    description: &'static str,
+    placeholder: impl IntoReactive<String>,
+    autofocus: bool,
+) -> View {
     let escape = move || {
         if s.filter.with_untracked(String::is_empty) {
             s.find_nodes.set(false);
@@ -33,7 +42,7 @@ pub(super) fn search(s: State, placeholder: &'static str, autofocus: bool) -> Vi
         .child(
             nsh_base::input()
                 .label("筛选")
-                .accessibility_description(placeholder)
+                .accessibility_description(description)
                 .element_ref(&s.search)
                 .auto_focus(autofocus)
                 .flex_1()
@@ -255,20 +264,73 @@ impl std::ops::Deref for ConnectionRow {
     }
 }
 
+fn connection_chip_padding() -> Points {
+    px(((window().width.0 - 800.) / 20.).clamp(5., 10.))
+}
+
+fn connection_tools(s: State, rows: Memo<Vec<usize>>) -> View {
+    const HINT: &str = "搜索应用、进程、域名、IP、节点或规则";
+    let compact = signal(false);
+    let filter = search_field(
+        s,
+        HINT,
+        move || if compact.get() { "搜索连接" } else { HINT }.to_owned(),
+        false,
+    )
+    .on_layout(move |b: &Bounds<Points>| compact.set(b.size.width.0 < 320.));
+    let sort = s.connection_sort;
+    let order = row()
+        .gap(px(5.))
+        .children(
+            ["时间", "下载", "上传"]
+                .into_iter()
+                .enumerate()
+                .map(move |(i, title)| {
+                    chip(
+                        title,
+                        move || sort.get() == i as u8,
+                        move || sort.set(i as u8),
+                    )
+                    .px(connection_chip_padding)
+                }),
+        );
+    row()
+        .flex_1()
+        .min_w(px(0.))
+        .gap(px(8.))
+        .child(s.connection_owner.modes())
+        .child(filter)
+        .child(secondary(move || format!("{} 条连接", rows.with(Vec::len))).flex_shrink_0())
+        .child(order)
+        .child(pause(s))
+        .child(
+            destructive("关闭全部", move || {
+                s.confirm(
+                    "关闭所有连接",
+                    "将中断所有正在进行的网络请求，包括当前筛选结果之外的连接。",
+                    Action::Close(None),
+                )
+            })
+            .disabled(move || s.connections.with(|v| v.connections.is_empty())),
+        )
+}
+
 pub(super) fn connections(s: State) -> View {
-    only_running(s, move || {
-        let sort = s.connection_sort;
-        let rows = computed(move || {
-            s.connections
-                .with(|c| indices(c, &s.filter.get(), sort.get(), s.connection_owner.filter()))
-        });
-        view().flex_1().gap_3()
-            .child(toolbar(s,"搜索应用、进程、域名、IP、节点或规则")
-                .child(pause(s))
-                .child(destructive("关闭全部",move||s.confirm("关闭所有连接","将中断所有正在进行的网络请求，包括当前筛选结果之外的连接。",Action::Close(None))).disabled(move||s.connections.with(|v|v.connections.is_empty()))))
-            .child(row().child(s.connection_owner.modes()).child(secondary(move||format!("{} 条连接",rows.with(Vec::len)))).child(spacer())
-                .children(["时间","下载","上传"].into_iter().enumerate().map(|(i,k)|chip(k,move||sort.get()==i as u8,move||sort.set(i as u8)))))
-            .child(row().items_stretch().min_h(px(0.)).flex_1().gap(px(12.)).child(owners::panel(s)).child(table().min_w(px(0.))
+    let rows = computed(move || {
+        s.connections.with(|c| {
+            indices(
+                c,
+                &s.filter.get(),
+                s.connection_sort.get(),
+                s.connection_owner.filter(),
+            )
+        })
+    });
+    let header = page_header(s, Page::Connections)
+        .gap(px(8.))
+        .child(when(move || s.running(), move || connection_tools(s, rows)));
+    let body = only_running(s, move || {
+        row().items_stretch().min_h(px(0.)).flex_1().gap(px(12.)).child(owners::panel(s)).child(table().min_w(px(0.))
                 .child(table_header().child(secondary("目标与进程").flex_1()).child(secondary("代理链与规则").flex_1())
                     .child(secondary("下载").w(px(72.))).child(secondary("上传").w(px(72.))).child(view().w(px(28.))))
                 .child(list(move||rows.with(Vec::len),move|at|{
@@ -295,8 +357,9 @@ pub(super) fn connections(s: State) -> View {
                         .child(secondary(move||conn().map(|c|bytes(c.download)).unwrap_or_default()).w(px(72.)).text_color(good()))
                         .child(secondary(move||conn().map(|c|bytes(c.upload)).unwrap_or_default()).w(px(72.)).text_color(accent()))
                         .child(icon_button("关闭连接",CLOSE_ICON,muted(),move||if let Some(c)=conn(){s.send(Action::Close(Some(c.id.clone())))}))
-                }).fade_edges().estimated_item_size(px(60.)).flex_1().empty(s.connection_owner.empty(s)))))
-    })
+                }).fade_edges().estimated_item_size(px(60.)).flex_1().empty(s.connection_owner.empty(s))))
+    });
+    view().flex_1().min_h(px(0.)).child(header).child(body)
 }
 
 pub(super) fn logs(s: State) -> View {

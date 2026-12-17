@@ -101,6 +101,7 @@ impl Selection {
                         }
                     },
                 )
+                .px(connection_chip_padding)
             }))
     }
 

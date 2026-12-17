@@ -284,7 +284,6 @@ fn page_header(s: State, page: Page) -> View {
     let mut line = row()
         .flex_shrink_0()
         .h(|| px(if window().height.0 < 670. { 53. } else { 65. }))
-        .px(gutter)
         .gap(px(12.));
     if let Some(previous) = s.card_path.with(|path| path.last().copied()) {
         line = line.child(icon_button(
@@ -529,8 +528,8 @@ fn notices(s: State) -> impl IntoElement {
 fn page_area(s: State, page: Page) -> View {
     let custom_home = page == Page::Overview && s.themes.has_dashboard();
     let mut area = view().flex_1().min_w(px(0.)).min_h(px(0.));
-    if !custom_home {
-        area = area.child(Entrance::stage(0).reveal(page_header(s, page), 4.));
+    if !custom_home && page != Page::Connections {
+        area = area.child(Entrance::stage(0).reveal(page_header(s, page).px(gutter), 4.));
     }
     let mut body = view().flex_1().min_h(px(0.));
     if !custom_home || !s.themes.full_bleed() {

@@ -182,12 +182,16 @@ fn fixture(width: f32, height: f32) -> Headless {
 }
 
 fn fixture_on(root: Root, os: nsh_core::platform::Os, width: f32, height: f32) -> Headless {
+    Headless::start(fixture_config(root, os, width, height)).unwrap()
+}
+
+fn fixture_config(root: Root, os: nsh_core::platform::Os, width: f32, height: f32) -> EngineConfig {
     let mut config = EngineConfig::new(root);
     config.environment.os = os;
     config.environment.idiom = nsh_core::platform::Idiom::Desktop;
     config.environment.window = size(px(width), px(height));
     config.viewport = config.environment.window;
-    Headless::start(config).unwrap()
+    config
 }
 
 #[test]
@@ -1147,6 +1151,59 @@ fn sidebar_actions_keep_the_title_in_place() -> Result<(), String> {
     app.wait_for("保存聚合")?;
     app.press("返回")?;
     app.wait_for("添加订阅")?;
+    Ok(())
+}
+
+#[test]
+fn connection_controls_share_the_title_row() -> Result<(), String> {
+    for (root, width) in [
+        (Root::of::<RunningFixture>(), 892.),
+        (Root::of::<ThemePagesFixture>(), 1133.),
+    ] {
+        let config = fixture_config(root, nsh_core::platform::Os::MacOs, width, 600.);
+        #[cfg(target_os = "macos")]
+        let mut app =
+            Headless::start_with_text_engine(config, nsh_platform_macos::CoreTextEngine::default)
+                .unwrap();
+        #[cfg(not(target_os = "macos"))]
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("label:连接")?;
+        app.set_viewport(size(px(width), px(600.)))?;
+        app.press("label:连接")?;
+        app.wait_for("5000 条连接")?;
+        let mut right = 0.;
+        let mut center = None;
+        for name in [
+            "role:header[连接]",
+            "label:应用",
+            "label:进程",
+            "label:筛选",
+            "5000 条连接",
+            "label:时间",
+            "label:下载",
+            "label:上传",
+            "label:暂停",
+            "label:关闭全部",
+        ] {
+            let item = app.screen().layout(name)?.ok_or_else(|| name.to_string())?;
+            let bounds = item.bounds;
+            assert!(!item.hidden && !item.clipped, "{name}: {item:?}");
+            assert!(bounds.origin.x.0 >= right, "{name}: {bounds:?}");
+            right = bounds.origin.x.0 + bounds.size.width.0;
+            assert!(right <= width, "{name}: {bounds:?}");
+            let y = bounds.origin.y.0 + bounds.size.height.0 / 2.;
+            assert!(
+                (y - *center.get_or_insert(y)).abs() <= 1.,
+                "{name}: {bounds:?}"
+            );
+        }
+        let input = app.screen().layout("label:筛选")?.unwrap().bounds;
+        assert!(input.size.width.0 >= 52., "{width}: {input:?}");
+        app.press("label:关闭全部")?;
+        app.wait_for("关闭所有连接")?;
+        app.press("返回")?;
+        app.wait_for("5000 条连接")?;
+    }
     Ok(())
 }
 
