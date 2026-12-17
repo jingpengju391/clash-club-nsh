@@ -144,7 +144,7 @@ jobs:
           $notes = @"
           [下载 Windows x64 安装程序]($repo/releases/download/$tag/$installer)
 
-          双击安装程序即可安装 Clash Club，内置 Mihomo Smart。升级前请从托盘退出旧版。
+          双击安装程序即可安装 Clash Club，内置 Concord。升级前请从托盘退出旧版。
           ZIP 供应用内更新和免安装使用。两个文件均附同名 SHA-256 校验文件。[安装与迁移]($repo/blob/$env:GITHUB_SHA/native/README.md)
           "@
           gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --verify-tag --title "Clash Club $tag" --notes $notes
