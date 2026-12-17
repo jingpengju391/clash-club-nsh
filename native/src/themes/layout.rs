@@ -75,6 +75,7 @@ pub enum Tone {
     RailMuted,
     RailAccent,
     Border,
+    Ring,
     Good,
 }
 
@@ -220,6 +221,42 @@ pub enum Nav {
     Icon,
     Tile,
     Button,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NavRing {
+    None,
+    Hover,
+    Always,
+    Selected,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct NavOptions {
+    pub ring: Option<NavRing>,
+    pub ring_width: Option<f32>,
+    pub radius: Option<u8>,
+    pub ring_color: Option<Tone>,
+    pub hover_ring_color: Option<Tone>,
+    pub hover_bg: Option<Tone>,
+    pub transition_ms: Option<u16>,
+}
+
+impl NavOptions {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.ring_width.is_none_or(|n| (0.5..=6.).contains(&n)),
+            "导航描边宽度范围 0.5–6 px"
+        );
+        ensure!(self.radius.is_none_or(|n| n <= 64), "导航圆角最多 64 px");
+        ensure!(
+            self.transition_ms.is_none_or(|n| n <= 1000),
+            "导航过渡时间最多 1000 ms"
+        );
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -379,6 +416,8 @@ pub enum Widget {
     Link {
         page: Destination,
         style: Nav,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        options: Option<NavOptions>,
     },
     Preview {
         kind: Preview,
@@ -571,6 +610,10 @@ impl Check {
                     "每个布局最多 3 个图表，高度 32–360"
                 );
             }
+            Widget::Link {
+                options: Some(options),
+                ..
+            } => options.validate()?,
             Widget::Slot { name, options } => {
                 if let Some(layout) = options {
                     ensure!(*name == Slot::Services, "只有服务状态插槽支持布局参数");

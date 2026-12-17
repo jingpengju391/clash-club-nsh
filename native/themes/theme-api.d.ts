@@ -38,6 +38,7 @@ type ThemeTone =
   | 'railMuted'
   | 'railAccent'
   | 'border'
+  | 'ring'
   | 'good'
 type ThemeMetric =
   | 'download'
@@ -166,6 +167,19 @@ interface ThemeGroup<Style extends ThemeBox = ThemeBox> {
   (...children: ThemeWidget[]): ThemeWidget
   (style: Style, ...children: ThemeWidget[]): ThemeWidget
 }
+interface ThemeNavOptions {
+  /** 默认悬停显示，button 默认常显。键盘焦点提示独立绘制。 */
+  ring?: 'none' | 'hover' | 'always' | 'selected'
+  /** 0.5–6 逻辑像素，默认 2，button 默认 1。 */
+  ringWidth?: number
+  /** 0–64 的整数，pill 默认 14。 */
+  radius?: number
+  ringColor?: ThemeTone
+  hoverRingColor?: ThemeTone
+  hoverBg?: ThemeTone
+  /** 0–1000 毫秒，0 表示立即切换。 */
+  transitionMs?: number
+}
 interface ThemeUI {
   row: ThemeGroup
   stack: ThemeGroup
@@ -181,7 +195,11 @@ interface ThemeUI {
   value(key: ThemeMetric, tone?: ThemeTone, size?: number, bold?: boolean): ThemeWidget
   metric(key: ThemeMetric): ThemeWidget
   chart(style?: ThemePlot, height?: number, stretch?: boolean): ThemeWidget
-  nav(page: ThemeDestination, style?: 'icon' | 'tab' | 'tile' | 'button' | 'pill'): ThemeWidget
+  nav(
+    page: ThemeDestination,
+    style?: 'icon' | 'tab' | 'tile' | 'button' | 'pill',
+    options?: ThemeNavOptions
+  ): ThemeWidget
   slot(name: ThemeSlot): ThemeWidget
   slot(name: 'services', options: ThemeServiceLayout): ThemeWidget
   when(condition: ThemeCondition, yes: ThemeWidget, no: ThemeWidget): ThemeWidget

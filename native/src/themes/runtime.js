@@ -65,7 +65,20 @@ globalThis.compileTheme = function (source) {
       height,
       stretch
     }),
-    nav: (page, style = 'tab') => ({ type: 'link', page, style }),
+    nav(page, style = 'tab', options) {
+      if (options !== undefined) {
+        if (!options || typeof options !== 'object' || Array.isArray(options)) {
+          throw new Error('导航样式参数需要是对象')
+        }
+        // JSON.stringify turns non-finite numbers into null, losing the invalid value.
+        for (const value of Object.values(options)) {
+          if (value !== undefined && typeof value !== 'string' && !Number.isFinite(value)) {
+            throw new Error('导航样式参数只支持字符串和有限数值')
+          }
+        }
+      }
+      return { type: 'link', page, style, options }
+    },
     preview: (kind) => ({ type: 'preview', kind }),
     navOrder: () => ({ type: 'navOrder' }),
     setting: (key) => ({ type: 'setting', key }),

@@ -1,5 +1,7 @@
 use super::*;
-use crate::themes::{Nav, ServiceLayout, Slot, Widget};
+use crate::themes::{Nav, NavOptions, NavRing, ServiceLayout, Slot, Widget};
+
+const PILL_RADIUS: u8 = 14;
 
 pub(super) fn compact() -> bool {
     window().width.0 < 1050.
@@ -95,6 +97,7 @@ fn ordered<'a>(items: &'a [Widget], order: &[Destination]) -> Vec<&'a Widget> {
 fn top_items(s: State, items: &[Widget], order: &[Destination]) -> View {
     let highlight = Indicator::new();
     let mut pages = Vec::new();
+    let mut radii = Vec::new();
     let mut targets = Vec::new();
     let links = ordered(items, order)
         .into_iter()
@@ -102,14 +105,17 @@ fn top_items(s: State, items: &[Widget], order: &[Destination]) -> View {
             if let Widget::Link {
                 page,
                 style: Nav::Pill,
+                options,
             } = item
                 && let Some(page) = s.themes.resolve(page)
             {
                 let target = element_ref();
                 let i = pages.len();
+                let options = options.unwrap_or_default();
                 pages.push(page);
+                radii.push(options.radius.unwrap_or(PILL_RADIUS));
                 targets.push(target);
-                link(s, page, Nav::Pill, Some((highlight, i))).element_ref(&target)
+                link(s, page, Nav::Pill, options, Some((highlight, i))).element_ref(&target)
             } else {
                 dashboard::widget(s, item)
             }
@@ -125,18 +131,19 @@ fn top_items(s: State, items: &[Widget], order: &[Destination]) -> View {
             highlight
                 .background(selected, targets)
                 .h(px(35.))
-                .rounded(px(14.))
+                .rounded(move || px(selected.get().map_or(PILL_RADIUS, |i| radii[i]) as f32))
                 .bg(primary()),
         );
     }
     bar.children(links)
 }
 
-pub(super) fn navigation(s: State, page: Page, style: Nav) -> View {
+pub(super) fn navigation(s: State, page: Page, style: Nav, options: NavOptions) -> View {
     if style == Nav::Button {
-        return button(s.themes.title(page), move || s.goto(page));
+        let button = button(s.themes.title(page), move || s.goto(page));
+        return nav_style(button, style, options, move || s.page.get() == page);
     }
-    link(s, page, style, None).bg(move || {
+    link(s, page, style, options, None).bg(move || {
         if s.page.get() == page {
             primary()
         } else if matches!(style, Nav::Tile | Nav::Icon) {
@@ -176,7 +183,7 @@ pub(super) fn top_link(s: State, key: &Destination) -> Option<(&'static str, Str
             .iter()
             .chain(&shell.at(!small).top)
             .find_map(|item| match item {
-                Widget::Link { page, style } if page == key => Some(*style == Nav::Pill),
+                Widget::Link { page, style, .. } if page == key => Some(*style == Nav::Pill),
                 _ => None,
             })
     })?;
@@ -187,7 +194,65 @@ pub(super) fn top_link(s: State, key: &Destination) -> Option<(&'static str, Str
     ))
 }
 
-fn link(s: State, page: Page, style: Nav, highlight: Option<(Indicator, usize)>) -> View {
+fn nav_style(
+    mut link: View,
+    style: Nav,
+    options: NavOptions,
+    current: impl Fn() -> bool + Copy + 'static,
+) -> View {
+    let button = style == Nav::Button;
+    let ring = options.ring.unwrap_or(if button {
+        NavRing::Always
+    } else {
+        NavRing::Hover
+    });
+    let color = options.ring_color.map(dashboard::tone).unwrap_or_else(|| {
+        if button && ring == NavRing::Always {
+            outline()
+        } else {
+            selected_edge()
+        }
+    });
+    let hovered = options.hover_ring_color.map_or(color, dashboard::tone);
+    if let Some(width) = options.ring_width {
+        // The border occupies layout space. Keep the original hit area and text position.
+        link = link.border(px(width));
+        if button {
+            link = link.px(px(12. - width)).py(px(6. - width));
+        }
+    }
+    if let Some(radius) = options
+        .radius
+        .or((style == Nav::Pill).then_some(PILL_RADIUS))
+    {
+        link = link.rounded(px(radius as f32));
+    }
+    if let Some(ms) = options.transition_ms {
+        link = link.duration(ms as f32);
+    }
+    if let Some(bg) = options.hover_bg {
+        // A selected link uses on_primary text over the selection indicator.
+        link = link
+            .hover(|h| h.style_when(move || button || !current(), |v| v.bg(dashboard::tone(bg))));
+    }
+    let link = link.border_color(AdaptiveColor::TRANSPARENT);
+    match ring {
+        NavRing::None => link,
+        NavRing::Hover => link.hover(|h| h.border_color(hovered)),
+        NavRing::Always => link.border_color(color).hover(|h| h.border_color(hovered)),
+        NavRing::Selected => link
+            .style_when(current, |v| v.border_color(color))
+            .hover(|h| h.style_when(current, |v| v.border_color(hovered))),
+    }
+}
+
+fn link(
+    s: State,
+    page: Page,
+    style: Nav,
+    options: NavOptions,
+    highlight: Option<(Indicator, usize)>,
+) -> View {
     let current = move || s.page.get() == page;
     let label_text = s.themes.title(page);
     let pill = style == Nav::Pill;
@@ -203,8 +268,9 @@ fn link(s: State, page: Page, style: Nav, highlight: Option<(Indicator, usize)>)
         .accessibility_state(move || selected_state(current()))
         .items_center()
         .justify_center()
-        .flex_shrink_0()
-        .hover(|h| h.border_color(selected_edge()));
+        .flex_shrink_0();
+    let link = nav_style(link, style, options, current);
+    let width = options.ring_width.unwrap_or(2.);
     let link = if let Some((bar, i)) = highlight {
         link.child(bar.glyph(i as f32 - 0.22, path))
     } else {
@@ -229,28 +295,32 @@ fn link(s: State, page: Page, style: Nav, highlight: Option<(Indicator, usize)>)
                 title = title.bind_color(&bar.color(i as f32 + 0.13, ink(), on_primary()));
             }
             link.flex_row()
-                .px(px(if compact() { 6. } else { 13. }))
+                .px(px(if compact() { 8. } else { 15. } - width))
                 .h(px(35.))
                 .gap(px(7.))
-                .rounded(px(14.))
                 .child(title)
         }
         Nav::Icon => link.size(px(38.)),
         Nav::Tile => link.w(px(66.)).h(px(54.)).gap(px(4.)).child(
             label(label_text)
-                .max_w(px(62.))
+                .max_w(px((66. - 2. * width).min(62.)))
                 .truncate()
                 .text_size(px(11.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(color),
         ),
-        _ => link.flex_row().px(px(10.)).h(px(35.)).gap(px(6.)).child(
-            label(label_text)
-                .max_w(px(132.))
-                .truncate()
-                .text_color(color)
-                .font_weight(FontWeight::SEMIBOLD),
-        ),
+        _ => link
+            .flex_row()
+            .px(px(12. - width))
+            .h(px(35.))
+            .gap(px(6.))
+            .child(
+                label(label_text)
+                    .max_w(px(132.))
+                    .truncate()
+                    .text_color(color)
+                    .font_weight(FontWeight::SEMIBOLD),
+            ),
     }
 }
 

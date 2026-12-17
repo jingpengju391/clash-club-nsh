@@ -60,7 +60,7 @@ pub(super) fn probe_layout(s: State) -> ProbeLayout {
     layout
 }
 
-fn tone(key: Tone) -> AdaptiveColor {
+pub(super) fn tone(key: Tone) -> AdaptiveColor {
     match key {
         Tone::Ink => ink(),
         Tone::Muted => muted(),
@@ -78,6 +78,7 @@ fn tone(key: Tone) -> AdaptiveColor {
         Tone::RailMuted => rail_muted(),
         Tone::RailAccent => rail_accent(),
         Tone::Border => border(),
+        Tone::Ring => selected_edge(),
         Tone::Good => good(),
     }
 }
@@ -259,10 +260,13 @@ pub(super) fn widget(s: State, item: &Widget) -> View {
             let key = *key;
             typography(move || reading(s, key), *tone, *size, *bold)
         }
-        Widget::Link { page, style } => s
-            .themes
-            .resolve(page)
-            .map_or_else(view, |p| frame::navigation(s, p, *style)),
+        Widget::Link {
+            page,
+            style,
+            options,
+        } => s.themes.resolve(page).map_or_else(view, |p| {
+            frame::navigation(s, p, *style, options.unwrap_or_default())
+        }),
         Widget::Preview { kind } => previews::preview(s, *kind),
         Widget::NavOrder => pages::nav_order(s),
         Widget::Setting { key } => pages::setting(s, key),

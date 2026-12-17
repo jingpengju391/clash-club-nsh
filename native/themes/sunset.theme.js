@@ -4,7 +4,7 @@ defineTheme({
   apiVersion: 1,
   id: 'example.sunset',
   name: '日落橘猫',
-  version: '1.4.0',
+  version: '1.4.1',
   author: 'Clash Party',
   fullBleed: true,
   dashboardScroll: false,
@@ -51,12 +51,14 @@ defineTheme({
   shell({ ui }) {
     /** @type {ThemePage[]} */
     const pages = ['overview', 'proxies', 'profiles', 'connections', 'settings']
+    /** @type {ThemeNavOptions} */
+    const nav = { ring: 'none', hoverBg: 'tint' }
     return {
       top: [
         ui.slot('brand'),
         ui.spacer(),
-        ...pages.map((page) => ui.nav(page, 'pill')),
-        ui.nav('custom:more', 'pill'),
+        ...pages.map((page) => ui.nav(page, 'pill', nav)),
+        ui.nav('custom:more', 'pill', nav),
         ui.spacer()
       ],
       body: ui.page()

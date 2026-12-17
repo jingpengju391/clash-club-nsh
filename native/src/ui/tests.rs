@@ -372,6 +372,152 @@ fn ThemePagesFixture() -> impl IntoElement {
     saving_theme_window(sunset_state(), false)
 }
 
+#[test]
+fn sunset_navigation_hover_changes_only_the_background() -> Result<(), String> {
+    use nsh_core::platform::{ColorScheme, Os};
+    for (scheme, width, tint) in [
+        (ColorScheme::Light, 892., 0xffead5ff),
+        (ColorScheme::Dark, 1120., 0x512d27ff),
+    ] {
+        let mut config = fixture_config(Root::of::<ThemePagesFixture>(), Os::MacOs, width, 740.);
+        config.environment.color_scheme = scheme;
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("label:更多")?;
+        app.pause_clock()?;
+        for target in ["label:订阅管理", "label:更多"] {
+            let normal = app.screen().view_style(target)?.unwrap();
+            assert_eq!(normal.border_colors, [0; 4]);
+            assert_eq!(normal.background_color, None);
+            app.hover(target)?;
+            app.run_for(Duration::from_millis(200))?;
+            let mut hovered = normal;
+            hovered.background_color = Some(tint);
+            assert_eq!(app.screen().view_style(target)?, Some(hovered), "{target}");
+            app.hover("label:网络概览")?;
+            app.run_for(Duration::from_millis(200))?;
+            assert_eq!(app.screen().view_style(target)?, Some(normal), "{target}");
+        }
+    }
+    Ok(())
+}
+
+#[component]
+fn NavRingFixture() -> impl IntoElement {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("nav.theme.js");
+    std::fs::write(
+        &file,
+        r#"defineTheme({
+          apiVersion: 1, id: 'test.nav', name: 'Nav', author: 'Test', version: '1.0.0',
+          cssVars: { theme: { card: '#ffffff', primary: '#112233', ring: '#008000',
+                              border: '#113355', accent: '#ddeecc' } },
+          pages: { tools: { title: '自定义网络工具', render: ({ui}) => [ui.text('工具')] } },
+          shell({ ui, compact }) {
+            return {
+              top: [
+                ui.nav('overview', 'pill'),
+                ui.nav('profiles', 'pill', { ring: 'none', hoverBg: 'tint', radius: 5 }),
+                ui.nav('connections', 'pill', {
+                  ring: 'always', ringColor: 'border', hoverRingColor: 'ring',
+                  radius: 0, ringWidth: compact ? 1 : 6, transitionMs: 0
+                }),
+                ui.nav('settings', 'pill', { ring: 'selected', radius: 9, hoverBg: 'tint' })
+              ],
+              body: ui.stack(ui.page(), ui.row(
+                ui.nav('logs', 'button', { ring: 'none', hoverBg: 'tint' }),
+                ui.nav('rules', 'tab', { ringWidth: 3, radius: 4, ringColor: 'border' }),
+                ui.nav('proxy', 'icon', { ring: 'none' }),
+                ui.nav('custom:tools', 'tile', { ringWidth: 6, radius: 2 })
+              ))
+            }
+          }
+        })"#,
+    )
+    .unwrap();
+    let s = running_state();
+    s.themes
+        .try_plugin(Arc::new(crate::themes::inspect(&file).unwrap()));
+    crate::window(s)
+}
+
+#[test]
+fn theme_navigation_rings_follow_hover_selection_and_layout() -> Result<(), String> {
+    let mut config = fixture_config(
+        Root::of::<NavRingFixture>(),
+        nsh_core::platform::Os::MacOs,
+        1120.,
+        740.,
+    );
+    config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+    let mut app = Headless::start(config).unwrap();
+    let overview = "label:网络概览";
+    let profiles = "label:订阅管理";
+    let connections = "label:连接";
+    let settings = "label:应用设置";
+    app.wait_for(profiles)?;
+    app.pause_clock()?;
+    let style = |app: &Headless, target| app.screen().view_style(target).unwrap().unwrap();
+    let hover = |app: &mut Headless, target| -> Result<_, String> {
+        app.hover(target)?;
+        app.run_for(Duration::from_millis(200))?;
+        Ok(style(app, target))
+    };
+    let clear = [0; 4];
+    let ring = [0x008000ff; 4];
+    let border = [0x113355ff; 4];
+    let tint = Some(0xddeeccff);
+    assert_eq!(style(&app, overview).border_colors, clear);
+    let default = hover(&mut app, overview)?;
+    assert_eq!(default.border_colors, ring);
+    assert_eq!(default.border_widths, [px(2.); 4]);
+    assert_eq!(default.corner_radii, [px(14.); 4]);
+    let hidden = hover(&mut app, profiles)?;
+    assert_eq!(hidden.border_colors, clear);
+    assert_eq!(hidden.background_color, tint);
+    assert_eq!(hidden.corner_radii, [px(5.); 4]);
+    assert_eq!(style(&app, overview).border_colors, clear);
+    for (width, stroke) in [(1120., 6.), (892., 1.)] {
+        app.set_viewport(size(px(width), px(740.)))?;
+        let bounds = app.screen().layout(connections)?.unwrap().bounds;
+        assert_eq!(
+            bounds.size,
+            app.screen().layout(profiles)?.unwrap().bounds.size
+        );
+        assert_eq!(style(&app, connections).border_colors, border);
+        app.hover(connections)?;
+        let active = style(&app, connections);
+        assert_eq!(active.border_colors, ring);
+        assert_eq!(active.border_widths, [px(stroke); 4]);
+        assert_eq!(active.corner_radii, [px(0.); 4]);
+        assert_eq!(app.screen().layout(connections)?.unwrap().bounds, bounds);
+        assert_eq!(hover(&mut app, settings)?.border_colors, clear);
+        assert_eq!(style(&app, connections).border_colors, border);
+    }
+    app.press(settings)?;
+    let selected = hover(&mut app, settings)?;
+    assert_eq!(selected.border_colors, ring);
+    assert_eq!(selected.background_color, None);
+    assert_eq!(hover(&mut app, "label:日志")?.border_colors, clear);
+    assert_eq!(style(&app, "label:日志").background_color, tint);
+    assert_eq!(style(&app, settings).border_colors, ring);
+    let tab = hover(&mut app, "label:规则")?;
+    assert_eq!(tab.border_widths, [px(3.); 4]);
+    assert_eq!(tab.border_colors, border);
+    assert_eq!(tab.corner_radii, [px(4.); 4]);
+    assert_eq!(hover(&mut app, "label:系统代理")?.border_colors, clear);
+    let tile = hover(&mut app, "label:自定义网络工具")?;
+    assert_eq!(tile.border_widths, [px(6.); 4]);
+    assert_eq!(tile.border_colors, ring);
+    assert_eq!(tile.corner_radii, [px(2.); 4]);
+    let title = app.screen().layout("text:自定义网络工具")?.unwrap();
+    assert!(!title.clipped && title.bounds.size.width <= px(54.));
+    app.press(overview)?;
+    app.run_for(Duration::from_millis(250))?;
+    assert_eq!(style(&app, settings).border_colors, clear);
+    Ok(())
+}
+
 #[component]
 fn PortraitFixture() -> impl IntoElement {
     use crate::engine::portrait::{Portrait, Switches};

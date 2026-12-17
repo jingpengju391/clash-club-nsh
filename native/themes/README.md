@@ -29,6 +29,8 @@ defineTheme({
     dark: { primary: '#ffb489', background: '#21151a', ring: '#ff924e' }
   },
   shell({ ui }) {
+    /** @type {ThemeNavOptions} */
+    const nav = { ring: 'hover', ringWidth: 1, radius: 10, hoverBg: 'tint', transitionMs: 100 }
     return {
       top: [ui.slot('brand'), ui.spacer(), ui.slot('power')],
       body: ui.stack(
@@ -36,10 +38,10 @@ defineTheme({
         ui.page(),
         ui.row(
           { bg: 'surface', padding: 10, justify: 'center' },
-          ui.nav('overview', 'pill'),
-          ui.nav('proxies', 'pill'),
-          ui.nav('profiles', 'pill'),
-          ui.nav('settings', 'pill')
+          ui.nav('overview', 'pill', nav),
+          ui.nav('proxies', 'pill', nav),
+          ui.nav('profiles', 'pill', nav),
+          ui.nav('settings', 'pill', nav)
         )
       )
     }
@@ -85,12 +87,27 @@ defineTheme({
 - `ui.row`、`ui.stack`、`ui.card` 的第一个参数可以是样式对象，其余参数是子组件。支持 `gap`、`padding`、`radius`、`bg`、`border`、`align`、`justify`、`grow`、`width`、`widthPercent` 和 `height`。固定宽度与百分比宽度二选一。`ui.spacer()` 占据剩余空间。
 - `ui.text` 放置静态文字，`ui.value`、`ui.metric`、`ui.counter` 显示实时值。`ui.when('running', yes, no)` 由宿主根据状态切换内容，也支持 `configured`、`dark`、`systemProxy`、`tun`。`ui.page()` 不能放进条件分支。
 - `ui.counter('uploadCard')` 和 `ui.counter('downloadCard')` 分别显示实时速率、本次内核运行的累计流量及最近 60 个采样。每张卡占用一个图表名额。可在标题行使用 `ui.counter('connectionsInline')` 显示活动连接数。
-- `ui.nav(page, style)` 生成可点击的导航，样式可选 `tab`、`pill`、`icon`、`tile`、`button`。页面名、颜色和读数的完整列表见 [theme-api.d.ts](theme-api.d.ts)。
+- `ui.nav(page, style, options)` 生成可点击的导航，样式可选 `tab`（默认）、`pill`、`icon`、`tile`、`button`。第三个参数可选，控制[导航描边和悬停效果](#导航描边和悬停效果)。页面名、颜色和读数的完整列表见 [theme-api.d.ts](theme-api.d.ts)。
 - `ui.banner('sunset', content)` 在概览中叠放内置风景插画与原生前景。每个布局最多一个横幅。目前只支持随应用提供的 `sunset` 插画，不接受路径、网址或外部资源。
 - `ui.slot(name)` 嵌入原生操作区域。`engine` 控制内核，`segments` 切换模式，`network` 显示系统代理和虚拟网卡，`quota` 显示订阅及配额。`currentRoute` 和 `routes` 仅用于概览，按需读取手动选择组。规则模式使用第一个可见选择组，全局模式使用 `GLOBAL`。每个布局中同一个插槽只能出现一次。
 - 概览还可以使用 3 个插槽。`node` 只读显示当前节点和内核状态，`exit` 显示出口地区、网络类型、六档风险评级和 IP，点击进入代理组。`services` 显示服务状态卡片和全部服务入口。`quota` 可以独立使用。
 - 可见的 `exit` 和 `services` 会通过内核的混合端口检测固定的公开站点。主题无法指定检测网址或读取响应数据。预览、未启动或尚未监听时不发起检测。见[出口与服务检测](../README.md#出口与服务检测)。
 - `ui.chart(style, height, stretch)` 选择图表、指定高度并决定是否占用额外空间。省略 `style` 时用顶层图表。
+
+### 导航描边和悬停效果
+
+每个导航项可单独配置，也可像上面的例子一样共用一份配置。例如，`ui.nav('profiles', 'pill', { ring: 'none', hoverBg: 'tint' })` 会让「订阅」在悬停时只显示底色。只传 `{ ring: 'none' }` 即可关闭胶囊按钮的悬停描边。键盘焦点提示独立保留。
+
+| 选项                          | 用途                                                                                                                                    |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `ring`                        | `'none'` 隐藏，`'hover'` 悬停显示，`'selected'` 仅当前页面显示，`'always'` 常显。默认 `'hover'`，`button` 默认 `'always'`。             |
+| `ringWidth`                   | 0.5–6 逻辑像素，默认 2，`button` 默认 1。                                                                                               |
+| `radius`                      | 0–64 的整数，单位为逻辑像素。0 为直角。`pill` 默认 14，顶部栏的选中底色沿用当前项圆角。                                                 |
+| `ringColor`、`hoverRingColor` | 描边颜色和悬停时的描边颜色。默认取主题的 `ring`，常显的 `button` 默认沿用原按钮边框色。悬停颜色省略时沿用描边颜色，仅在描边可见时生效。 |
+| `hoverBg`                     | 悬停时的底色。已选中的导航保留选中底色。`button` 沿用普通按钮的悬停效果，可用 `'surface'` 取消底色变化。                                |
+| `transitionMs`                | 悬停、按压等状态的过渡时长，0–1000 的整数，默认 125 毫秒，0 为立即切换。顶部栏的选中滑块使用独立动画。                                  |
+
+颜色字段使用 `ThemeTone` 名称，例如 `'ring'`、`'border'`、`'accent'`、`'tint'`。深浅色的具体色值在 `cssVars` 中设置。要让常显描边在悬停时变色，可传 `{ ring: 'always', ringColor: 'border', hoverRingColor: 'ring' }`。
 
 ### 服务状态布局
 

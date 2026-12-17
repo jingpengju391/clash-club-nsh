@@ -3,10 +3,16 @@ use super::*;
 const TIDE: &str = include_str!("../../themes/tidal.theme.js");
 const SUNSET_SERVICES: &str = "ui.slot('services', { limit: 4 })";
 
-fn sunset_130() -> String {
+fn sunset_140() -> String {
     Example::Sunset
         .source()
         .replace("\r\n", "\n")
+        .replace("'1.4.1'", "'1.4.0'")
+        .replace("'pill', nav)", "'pill')")
+}
+
+fn sunset_130() -> String {
+    sunset_140()
         .replace("'1.4.0'", "'1.3.0'")
         .replace("  dashboardScroll: false,\n", "")
         .replace(SUNSET_SERVICES, "ui.slot('services')")
@@ -259,6 +265,78 @@ fn invalid_window_and_node_templates_fail_before_preview() {
 }
 
 #[test]
+fn navigation_options_round_trip_without_changing_legacy_links() -> Result<()> {
+    let source = include_str!("../../themes/minimal.theme.js");
+    let theme = compiler::compile(&source.replace(
+        "ui.slot('brand')",
+        r#"ui.nav('overview'), ui.nav('profiles', 'pill', {
+            ring: compact ? 'none' : 'selected', ringWidth: compact ? 0.5 : 6,
+            radius: compact ? 0 : 64, ringColor: 'ring', hoverRingColor: 'accent',
+            hoverBg: 'tint', transitionMs: compact ? 0 : 1000
+        }), ui.nav('settings', 'button', {ring: compact ? 'hover' : 'always'})"#,
+    ))?;
+    let shell = theme.shell.as_ref().unwrap();
+    for compact in [false, true] {
+        let top = &shell.at(compact).top;
+        assert_eq!(
+            serde_json::to_value(&top[0])?,
+            serde_json::json!({"type":"link", "page":"overview", "style":"tab"})
+        );
+        let Widget::Link { options, .. } = &top[1] else {
+            panic!("expected a navigation link")
+        };
+        assert_eq!(
+            *options,
+            Some(NavOptions {
+                ring: Some(if compact {
+                    NavRing::None
+                } else {
+                    NavRing::Selected
+                }),
+                ring_width: Some(if compact { 0.5 } else { 6. }),
+                radius: Some(if compact { 0 } else { 64 }),
+                ring_color: Some(Tone::Ring),
+                hover_ring_color: Some(Tone::Accent),
+                hover_bg: Some(Tone::Tint),
+                transition_ms: Some(if compact { 0 } else { 1000 }),
+            })
+        );
+    }
+    let dir = tempfile::tempdir()?;
+    let store = Store::default().select(&theme);
+    store.save(dir.path())?;
+    assert_eq!(Store::load(dir.path())?, store);
+    let mut invalid = serde_json::to_value(&store)?;
+    invalid["plugins"][0]["shell"]["compact"]["top"][1]["options"]["ringWidth"] = 0.into();
+    std::fs::write(dir.path().join(STORE), serde_json::to_vec(&invalid)?)?;
+    assert!(Store::load(dir.path()).is_err());
+    Ok(())
+}
+
+#[test]
+fn navigation_options_are_checked_in_nested_and_responsive_layouts() {
+    let source = include_str!("../../themes/minimal.theme.js");
+    for options in [
+        "compact ? {ringWidth: 0.49} : {ring: 'hover'}",
+        "compact ? {ring: 'always'} : {ringWidth: 6.1}",
+        "{ringWidth: NaN}",
+        "{radius: Infinity}",
+        "{radius: 65}",
+        "{radius: 1.5}",
+        "{transitionMs: -1}",
+        "{transitionMs: 1001}",
+        "{ring: 'focus'}",
+        "{ringColor: '#ff924e'}",
+        "{hoverBg: 'unknown'}",
+        "{hoverringColor: 'ring'}",
+        "[]",
+    ] {
+        let js = source.replace("ui.nav(page)", &format!("ui.nav(page, 'tab', {options})"));
+        assert!(compiler::compile(&js).is_err(), "accepted {options}");
+    }
+}
+
+#[test]
 fn only_unmodified_sunset_gets_the_new_pages() -> Result<()> {
     use crate::engine::events::Page;
     let dir = tempfile::tempdir()?;
@@ -294,6 +372,20 @@ fn only_unmodified_sunset_gets_the_new_pages() -> Result<()> {
     let tidal = compiler::compile(TIDE)?;
     assert!(has_logs(&tidal.shell.as_ref().unwrap().wide));
     let base = Store::default().select(&tidal);
+    let mut before_tint = compiler::compile(&sunset_140())?;
+    let mut prefs = Preferences {
+        order: before_tint.navigation(),
+        services: vec![Target::Google],
+        ..Default::default()
+    };
+    prefs.order.rotate_right(1);
+    let saved = base.with_preferences(&before_tint, prefs);
+    saved.save(dir.path())?;
+    assert_eq!(Store::load(dir.path())?, saved.select(&current));
+    before_tint.css_vars["dark"]["ring"] = "#abcd12".into();
+    let customized = saved.select(&before_tint);
+    customized.save(dir.path())?;
+    assert_eq!(Store::load(dir.path())?, customized);
     let previous_sunset = compiler::compile(&sunset_130())?;
     assert!(previous_sunset.dashboard_scroll.is_none());
     base.select(&previous_sunset).save(dir.path())?;
