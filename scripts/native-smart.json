@@ -1,0 +1,57 @@
+{
+  "sources": {
+    "desktop": {
+      "repository": "kalicyh/mihomo-smart",
+      "version": "alpha-smart-1e5a05e8afea"
+    },
+    "compatibility": {
+      "repository": "vernesong/mihomo",
+      "tag": "Prerelease-Alpha",
+      "version": "alpha-smart-1348c4d"
+    }
+  },
+  "targets": {
+    "darwin-arm64": {
+      "source": "desktop",
+      "name": "mihomo-darwin-arm64",
+      "sha256": "b68e4565aaeef73f18c5011676a570311fb5f353aa48235cb3f5cbd7c3642153",
+      "binarySha256": "f9f61e2dff21dac02fa2ab3cd4b77df9750e07d617bbe332bb32c4c075c50f3d"
+    },
+    "darwin-x64": {
+      "source": "desktop",
+      "name": "mihomo-darwin-amd64-v2",
+      "sha256": "843e876e3eecfdcc6eb17b1420f84e1517da7148a1c4b719e2eff3298b467022",
+      "binarySha256": "7a3902544ed8f5f90d3f6da901d06b8242f805b2698702d3aa0fd2199f623cff"
+    },
+    "win32-arm64": {
+      "source": "desktop",
+      "name": "mihomo-windows-arm64",
+      "sha256": "d85f768e9cf504845c7a758b3f2ea3feef525fbaeb69dfae64f9e3d4f33c9e0b",
+      "binarySha256": "56957c7db28401f82274272d2e85b00ce880163ec058190977226882daec5ce3"
+    },
+    "win32-x64": {
+      "source": "desktop",
+      "name": "mihomo-windows-amd64-v2",
+      "sha256": "ec95ce2b3393ef3e0083ed1953171b202383958092ea66c4daa5b19df8c4ee23",
+      "binarySha256": "ba941ecbc5ece995e8998bdd19328ac205faad5d0c400938135a393c84a7af1e"
+    },
+    "win32-ia32": {
+      "source": "compatibility",
+      "name": "mihomo-windows-386-go120",
+      "sha256": "1bd414eb29bca2b43c348b313ee44574f2401268f16742c0746da56e1aa0c01f",
+      "binarySha256": "401de0ca14525a0fea023610e37a4deb43732ee7e02bdc28fb07d3e8e0e84813"
+    },
+    "linux-arm64": {
+      "source": "compatibility",
+      "name": "mihomo-linux-arm64",
+      "sha256": "dcad18c01c007ad0e1f74fc05f2a044689ecd0944d7ec838bed466f22922851b",
+      "binarySha256": "e013cef25adfbc9774c66fefb3a8cbf29f558bcb989e840aa3ae4f58684cd122"
+    },
+    "linux-x64": {
+      "source": "compatibility",
+      "name": "mihomo-linux-amd64-v2-go120",
+      "sha256": "9e945cb416ae29defa4350b82fd50201a0dbcd8a86ecc13c6ebb9641870807fd",
+      "binarySha256": "0ec9e19d2325d7ab9ba914c47688c73bf9f4fa1ac9c7aa00786920a70503faec"
+    }
+  }
+}

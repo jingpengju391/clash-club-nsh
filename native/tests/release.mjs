@@ -22,7 +22,9 @@ function releaseFixture(t) {
   const script = join(dir, 'scripts', 'native.mjs')
   mkdirSync(join(dir, 'scripts'))
   mkdirSync(join(native, 'src'), { recursive: true })
-  copyFileSync(new URL('../../scripts/native.mjs', import.meta.url), script)
+  for (const file of ['native.mjs', 'native-smart.json']) {
+    copyFileSync(new URL('../../scripts/' + file, import.meta.url), join(dir, 'scripts', file))
+  }
   writeFileSync(join(native, 'src', 'main.rs'), 'fn main() {}')
   const manifest = { name: 'Fixture', id: 'org.example.fixture', version: '2.0.5', build: 1 }
   writeFileSync(join(native, 'nsh.json'), JSON.stringify(manifest))
@@ -101,9 +103,32 @@ test(
     delete env.CARGO_BUILD_TARGET
     delete env.NSH_DIST_DIR
     delete env.NSH_MACOS_INSTALLER_IDENTITY
+    const stale = spawnSync(process.execPath, [script, 'package'], {
+      cwd: dir,
+      env,
+      encoding: 'utf8'
+    })
+    assert.notEqual(stale.status, 0)
+    assert.match(stale.stderr, /SHA-256 mismatch for mihomo-smart/)
+    const lock = join(dir, 'scripts', 'native-smart.json')
+    const pins = JSON.parse(readFileSync(lock, 'utf8'))
+    pins.targets['darwin-' + process.arch].binarySha256 = createHash('sha256')
+      .update(readFileSync(join(sidecar, 'mihomo-smart')))
+      .digest('hex')
+    writeFileSync(lock, JSON.stringify(pins))
     execFileSync(process.execPath, [script, 'package'], { cwd: dir, env, stdio: 'pipe' })
     const app = join(dir, 'dist', 'native', 'Clash Party Native.app')
     execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', app])
+    const infoPlist = JSON.parse(
+      execFileSync('/usr/bin/plutil', [
+        '-convert',
+        'json',
+        '-o',
+        '-',
+        join(app, 'Contents', 'Info.plist')
+      ])
+    )
+    assert.equal(infoPlist.LSMinimumSystemVersion, process.arch === 'arm64' ? '13.0' : '12.0')
     assert.deepEqual(
       readFileSync(join(app, 'Contents', 'Resources', 'service-icons-LICENSE.md')),
       readFileSync(join(native, 'assets', 'services', 'LICENSE.md'))

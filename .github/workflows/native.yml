@@ -6,6 +6,7 @@ on:
       - native/**
       - scripts/native.mjs
       - scripts/prepare.mjs
+      - scripts/native-smart.json
       - scripts/install-git-hooks.mjs
       - package.json
       - nub.lock

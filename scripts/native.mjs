@@ -90,17 +90,29 @@ function sign(binary, hardened = false, id) {
   if (identity === '-') options.push('--timestamp=none')
   run('/usr/bin/codesign', ['--force', '--sign', identity, ...options, binary])
 }
-function sidecars(dir) {
+async function fileSha256(file) {
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(file)) hash.update(chunk)
+  return hash.digest('hex')
+}
+
+async function sidecars(dir, arch) {
+  const { targets } = JSON.parse(
+    readFileSync(new URL('./native-smart.json', import.meta.url), 'utf8')
+  )
+  const pin = targets[`${process.platform}-${arch}`]
   const sidecar = join(dir, 'sidecar')
   mkdirSync(sidecar, { recursive: true })
   const bin = join(sidecar, bundledCore)
   copy(join(root, 'extra', 'sidecar', bundledCore), bin, true)
+  if ((await fileSha256(bin)) !== pin?.binarySha256) {
+    throw new Error(`SHA-256 mismatch for ${bundledCore}. Run nub run prepare:native`)
+  }
   if (mac) sign(bin, true, manifest.id + '.core')
 }
 function resources(dir) {
   const files = join(dir, 'files')
   mkdirSync(files, { recursive: true })
-  sidecars(dir)
   for (const name of [
     'country.mmdb',
     'geoip.metadb',
@@ -176,10 +188,11 @@ function macBundle(output, exe) {
   const bin = join(contents, 'MacOS')
   mkdirSync(bin, { recursive: true })
   const res = join(contents, 'Resources')
-  resources(res)
   copy(join(root, 'build', 'icon.icns'), join(res, 'AppIcon.icns'))
   const name = 'clash-party-native'
   copy(exe, join(bin, name), true)
+  const arch = run('/usr/bin/lipo', ['-archs', join(bin, name)], native, true)
+  run('/usr/bin/lipo', [join(res, 'sidecar', bundledCore), '-verify_arch', arch])
   const fields = {
     CFBundleDevelopmentRegion: 'zh_CN',
     CFBundleDisplayName: manifest.name,
@@ -192,7 +205,7 @@ function macBundle(output, exe) {
     CFBundleVersion: String(manifest.build),
     CFBundleInfoDictionaryVersion: '6.0',
     LSApplicationCategoryType: 'public.app-category.utilities',
-    LSMinimumSystemVersion: '12.0'
+    LSMinimumSystemVersion: arch === 'arm64' ? '13.0' : '12.0'
   }
   const plist = join(contents, 'Info.plist')
   const values = Object.entries(fields)
@@ -205,8 +218,6 @@ function macBundle(output, exe) {
       '\n<key>NSHighResolutionCapable</key><true/>\n</dict></plist>\n'
   )
   run('/usr/bin/plutil', ['-lint', plist])
-  const arch = run('/usr/bin/lipo', ['-archs', join(bin, name)], native, true)
-  run('/usr/bin/lipo', [join(res, 'sidecar', bundledCore), '-verify_arch', arch])
   sign(output, true)
   run('/usr/bin/codesign', ['--verify', '--deep', '--strict', output])
 }
@@ -252,23 +263,27 @@ async function pack() {
   const staging = mkdtempSync(join(dist, '.bundle-'))
   const name = mac ? 'Clash Party Native.app' : 'Clash Party Native'
   const os = mac ? 'macos' : win ? 'windows' : 'linux'
+  const cpu = host.split('-')[0]
+  const arch = { x86_64: 'x64', aarch64: 'arm64', i686: 'ia32' }[cpu]
   const archive =
     'clash-party-native-' +
     manifest.version +
     '-' +
     os +
     '-' +
-    host.split('-')[0] +
+    cpu +
     (mac ? '.pkg' : win ? '.zip' : '.tar.gz')
   const app = mac ? join(staging, 'payload', name) : join(staging, name)
   const output = join(staging, archive)
   try {
+    const res = mac ? join(app, 'Contents', 'Resources') : join(app, 'resources')
+    await sidecars(res, arch)
+    resources(res)
     cargo(['build', '--release', '--locked', '--bin', 'clash-party-native'])
     if (mac) {
       macBundle(app, exe)
       macInstaller(staging, app, output)
     } else {
-      resources(join(app, 'resources'))
       copy(exe, join(app, 'clash-party-native' + suffix), true)
       copy(
         join(root, 'resources', win ? 'icon.ico' : 'icon.png'),
@@ -283,9 +298,8 @@ async function pack() {
       artifacts.push(installer)
     }
     for (const file of artifacts) {
-      const hash = createHash('sha256')
-      for await (const chunk of createReadStream(join(staging, file))) hash.update(chunk)
-      writeFileSync(join(staging, file + '.sha256'), hash.digest('hex') + '  ' + file + '\n')
+      const hash = await fileSha256(join(staging, file))
+      writeFileSync(join(staging, file + '.sha256'), hash + '  ' + file + '\n')
     }
     const final = join(dist, name)
     if (existsSync(final)) renameSync(final, join(staging, 'previous'))

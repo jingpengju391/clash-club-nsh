@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import { createHash } from 'node:crypto'
 import { pipeline } from 'node:stream/promises'
 import zlib from 'zlib'
 import { execFileSync, execSync } from 'child_process'
@@ -111,9 +112,10 @@ if (!nativeOnly && !MIHOMO_ALPHA_MAP[`${platform}-${arch}`]) {
   throw new Error(`unsupported platform "${platform}-${arch}"`)
 }
 
-if (!MIHOMO_SMART_MAP[`${platform}-${arch}`]) {
+if (!nativeOnly && !MIHOMO_SMART_MAP[`${platform}-${arch}`]) {
   throw new Error(`unsupported platform "${platform}-${arch}"`)
 }
+const smartPin = nativeOnly ? nativeSmart() : null
 
 /**
  * core info
@@ -149,6 +151,42 @@ function mihomo() {
     exeFile,
     zipFile,
     downloadURL
+  }
+}
+
+function nativeSmart() {
+  const { sources, targets } = JSON.parse(
+    fs.readFileSync(new URL('./native-smart.json', import.meta.url), 'utf8')
+  )
+  const target = `${platform}-${arch}`
+  const asset = targets[target]
+  if (!asset) throw new Error(`Unsupported Mihomo Smart target "${target}"`)
+  const { name, sha256, binarySha256, source } = asset
+  const { repository, version, tag = version } = sources[source]
+  if (!version || !/^[a-f0-9]{64}$/.test(sha256) || !/^[a-f0-9]{64}$/.test(binarySha256)) {
+    throw new Error(`Invalid Mihomo Smart pin for "${target}" in scripts/native-smart.json`)
+  }
+  const win = platform === 'win32'
+  const zipFile = `${name}-${version}.${win ? 'zip' : 'gz'}`
+  return {
+    name: 'mihomo-smart',
+    targetFile: win ? 'mihomo-smart.exe' : 'mihomo-smart',
+    exeFile: win ? name + '.exe' : name,
+    zipFile,
+    downloadURL: `https://github.com/${repository}/releases/download/${tag}/${zipFile}`,
+    sha256,
+    binarySha256
+  }
+}
+
+async function verifySha256(file, expected) {
+  const hash = createHash('sha256')
+  for await (const chunk of fs.createReadStream(file)) hash.update(chunk)
+  const actual = hash.digest('hex')
+  if (actual !== expected) {
+    throw new Error(
+      `SHA-256 mismatch for ${path.basename(file)}: expected ${expected}, got ${actual}`
+    )
   }
 }
 
@@ -190,10 +228,13 @@ async function resolveSidecar(binInfo) {
       await downloadFile(downloadURL, tempZip)
     }
 
+    if (nativeOnly) await verifySha256(tempZip, binInfo.sha256)
+
     if (zipFile.endsWith('.zip')) {
       if (nativeOnly) {
         // Windows ships bsdtar, also used to create the native ZIP.
         execFileSync('tar', ['-xf', tempZip, '-C', tempDir, exeFile])
+        await verifySha256(tempExe, binInfo.binarySha256)
       } else {
         const zip = await openZip(tempZip)
         zip.extractAllTo(tempDir, true)
@@ -225,6 +266,7 @@ async function resolveSidecar(binInfo) {
         zlib.createGunzip(),
         fs.createWriteStream(tempExe)
       )
+      if (nativeOnly) await verifySha256(tempExe, binInfo.binarySha256)
       fs.chmodSync(tempExe, 0o755)
       fs.renameSync(tempExe, sidecarPath)
     }
@@ -492,7 +534,9 @@ const optionalCoreTasks = [
 const coreTasks = [
   {
     name: 'mihomo-smart',
-    func: () => getLatestSmartVersion().then(() => resolveSidecar(mihomoSmart())),
+    func: nativeOnly
+      ? () => resolveSidecar(smartPin)
+      : () => getLatestSmartVersion().then(() => resolveSidecar(mihomoSmart())),
     retry: 5
   },
   { name: 'mmdb', func: resolveMmdb, retry: 5 },
