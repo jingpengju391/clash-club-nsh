@@ -38,6 +38,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           persist-credentials: false
+          fetch-depth: 0
       - &nub
         name: Set up Nub and Node.js
         uses: nubjs/setup-nub@8c7bade1432a9acf9a7ad169aa7288713d046161 # v0.6.2
@@ -56,10 +57,6 @@ jobs:
           workspaces: native
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/mod' }}
-      - &set_version
-        name: Set NSH version from release tag
-        if: &release_tag github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
-        run: node scripts/native.mjs release-version
       - name: Format and lint
         run: nub run check:native
       - name: Offline tests
@@ -82,7 +79,6 @@ jobs:
       - *nub
       - *rust
       - *rust_cache
-      - *set_version
       - *prepare
       - name: Install NSIS
         run: choco install nsis --version=3.13.0 --yes --no-progress
@@ -98,7 +94,7 @@ jobs:
           archive: false
           if-no-files-found: error
       - name: Upload release files
-        if: *release_tag
+        if: &release_tag github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: clash-party-native-windows-x64

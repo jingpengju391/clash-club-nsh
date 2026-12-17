@@ -4,6 +4,12 @@ pub mod storage;
 pub mod themes;
 mod ui;
 
+const DISPLAY_VERSION: &str = concat!(
+    env!("CLASH_PARTY_VERSION"),
+    " Build ",
+    env!("CLASH_PARTY_BUILD")
+);
+
 use engine::service::Client;
 use nsh_core::desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes, WindowKind};
 use nsh_core::element::desktop::{

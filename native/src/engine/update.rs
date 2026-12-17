@@ -17,7 +17,7 @@ use std::{
 use tokio::{sync::mpsc::Sender, task::JoinHandle};
 
 const REPO: &str = "kalicyh/clash-party-nsh";
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const VERSION: &str = env!("CLASH_PARTY_VERSION");
 
 pub fn releases_url() -> String {
     format!("https://github.com/{REPO}/releases/latest")

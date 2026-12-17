@@ -142,7 +142,7 @@ impl Service {
         };
         match name {
             "get_state" => Ok(json!({
-                "appVersion":env!("CARGO_PKG_VERSION"),"coreRunning":self.process.is_some(),
+                "appVersion":env!("CLASH_PARTY_VERSION"),"coreRunning":self.process.is_some(),
                 "core":c.core(),"mode":c.control["mode"],"tunEnabled":self.listening() && c.control["tun"]["enable"]==true,
                 "systemProxyEnabled":self.proxy.is_some(),
                 "currentProfile":c.item(Kind::Profile,c.current()).ok().map(|p|self.mcp.summary(p)),

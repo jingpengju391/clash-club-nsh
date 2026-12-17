@@ -202,6 +202,8 @@ fn app_updates_are_available_in_settings() -> Result<(), String> {
     app.wait_for("软件更新")?;
     app.wait_for("启动时检查更新")?;
     app.wait_for("GitHub 发布页")?;
+    app.wait_for(&format!("当前版本 {}", crate::DISPLAY_VERSION))?;
+    app.wait_for(&format!("Clash Party   {}", crate::DISPLAY_VERSION))?;
     app.press("检查更新")?;
     app.wait_for("后台服务没有启动")?;
     Ok(())
@@ -1138,6 +1140,15 @@ fn UpdateFixture() -> impl IntoElement {
     s.page.set(Page::Settings);
     s.receive(Event::AppUpdate(Update::Downloading(35)));
     view()
+        .child(button("模拟已是最新", move || {
+            s.receive(Event::AppUpdate(Update::Current));
+        }))
+        .child(button("模拟发现更新", move || {
+            s.receive(Event::AppUpdate(Update::Available {
+                tag: "v9.0.0".into(),
+                size: 512,
+            }));
+        }))
         .child(button("模拟下载完成", move || {
             s.receive(Event::AppUpdate(Update::Ready("v3.1.0".into())));
         }))
@@ -1151,6 +1162,17 @@ fn UpdateFixture() -> impl IntoElement {
                 settings::updates(s)
             }
         }))
+}
+
+#[test]
+fn update_status_shows_local_build_and_preserves_release_tag() -> Result<(), String> {
+    let mut app = Headless::start(EngineConfig::new(Root::of::<UpdateFixture>())).unwrap();
+    app.wait_for("模拟已是最新")?;
+    app.press("模拟已是最新")?;
+    app.wait_for(&format!("当前版本 {}，暂无更新", crate::DISPLAY_VERSION))?;
+    app.press("模拟发现更新")?;
+    app.wait_for(&format!("{} → v9.0.0  ·  512 B", crate::DISPLAY_VERSION))?;
+    Ok(())
 }
 
 #[test]

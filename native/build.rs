@@ -1,4 +1,7 @@
+mod version;
+
 fn main() {
+    version::generate();
     #[cfg(windows)]
     {
         println!("cargo:rerun-if-changed=app.rc");

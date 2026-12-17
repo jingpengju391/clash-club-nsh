@@ -25,57 +25,88 @@ function releaseFixture(t) {
   for (const file of ['native.mjs', 'native-smart.json']) {
     copyFileSync(new URL('../../scripts/' + file, import.meta.url), join(dir, 'scripts', file))
   }
-  writeFileSync(join(native, 'src', 'main.rs'), 'fn main() {}')
-  const manifest = { name: 'Fixture', id: 'org.example.fixture', version: '2.0.5', build: 1 }
+  copyFileSync(new URL('../version.rs', import.meta.url), join(native, 'version.rs'))
+  writeFileSync(join(native, 'build.rs'), 'mod version; fn main() { version::generate(); }')
+  writeFileSync(
+    join(native, 'src', 'main.rs'),
+    `fn main() {
+      println!("{} {}", env!("CLASH_PARTY_VERSION"), env!("CLASH_PARTY_BUILD"));
+      print!("{}", include_str!(concat!(env!("OUT_DIR"), "/nsh.json")));
+    }`
+  )
+  const manifest = { name: 'Fixture', id: 'org.example.fixture' }
   writeFileSync(join(native, 'nsh.json'), JSON.stringify(manifest))
-  const toml = [
-    '[package]',
-    'name = "clash-party-native"',
-    'version = "2.0.5"',
-    'edition = "2024"',
-    '[workspace]',
-    '[workspace.dependencies.fixture]',
-    'version = "1.2.3"'
-  ].join('\r\n')
-  writeFileSync(join(native, 'Cargo.toml'), toml)
-  const apply = (tag) =>
-    spawnSync(process.execPath, [script, 'release-version'], {
-      cwd: dir,
-      encoding: 'utf8',
-      env: { ...process.env, CARGO_NET_OFFLINE: 'true', GITHUB_REF_NAME: tag }
-    })
+  writeFileSync(
+    join(native, 'Cargo.toml'),
+    `[package]
+name = "clash-party-native"
+version = "0.0.0"
+edition = "2024"
 
-  return { dir, native, script, manifest, toml, apply }
+[build-dependencies]
+serde_json = "1"
+semver = "1"
+`
+  )
+  const env = { ...process.env, CARGO_NET_OFFLINE: 'true', CARGO_TARGET_DIR: join(dir, 'target') }
+  for (const key of Object.keys(env)) {
+    if (/^(GITHUB_REF|GIT_|CARGO_BUILD_TARGET$)/.test(key)) delete env[key]
+  }
+  const git = (...args) => execFileSync('git', args, { cwd: dir, env, encoding: 'utf8' })
+  git('init', '--quiet')
+  git('config', 'user.name', 'Fixture')
+  git('config', 'user.email', 'fixture@example.org')
+  git('config', 'commit.gpgSign', 'false')
+  git('config', 'tag.gpgSign', 'false')
+  execFileSync('cargo', ['generate-lockfile', '--offline'], { cwd: native, env, stdio: 'pipe' })
+  git('add', 'native', 'scripts')
+  git('commit', '-m', 'Initial')
+  return { dir, native, script, manifest, git, env }
 }
 
-test('release tags set the native version without changing dependency versions', (t) => {
-  const { native, manifest, toml, apply } = releaseFixture(t)
-  const read = (file) => readFileSync(join(native, file), 'utf8')
-  for (const version of ['2.0.6', '3.12.0']) {
-    const result = apply('v' + version)
+test('Cargo regenerates native metadata from Git history and release tags', (t) => {
+  const { dir, native, manifest, git, env } = releaseFixture(t)
+  const run = (ref = '', cwd = native) =>
+    spawnSync('cargo', ['run', '--locked', '--quiet'], {
+      cwd,
+      encoding: 'utf8',
+      env: { ...env, GITHUB_REF: ref }
+    })
+  const check = (version, build, ref) => {
+    const result = run(ref)
     assert.equal(result.status, 0, result.stderr)
-    assert.equal(read('Cargo.toml'), toml.replace('2.0.5', version))
-    assert.ok(read('Cargo.lock').includes(`name = "clash-party-native"\nversion = "${version}"`))
-    assert.deepEqual(JSON.parse(read('nsh.json')), { ...manifest, version })
+    const [header, ...json] = result.stdout.trim().split(/\r?\n/)
+    assert.equal(header, version + ' ' + build)
+    assert.deepEqual(JSON.parse(json.join('\n')), { ...manifest, version, build })
   }
 
-  const files = ['Cargo.toml', 'Cargo.lock', 'nsh.json']
-  const before = files.map(read)
-  for (const tag of ['2.0.6', 'v2.0', 'v2.00.6', 'v2.0.6-rc1', 'v2.0.6/other']) {
-    const result = apply(tag)
-    assert.notEqual(result.status, 0)
-    assert.match(result.stderr, /Expected an NSH release tag/)
-    assert.deepEqual(files.map(read), before)
-  }
+  for (const tag of ['9.0.0', 'v9.0', 'v9.00.0', 'v9.0.0-rc1', 'v9.0.0/other']) git('tag', tag)
+  assert.match(run().stderr, /No vX\.Y\.Z release tag/)
+  git('tag', 'v2.0.6')
+  check('2.0.6', 1)
+  git('commit', '--allow-empty', '-m', 'Next')
+  check('2.0.6', 2)
+  git('tag', 'v3.0.0-rc1')
+  check('2.0.6', 2)
+  git('tag', '-a', 'v3.0.0', '-m', 'Release')
+  check('3.0.0', 2)
+  check('3.0.0', 2, 'refs/tags/v3.0.0')
+  assert.match(run('refs/tags/v2.0.6').stderr, /Release tag does not point to HEAD/)
+  assert.match(run('refs/tags/v3.0.0-rc1').stderr, /Expected a release tag/)
+  assert.equal(git('status', '--porcelain', '--untracked-files=no'), '')
+
+  const shallow = join(dir, 'shallow')
+  git('clone', '--quiet', '--no-local', '--depth=1', dir, shallow)
+  assert.match(run('', join(shallow, 'native')).stderr, /Build numbers require full history/)
 })
 
 test(
   'macOS packages only the signed bundled core as setuid and ships the proxy helper separately',
   { skip: process.platform !== 'darwin' },
   (t) => {
-    const { dir, native, script, apply } = releaseFixture(t)
-    const result = apply('v3.0.0')
-    assert.equal(result.status, 0, result.stderr)
+    const { dir, native, script, git, env } = releaseFixture(t)
+    git('commit', '--allow-empty', '-m', 'Next')
+    git('tag', 'v3.0.0')
     symlinkSync(new URL('../../build/', import.meta.url), join(dir, 'build'))
     symlinkSync(new URL('../macos/', import.meta.url), join(native, 'macos'))
     symlinkSync(new URL('../assets/', import.meta.url), join(native, 'assets'))
@@ -92,15 +123,9 @@ test(
     })
     copyFileSync(join(sidecar, 'mihomo-smart'), join(files, 'party.mihomo.helper'))
 
-    const target = join(dir, 'target')
-    const env = {
-      ...process.env,
-      CARGO_NET_OFFLINE: 'true',
-      CARGO_TARGET_DIR: target,
-      NSH_MACOS_SIGN_IDENTITY: '-',
-      CARGO_PROFILE_RELEASE_STRIP: 'symbols'
-    }
-    delete env.CARGO_BUILD_TARGET
+    const target = env.CARGO_TARGET_DIR
+    env.NSH_MACOS_SIGN_IDENTITY = '-'
+    env.CARGO_PROFILE_RELEASE_STRIP = 'symbols'
     delete env.NSH_DIST_DIR
     delete env.NSH_MACOS_INSTALLER_IDENTITY
     const stale = spawnSync(process.execPath, [script, 'package'], {
@@ -128,6 +153,8 @@ test(
         join(app, 'Contents', 'Info.plist')
       ])
     )
+    assert.equal(infoPlist.CFBundleShortVersionString, '3.0.0')
+    assert.equal(infoPlist.CFBundleVersion, '2')
     assert.equal(infoPlist.LSMinimumSystemVersion, process.arch === 'arm64' ? '13.0' : '12.0')
     assert.deepEqual(
       readFileSync(join(app, 'Contents', 'Resources', 'service-icons-LICENSE.md')),

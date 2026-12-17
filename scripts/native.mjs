@@ -18,8 +18,6 @@ import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const native = join(root, 'native')
-const manifestPath = join(native, 'nsh.json')
-const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
 const mac = process.platform === 'darwin'
 const win = process.platform === 'win32'
 const suffix = win ? '.exe' : ''
@@ -33,6 +31,7 @@ function run(program, args, cwd = native, capture = false) {
   const result = spawnSync(program, args, {
     cwd,
     encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
     stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit'
   })
   if (result.error) throw result.error
@@ -47,25 +46,32 @@ function cargo(args, capture = false) {
     : run('cargo', args, native, capture)
 }
 
-// Only the release job runs this command, in its disposable checkout.
-function applyReleaseTag(tag) {
-  if (!tag || !/^v(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(tag))
-    throw new Error('Expected an NSH release tag in the form vX.Y.Z')
-  const version = tag.slice(1)
-  const path = join(native, 'Cargo.toml')
-  const toml = readFileSync(path, 'utf8')
-  const pkg = toml.split(/(?=^\[)/m).find((section) => section.startsWith('[package]'))
-  const field = /^version\s*=\s*"[^"]+"/m
-  if (!pkg || !field.test(pkg)) throw new Error('Missing [package] version in native/Cargo.toml')
-
-  writeFileSync(
-    path,
-    toml.replace(pkg, () => pkg.replace(field, `version = "${version}"`))
+function buildNative() {
+  // Package the executable and manifest from the same Cargo invocation, including cache hits.
+  const messages = cargo(
+    [
+      'build',
+      '--release',
+      '--locked',
+      '--bin',
+      'clash-party-native',
+      '--message-format=json-render-diagnostics'
+    ],
+    true
   )
-  // Let Cargo refresh the workspace package without upgrading locked dependencies.
-  cargo(['update', '--workspace'])
-  writeFileSync(manifestPath, JSON.stringify({ ...manifest, version }, null, 2) + '\n')
-  process.stdout.write(`NSH release version: ${version}\n`)
+    .split('\n')
+    .map((line) => JSON.parse(line))
+  const bin = messages.find(
+    (m) =>
+      m.reason === 'compiler-artifact' && m.target.name === 'clash-party-native' && m.executable
+  )
+  const build = messages.find(
+    (m) => m.reason === 'build-script-executed' && m.package_id === bin?.package_id
+  )
+  if (!bin || !build) throw new Error('Missing native executable or build metadata from Cargo')
+  const manifest = JSON.parse(readFileSync(join(build.out_dir, 'nsh.json'), 'utf8'))
+  process.stdout.write(`Clash Party ${manifest.version} Build ${manifest.build}\n`)
+  return { exe: bin.executable, manifest }
 }
 
 function copy(source, dest, exe = false) {
@@ -108,7 +114,6 @@ async function sidecars(dir, arch) {
   if ((await fileSha256(bin)) !== pin?.binarySha256) {
     throw new Error(`SHA-256 mismatch for ${bundledCore}. Run nub run prepare:native`)
   }
-  if (mac) sign(bin, true, manifest.id + '.core')
 }
 function resources(dir) {
   const files = join(dir, 'files')
@@ -129,7 +134,7 @@ function resources(dir) {
   copy(join(native, 'assets', 'services', 'LICENSE.md'), join(dir, 'service-icons-LICENSE.md'))
 }
 
-function macInstaller(staging, app, output) {
+function macInstaller(staging, app, output, manifest) {
   const payload = join(staging, 'payload')
   const scripts = join(staging, 'scripts')
   const components = join(staging, 'components.plist')
@@ -183,11 +188,12 @@ function macInstaller(staging, app, output) {
   }
 }
 
-function macBundle(output, exe) {
+function macBundle(output, exe, manifest) {
   const contents = join(output, 'Contents')
   const bin = join(contents, 'MacOS')
   mkdirSync(bin, { recursive: true })
   const res = join(contents, 'Resources')
+  sign(join(res, 'sidecar', bundledCore), true, manifest.id + '.core')
   copy(join(root, 'build', 'icon.icns'), join(res, 'AppIcon.icns'))
   const name = 'clash-party-native'
   copy(exe, join(bin, name), true)
@@ -222,7 +228,7 @@ function macBundle(output, exe) {
   run('/usr/bin/codesign', ['--verify', '--deep', '--strict', output])
 }
 
-function windowsInstaller(app, output) {
+function windowsInstaller(app, output, manifest) {
   const programFiles = process.env['ProgramFiles(x86)'] || process.env.ProgramFiles
   const nsis = programFiles && join(programFiles, 'NSIS', 'makensis.exe')
   const compiler = nsis && existsSync(nsis) ? nsis : 'makensis.exe'
@@ -232,6 +238,7 @@ function windowsInstaller(app, output) {
     '/INPUTCHARSET',
     'UTF8',
     '/DVERSION=' + manifest.version,
+    '/DBUILD=' + manifest.build,
     '/DSOURCE=' + app,
     '/DOUTPUT=' + output,
     join(native, 'windows', 'installer.nsi')
@@ -239,12 +246,6 @@ function windowsInstaller(app, output) {
 }
 
 async function pack() {
-  const cargoMeta = JSON.parse(
-    cargo(['metadata', '--locked', '--no-deps', '--format-version', '1'], true)
-  )
-  const pkg = cargoMeta.packages.find((p) => p.name === 'clash-party-native')
-  if (pkg.version !== manifest.version)
-    throw new Error('Update both native/Cargo.toml and native/nsh.json')
   const targets = runRustVersion()
   const host = targets.match(/^host: (.+)$/m)?.[1]
   if (!host || (process.env.CARGO_BUILD_TARGET && process.env.CARGO_BUILD_TARGET !== host))
@@ -254,10 +255,6 @@ async function pack() {
   // Keep stripping in Cargo. Xcode 16's strip can reject __LINKEDIT after
   // signature removal, and macOS shell wrappers can hide libLLVM from rust-objcopy.
   if (mac) process.env.RUSTC_WRAPPER = ''
-  const target = process.env.CARGO_BUILD_TARGET
-    ? join(cargoMeta.target_directory, host)
-    : cargoMeta.target_directory
-  const exe = join(target, 'release', 'clash-party-native' + suffix)
   const dist = resolve(root, process.env.NSH_DIST_DIR || 'dist/native')
   mkdirSync(dist, { recursive: true })
   const staging = mkdtempSync(join(dist, '.bundle-'))
@@ -265,24 +262,18 @@ async function pack() {
   const os = mac ? 'macos' : win ? 'windows' : 'linux'
   const cpu = host.split('-')[0]
   const arch = { x86_64: 'x64', aarch64: 'arm64', i686: 'ia32' }[cpu]
-  const archive =
-    'clash-party-native-' +
-    manifest.version +
-    '-' +
-    os +
-    '-' +
-    cpu +
-    (mac ? '.pkg' : win ? '.zip' : '.tar.gz')
   const app = mac ? join(staging, 'payload', name) : join(staging, name)
-  const output = join(staging, archive)
   try {
     const res = mac ? join(app, 'Contents', 'Resources') : join(app, 'resources')
     await sidecars(res, arch)
     resources(res)
-    cargo(['build', '--release', '--locked', '--bin', 'clash-party-native'])
+    const { exe, manifest } = buildNative()
+    const ext = mac ? '.pkg' : win ? '.zip' : '.tar.gz'
+    const archive = `clash-party-native-${manifest.version}-${os}-${cpu}${ext}`
+    const output = join(staging, archive)
     if (mac) {
-      macBundle(app, exe)
-      macInstaller(staging, app, output)
+      macBundle(app, exe, manifest)
+      macInstaller(staging, app, output, manifest)
     } else {
       copy(exe, join(app, 'clash-party-native' + suffix), true)
       copy(
@@ -294,7 +285,7 @@ async function pack() {
     const artifacts = [archive]
     if (win && host.startsWith('x86_64-')) {
       const installer = archive.replace(/\.zip$/, '-setup.exe')
-      windowsInstaller(app, join(staging, installer))
+      windowsInstaller(app, join(staging, installer), manifest)
       artifacts.push(installer)
     }
     for (const file of artifacts) {
@@ -326,9 +317,6 @@ function runRustVersion() {
 }
 
 switch (process.argv[2]) {
-  case 'release-version':
-    applyReleaseTag(process.env.GITHUB_REF_NAME)
-    break
   case 'dev':
     cargo(['run', '--locked', '--bin', 'clash-party-native'])
     break
@@ -343,5 +331,5 @@ switch (process.argv[2]) {
     await pack()
     break
   default:
-    throw new Error('Usage: node scripts/native.mjs dev|check|test|package|release-version')
+    throw new Error('Usage: node scripts/native.mjs dev|check|test|package')
 }

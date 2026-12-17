@@ -13,7 +13,7 @@
 
 普通 Mihomo 订阅由 Rust 管理。需要合并多个来源时，打开「订阅管理 → 新建聚合」，选择已有订阅或添加远程地址，在各来源中设置筛选和改名。[聚合与刷新说明](./native/README.md#订阅与聚合)
 
-推送 `vX.Y.Z` 标签会[按标签版本构建](./native/README.md#标签发布)，并将 macOS Apple Silicon、Windows x64 和 Linux x64 压缩包及 SHA-256 校验文件上传到 [Clash Party NSH Releases](https://github.com/kalicyh/clash-party-nsh/releases)。
+原生版从 Git 正式标签和累计提交数生成版本号与 Build。[推送 `vX.Y.Z` 标签](./native/README.md#标签发布)后，CI 会将 Windows x64 安装程序、更新 ZIP 和 SHA-256 校验文件上传到 [Clash Party NSH Releases](https://github.com/kalicyh/clash-party-nsh/releases)。macOS 和 Linux 可在对应平台本地构建。
 
 原 Electron 版保留在本仓库，开发入口为 `nub run dev:electron`。下方的上游发布链接、截图和特性列表对应 Electron 版。原生版的功能范围、验证方法和回退步骤见[迁移说明](./native/README.md)。
 

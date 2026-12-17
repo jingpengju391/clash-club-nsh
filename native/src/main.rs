@@ -9,7 +9,8 @@ use nsh_platform_windows as platform;
 
 fn main() -> impl std::process::Termination {
     let meta: serde_json::Value =
-        serde_json::from_str(include_str!("../nsh.json")).expect("invalid embedded manifest");
+        serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/nsh.json")))
+            .expect("invalid embedded manifest");
     let root = platform::Root::of::<clash_party_native::App>()
         .app_id(meta["id"].as_str().unwrap())
         .capabilities_json(&meta["capabilities"].to_string())

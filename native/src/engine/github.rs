@@ -48,7 +48,7 @@ impl Asset {
 
 pub(super) fn client() -> Result<Client> {
     Ok(Client::builder()
-        .user_agent(concat!("Clash-Party-Native/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("Clash-Party-Native/", env!("CLASH_PARTY_VERSION")))
         .https_only(true)
         .no_gzip()
         .connect_timeout(Duration::from_secs(15))

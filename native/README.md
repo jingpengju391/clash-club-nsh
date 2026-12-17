@@ -167,7 +167,7 @@ macOS 上，运行中的内核意外退出时，NSH 会立即尝试重启。若�
 
 ## 开发和打包
 
-使用 Rust stable 1.97 或更高版本以及目标系统的编译工具。Linux 需要 GTK 4.14 和 unzip，Ubuntu 24.04 可安装 `libgtk-4-dev unzip`。可直接使用 Cargo，无需安装 Electron。以下命令从仓库根目录运行。
+使用 Git 完整检出仓库和版本标签，安装 Rust stable 1.97 或更高版本以及目标系统的编译工具。浅克隆需先运行 `git fetch --unshallow --tags`。Linux 需要 GTK 4.14 和 unzip，Ubuntu 24.04 可安装 `libgtk-4-dev unzip`。可直接使用 Cargo，无需安装 Electron。以下命令从仓库根目录运行。
 
 ```sh
 cargo run --locked --manifest-path native/Cargo.toml
@@ -206,7 +206,9 @@ cargo test --release --locked --manifest-path native/Cargo.toml --test telemetry
 
 ## 标签发布
 
-[NSH Rust 工作流](../.github/workflows/native.yml) 只在 Windows x64 上运行。macOS 和 Linux 可在对应平台本地构建。版本标签必须为 `vX.Y.Z`，三个版本段均为不带前导零的十进制整数。CI 从标签读取版本，在临时检出目录同步 `nsh.json`、`Cargo.toml` 和 Cargo 锁文件中的应用版本。
+原生版在编译时取当前提交可达的最近一个正式标签 `vX.Y.Z`，去掉前缀 `v`。三个版本段均为不带前导零的十进制整数。Build 为 `git rev-list --count HEAD` 的累计提交数，跨版本延续，同一提交重复编译时保持不变。设置页显示形如 `3.3.1 Build 1555`，检查更新只比较 `X.Y.Z`。缺少 Git 历史或可达的正式标签时构建会报错。
+
+应用和打包脚本共用 Cargo 输出目录中生成的 `nsh.json`。发版只需在目标提交上打标签并重新构建，无需手动修改清单或锁文件。[NSH Rust 工作流](../.github/workflows/native.yml) 会核对发布标签指向当前提交，只在 Windows x64 上运行。macOS 和 Linux 可在对应平台本地构建。
 
 | 触发方式                              | 执行内容                                                                                                      |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
@@ -216,7 +218,7 @@ cargo test --release --locked --manifest-path native/Cargo.toml --test telemetry
 
 打包时会用 Smart 验证两种自动覆写设置下的合成配置和 GeoIP 加载，无需真实订阅。安装测试在干净的 Windows 运行器上静默安装、覆盖安装、比对文件并卸载，验证保留用户文件。两项任务分开缓存 Cargo 依赖，只从 `mod` 分支写入缓存。
 
-普通分支构建和手动构建沿用仓库版本，不会创建 Release。旧版 [Electron Dev](../.github/workflows/build.yml) 仍为独立的手动构建流程。
+普通分支构建和手动构建不会创建 Release。旧版 [Electron Dev](../.github/workflows/build.yml) 仍为独立的手动构建流程。
 
 ## 维护约定
 

@@ -150,7 +150,7 @@ impl Download {
             .find(|s| !s.is_empty())
             .unwrap_or(concat!(
                 "mihomo.party/v",
-                env!("CARGO_PKG_VERSION"),
+                env!("CLASH_PARTY_VERSION"),
                 " (clash.meta)"
             ));
         let mut request = builder.build()?.get(url.clone()).header(USER_AGENT, agent);
