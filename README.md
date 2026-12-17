@@ -4,6 +4,8 @@
 
 基于 [Concord](https://github.com/concord-net/concord)（Rust 代理内核）的桌面客户端，由 [Clash Party](https://github.com/mihomo-party-org/clash-party) 重写而来。
 
+![Clash Club 界面展示](./images/preview.jpg)
+
 ## 特性概览
 
 - **纯 Rust 架构与内置 Concord 内核**：窗口、托盘、订阅管理、配置编译与内核控制均由原生 Rust 程序完成；仅内置 **Concord** 内核，通过 Concord 官方嵌入模式（HMAC-SHA256 会话认证 + JSON-RPC 2.0）与本地控制接口通信，无需 Node.js 或网页管理面板。
