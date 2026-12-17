@@ -1112,6 +1112,25 @@ fn proxy_grid_can_expand_search_locate_and_show_hidden() -> Result<(), String> {
 }
 
 #[test]
+fn main_window_error_disappears_after_five_seconds() -> Result<(), String> {
+    let mut config = EngineConfig::new(Root::of::<RunningFixture>());
+    config.environment.os = nsh_core::platform::Os::MacOs;
+    config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+    config.environment.window = size(px(1120.), px(740.));
+    config.viewport = config.environment.window;
+    config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("label:系统代理开关")?;
+    app.pause_clock()?;
+    app.press("label:系统代理开关")?;
+    app.run_for(Duration::from_secs(4))?;
+    assert!(app.shows("后台服务没有启动"));
+    app.run_for(Duration::from_millis(1200))?;
+    assert!(!app.shows("后台服务没有启动"));
+    Ok(())
+}
+
+#[test]
 fn sidebar_actions_keep_the_title_in_place() -> Result<(), String> {
     let mut app = fixture(1120., 740.);
     app.wait_for("代理组与节点")?;

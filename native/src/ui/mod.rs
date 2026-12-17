@@ -448,13 +448,11 @@ fn feedback_bar(s: State) -> View {
         let mut bars = view().gap(px(4.));
         let notice = s.messages();
         if let Some((error, msg)) = notice.get() {
-            if !error && s.panel.with(Option::is_none) && !s.quitting.get() {
-                let expected = msg.clone();
+            if s.panel.with(Option::is_none) && !s.quitting.get() {
+                let expected = (error, msg.clone());
                 let hide =
                     nsh_core::element::set_timeout(std::time::Duration::from_secs(5), move || {
-                        if notice.with_untracked(
-                            |v| matches!(v, Some((false, text)) if *text == expected),
-                        ) {
+                        if notice.with_untracked(|v| v.as_ref() == Some(&expected)) {
                             notice.set(None);
                         }
                     });
