@@ -110,6 +110,20 @@ fn sunset_110() -> String {
 }
 
 #[test]
+fn fresh_library_uses_sunset_and_respects_saved_choices() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let fresh = Store::load(dir.path())?;
+    assert_eq!(fresh.active().id, "example.sunset");
+    assert!(!dir.path().join(STORE).exists());
+    let classic = fresh.select(&BUILTINS[0]);
+    classic.save(dir.path())?;
+    assert_eq!(Store::load(dir.path())?, classic);
+    fresh.remove(&fresh.active).save(dir.path())?;
+    assert_eq!(Store::load(dir.path())?, Store::default());
+    Ok(())
+}
+
+#[test]
 fn author_code_is_compiled_once_and_only_data_is_installed() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("test.theme.js");

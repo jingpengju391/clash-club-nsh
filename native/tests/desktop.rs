@@ -230,6 +230,14 @@ fn native_desktop() -> Result<(), String> {
     app.wait_for("从旧版导入")?;
     app.wait_for("导入备份")?;
     assert!(app.screen().layout("启动内核")?.is_none());
+    app.wait_for("label:切换虚拟网卡")?;
+    app.press("label:主题商店")?;
+    app.wait_for("label:移除主题 日落橘猫")?;
+    app.press("label:移除主题 日落橘猫")?;
+    app.press("移除主题")?;
+    app.wait_for_gone("已安装插件", Duration::from_secs(2))?;
+    app.press("网络概览")?;
+    app.wait_for("添加第一份订阅")?;
     // This author-defined bottom navigation is not a registered store example.
     let files = tempfile::tempdir().unwrap();
     let script = files.path().join("independent.theme.js");

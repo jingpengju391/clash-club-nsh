@@ -65,6 +65,13 @@ pub(crate) static EXAMPLES: std::sync::LazyLock<Vec<(Example, Plugin)>> =
             .collect()
     });
 
+fn bundled_sunset() -> Option<&'static Plugin> {
+    EXAMPLES
+        .iter()
+        .find(|(example, _)| matches!(example, Example::Sunset))
+        .map(|(_, plugin)| plugin)
+}
+
 pub(crate) fn export_example(example: Example, path: &Path) -> Result<()> {
     ensure!(
         path.extension()
@@ -236,7 +243,7 @@ impl Plugin {
         if hash != expected {
             return Ok(false);
         }
-        let Some((_, current)) = EXAMPLES.iter().find(|(e, _)| matches!(e, Example::Sunset)) else {
+        let Some(current) = bundled_sunset() else {
             return Ok(false);
         };
         self.clone_from(current);
@@ -519,7 +526,10 @@ impl Store {
     pub(crate) fn load(root: &Path) -> Result<Self> {
         let path = child(root, STORE)?;
         if !path.try_exists()? {
-            return Ok(Self::default());
+            // A saved empty library means the user removed the active plugin.
+            return Ok(bundled_sunset()
+                .map(|plugin| Self::default().select(plugin))
+                .unwrap_or_default());
         }
         let mut store: Self = serde_json::from_slice(&read_limited(&path, STORE_LIMIT)?)?;
         store.validate()?;
