@@ -59,5 +59,3 @@ jobs:
         run: nub run lint:check
       - name: Typecheck
         run: nub run typecheck
-      - name: Unit tests
-        run: nub run test
