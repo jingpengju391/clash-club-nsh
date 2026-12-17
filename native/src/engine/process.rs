@@ -165,6 +165,24 @@ impl CoreFiles {
         Ok(text)
     }
 
+    fn overlay(&self) -> Result<Value> {
+        let text = fs::read_to_string(self.config()).context("无法读取运行配置")?;
+        let mut cfg = crate::config::parse(&text)?;
+        if let Some(map) = cfg.as_object_mut() {
+            for key in [
+                "proxies",
+                "proxy-groups",
+                "sub-rules",
+                "rules",
+                "external-controller",
+                "secret",
+            ] {
+                map.shift_remove(key);
+            }
+        }
+        Ok(cfg)
+    }
+
     #[cfg(target_os = "macos")]
     pub(super) fn authorized(binary: &Path) -> bool {
         use std::os::unix::fs::MetadataExt;
@@ -203,10 +221,12 @@ pub(super) enum MixedPort {
 impl Process {
     pub async fn reload(&mut self) -> Result<()> {
         if let Some(rpc) = &mut self.rpc {
+            let overlay = self.files.overlay()?;
             rpc.call(
                 "config.apply",
                 json!({
-                    "profile": { "path": dunce::simplified(&self.files.config()) }
+                    "profile": { "path": dunce::simplified(&self.files.config()) },
+                    "overlay": overlay
                 }),
             )
             .await?;
@@ -336,10 +356,12 @@ impl Process {
                 json!({ "home": dunce::simplified(&files.dir) }),
             )
             .await?;
+            let overlay = files.overlay()?;
             rpc.call(
                 "config.apply",
                 json!({
                     "profile": { "path": dunce::simplified(&files.config()) },
+                    "overlay": overlay,
                     "host": {
                         "externalController": addr.to_string(),
                         "secret": secret

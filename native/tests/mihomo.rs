@@ -18,7 +18,11 @@ async fn private_ipc_change_reload_and_shutdown() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let ws = Workspace::open(tmp.path().to_owned())?;
     let mut draft = Catalog::load(&ws)?.draft();
-    for key in ["mixed-port", "port", "socks-port"] {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let mixed_port = listener.local_addr()?.port();
+    drop(listener);
+    draft.catalog.control["mixed-port"] = json!(mixed_port);
+    for key in ["port", "socks-port"] {
         draft.catalog.control[key] = json!(0)
     }
     draft.add(Kind::Profile,json!({"name":"isolated"}),"proxies: []\nproxy-groups:\n  - name: '测试 / A'\n    type: select\n    proxies: [DIRECT, REJECT]\nrules: ['MATCH,DIRECT']\n".into())?;
@@ -29,6 +33,10 @@ async fn private_ipc_change_reload_and_shutdown() -> Result<()> {
     {
         let api = &core.api;
         assert!(!api.version().await?.is_empty());
+        assert_eq!(
+            api.get::<serde_json::Value>("/configs").await?["mixed-port"],
+            mixed_port
+        );
         let groups = api.proxies().await?;
         assert!(groups.groups().contains(&"测试 / A".to_string()));
         api.select("测试 / A", "REJECT").await?;
@@ -44,6 +52,10 @@ async fn private_ipc_change_reload_and_shutdown() -> Result<()> {
     assert_eq!(
         api.get::<serde_json::Value>("/configs").await?["mode"],
         "rule"
+    );
+    assert_eq!(
+        api.get::<serde_json::Value>("/configs").await?["mixed-port"],
+        mixed_port
     );
     let mut stream = api.stream("/connections?interval=250").await?;
     let snapshot =
