@@ -54,7 +54,7 @@ LangString Portable ${LANG_ENGLISH} "Back up and move the portable copy out of t
 
 !macro CheckApp
   !insertmacro CheckClosed "${EXE}"
-  !insertmacro CheckClosed "${APP}\resources\sidecar\mihomo-smart.exe"
+  !insertmacro CheckClosed "${APP}\resources\sidecar\concord.exe"
 !macroend
 
 Function .onInit
@@ -100,7 +100,7 @@ Section "Uninstall"
   Delete "${APP}\icon.ico"
   Delete "${APP}\resources\LICENSE"
   Delete "${APP}\resources\service-icons-LICENSE.md"
-  Delete "${APP}\resources\sidecar\mihomo-smart.exe"
+  Delete "${APP}\resources\sidecar\concord.exe"
   Delete "${APP}\resources\files\country.mmdb"
   Delete "${APP}\resources\files\geoip.metadb"
   Delete "${APP}\resources\files\geosite.dat"

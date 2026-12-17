@@ -36,7 +36,14 @@ pub(super) async fn check(mut command: Command) -> Result<()> {
     }
     let reason = [&err, &out].into_iter().find_map(|bytes| {
         let text = String::from_utf8_lossy(bytes);
-        text.lines().rev().find_map(diagnostic)
+        text.lines().rev().find_map(|line| {
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(line)
+                && let Some(err) = json.get("error").and_then(|v| v.as_str())
+            {
+                return diagnostic(err);
+            }
+            diagnostic(line)
+        })
     });
     if let Some(reason) = reason {
         bail!("内核检查失败，{reason}");

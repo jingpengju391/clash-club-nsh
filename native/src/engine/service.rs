@@ -1,7 +1,6 @@
 use super::{
     api::{Api, Connections, Proxies, Rule, Summary},
     events::{Action, Change, CoreProgress, Editor, Event, Page, Provider, Status},
-    installer,
     process::{CoreFiles, MixedPort, Process},
     proxy::Lease,
     streams::{Sample, Streams},
@@ -158,17 +157,11 @@ pub(super) struct Service {
     record_from: i64,
     report: (Range, Dimension),
     delay: Option<JoinHandle<()>>,
-    installing: Option<PendingCore>,
     app_update: Updater,
     updating: HashSet<String>,
     retry_at: HashMap<String, i64>,
     download_tx: mpsc::Sender<Fetched>,
     download_rx: mpsc::Receiver<Fetched>,
-}
-
-struct PendingCore {
-    channel: Core,
-    task: JoinHandle<Result<installer::Candidate>>,
 }
 
 struct Fetched {
@@ -258,7 +251,6 @@ impl Service {
             record_from: now(),
             report: Default::default(),
             delay: None,
-            installing: None,
             updating: HashSet::new(),
             retry_at: HashMap::new(),
             download_tx,
@@ -338,18 +330,6 @@ impl Service {
                     self.complete(ticket,result).await;
                 }
                 state=self.app_update.next()=>self.emit(Event::AppUpdate(state)).await,
-                finished=async { (&mut self.installing.as_mut().unwrap().task).await }, if self.installing.is_some()=>{
-                    let channel = self.installing.take().unwrap().channel;
-                    let result = finished.context("内核安装任务中断").and_then(|v|v).and_then(|candidate| {
-                        self.can_replace(channel)?;
-                        candidate.install(&self.ws.root, channel)
-                    });
-                    self.status().await;
-                    match result {
-                        Ok(version) => self.emit(Event::Notice(format!("{} {version} 已安装", channel.label()))).await,
-                        Err(e) => self.respond(Err(e.context("内核安装失败"))).await,
-                    }
-                }
                 next=self.mcp.next()=>match next{
                     Some(call)=>self.mcp_request(call).await,
                     None=>self.mcp_cancel(true).await,
@@ -421,7 +401,6 @@ impl Service {
                 .into_iter()
                 .filter(|core| core.binary(&self.ws.root, &self.assets).is_ok())
                 .collect(),
-            installing: self.installing.as_ref().map(|i| i.channel),
             version: self.process.as_ref().map(|p| p.version.clone()),
             pid: self.process.as_ref().and_then(Process::id),
             system_proxy: self.proxy.is_some(),
@@ -1008,12 +987,6 @@ impl Service {
     ) -> Result<()> {
         if draft.catalog.core() != self.catalog.core() {
             let core = Core::from_id(draft.catalog.core())?;
-            ensure!(
-                self.installing
-                    .as_ref()
-                    .is_none_or(|job| job.channel != core),
-                "该内核正在安装，请稍后切换"
-            );
             core.binary(&self.ws.root, &self.assets)?;
         }
         draft.save_indices(&self.catalog)?;
@@ -1291,15 +1264,6 @@ impl Service {
         self.apply(d, reload).await
     }
 
-    fn can_replace(&self, channel: Core) -> Result<()> {
-        ensure!(channel.optional(), "只支持安装稳定版或 Alpha");
-        ensure!(
-            self.process.is_none() || self.catalog.core() != channel.id(),
-            "请先切换到其他内核或停止内核，再替换正在运行的版本"
-        );
-        Ok(())
-    }
-
     pub(super) async fn handle(&mut self, action: Action) -> Result<()> {
         self.handle_request(action, None).await
     }
@@ -1351,10 +1315,7 @@ impl Service {
                 self.emit(Event::AppUpdate(UpdateState::Idle)).await;
             }
             InstallAppUpdate(tag) => {
-                ensure!(
-                    self.installing.is_none() && self.updating.is_empty(),
-                    "请等待内核或订阅更新完成后再安装"
-                );
+                ensure!(self.updating.is_empty(), "请等待订阅更新完成后再安装");
                 self.app_update.validate(&tag, &self.ws.root)?;
                 self.emit(Event::AppUpdate(UpdateState::Installing)).await;
                 let result = self
@@ -1367,21 +1328,6 @@ impl Service {
                     self.emit(Event::AppUpdate(UpdateState::Failed(format!("{e:#}"))))
                         .await;
                     return Err(e);
-                }
-            }
-            InstallCore(channel, source) => {
-                self.can_replace(channel)?;
-                ensure!(self.installing.is_none(), "已有内核正在安装");
-                let task = tokio::spawn(installer::prepare(self.ws.root.clone(), channel, source));
-                self.installing = Some(PendingCore { channel, task });
-                self.status().await;
-            }
-            CancelCoreInstall => {
-                if let Some(job) = self.installing.take() {
-                    job.task.abort();
-                    self.status().await;
-                    self.emit(Event::Notice("已取消安装，现有内核保留".into()))
-                        .await;
                 }
             }
             Start => self.start().await?,

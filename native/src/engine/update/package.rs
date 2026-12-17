@@ -17,9 +17,9 @@ const EXE: &str = if cfg!(windows) {
     "clash-club"
 };
 const SMART: &str = if cfg!(windows) {
-    "mihomo-smart.exe"
+    "concord.exe"
 } else {
-    "mihomo-smart"
+    "concord"
 };
 
 fn entries(dir: &Path, files: &[&str], dirs: &[&str]) -> Result<()> {

@@ -26,11 +26,18 @@ use tokio::{
 pub struct CoreFiles {
     pub binary: PathBuf,
     pub dir: PathBuf,
+    pub is_concord: bool,
 }
 
 impl CoreFiles {
     pub fn locate(ws: &Workspace, assets: &Path, c: &Catalog) -> Result<Self> {
-        let binary = Core::from_id(c.core())?.binary(&ws.root, assets)?;
+        let core = Core::from_id(c.core())?;
+        let binary = core.binary(&ws.root, assets)?;
+        let is_concord = core.is_concord()
+            || binary
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case("concord"));
         let dir = if c.app["diffWorkDir"] == true && !c.current().is_empty() {
             child(
                 &ws.root,
@@ -56,22 +63,21 @@ impl CoreFiles {
                 temp.persist_noclobber(target)?;
             }
         }
-        Ok(Self { binary, dir })
+        Ok(Self {
+            binary,
+            dir,
+            is_concord,
+        })
     }
 
     pub fn config(&self) -> PathBuf {
         self.dir.join("config.yaml")
     }
 
-    fn command(&self) -> Command {
-        // Mihomo joins GeoIP and cache names with '/'. Windows rejects that
-        // separator under the \\?\ prefix returned by canonicalize(). Keep
-        // canonical paths inside the workspace for transaction paths.
+    fn base_command(&self) -> Command {
         let dir = dunce::simplified(&self.dir);
         let mut command = Command::new(&self.binary);
         command
-            .arg("-d")
-            .arg(dir)
             .current_dir(dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -79,6 +85,16 @@ impl CoreFiles {
             .kill_on_drop(true);
         #[cfg(windows)]
         command.creation_flags(0x08000000);
+        command
+    }
+
+    fn command(&self) -> Command {
+        // Mihomo joins GeoIP and cache names with '/'. Windows rejects that
+        // separator under the \\?\ prefix returned by canonicalize(). Keep
+        // canonical paths inside the workspace for transaction paths.
+        let dir = dunce::simplified(&self.dir);
+        let mut command = self.base_command();
+        command.arg("-d").arg(dir);
         command
     }
 
@@ -90,12 +106,29 @@ impl CoreFiles {
             .tempfile_in(&self.dir)?;
         pending.write_all(text.as_bytes())?;
         let path = pending.into_temp_path();
-        let mut command = self.command();
-        command.args(["-t", "-f"]).arg(dunce::simplified(&path));
+        let command = if self.is_concord {
+            let mut command = self.base_command();
+            command.args(["-t", "-c"]).arg(dunce::simplified(&path));
+            command
+        } else {
+            let mut command = self.command();
+            command.args(["-t", "-f"]).arg(dunce::simplified(&path));
+            command
+        };
         timeout(Duration::from_secs(30), diagnostic::check(command))
             .await
             .context("内核检查超时，请确认规则文件与网络可用")??;
         Ok(text)
+    }
+
+    fn inject_controller(&self, addr: std::net::SocketAddr, secret: &str) -> Result<()> {
+        let text = fs::read_to_string(self.config()).context("无法读取运行配置")?;
+        let mut cfg = crate::config::parse(&text)?;
+        if let Some(map) = cfg.as_object_mut() {
+            map.insert("external-controller".into(), json!(addr.to_string()));
+            map.insert("secret".into(), json!(secret));
+        }
+        self.write_config(&yaml(&cfg)?)
     }
 
     #[cfg(target_os = "macos")]
@@ -121,7 +154,7 @@ pub struct Process {
     pub(super) standby: bool,
     pub(super) mixed_ready: bool,
     #[cfg(unix)]
-    _socket_dir: tempfile::TempDir,
+    _socket_dir: Option<tempfile::TempDir>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,6 +167,9 @@ pub(super) enum MixedPort {
 
 impl Process {
     pub(super) async fn reload_verified(&mut self, cfg: &Value, mixed: MixedPort) -> Result<()> {
+        if let Some((addr, secret)) = self.api.controller() {
+            self.files.inject_controller(addr, secret)?;
+        }
         self.api.reload(&self.files.config()).await?;
         self.verify(cfg, mixed).await
     }
@@ -230,33 +266,52 @@ impl Process {
         #[cfg(target_os = "macos")] output: Option<CoreOutput>,
     ) -> Result<Self> {
         #[cfg(unix)]
-        let dir = {
-            use std::os::unix::fs::PermissionsExt;
-
-            tempfile::Builder::new()
-                .prefix("party-")
-                .permissions(fs::Permissions::from_mode(0o700))
-                .tempdir_in("/tmp")?
-        };
-        #[cfg(unix)]
-        let path = dir.path().join("api.sock");
-        #[cfg(windows)]
-        let path = PathBuf::from(format!(
-            r"\\.\pipe\ClashPartyNative-{}",
-            uuid::Uuid::new_v4()
-        ));
-        let mut cmd = files.command();
-        cmd.arg(if cfg!(windows) {
-            "-ext-ctl-pipe"
+        let mut dir = None;
+        let (mut cmd, api) = if files.is_concord {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            let addr = listener.local_addr()?;
+            drop(listener);
+            let secret = uuid::Uuid::new_v4().simple().to_string();
+            files.inject_controller(addr, &secret)?;
+            let mut cmd = files.base_command();
+            cmd.arg("run")
+                .arg("-d")
+                .arg(dunce::simplified(&files.dir))
+                .arg("-c")
+                .arg(dunce::simplified(&files.config()));
+            (cmd, Api::tcp(addr, secret))
         } else {
-            "-ext-ctl-unix"
-        })
-        .arg(&path);
+            #[cfg(unix)]
+            let path = {
+                use std::os::unix::fs::PermissionsExt;
+
+                let tmp = tempfile::Builder::new()
+                    .prefix("party-")
+                    .permissions(fs::Permissions::from_mode(0o700))
+                    .tempdir_in("/tmp")?;
+                let path = tmp.path().join("api.sock");
+                dir = Some(tmp);
+                path
+            };
+            #[cfg(windows)]
+            let path = PathBuf::from(format!(
+                r"\\.\pipe\ClashPartyNative-{}",
+                uuid::Uuid::new_v4()
+            ));
+            let mut cmd = files.command();
+            cmd.arg(if cfg!(windows) {
+                "-ext-ctl-pipe"
+            } else {
+                "-ext-ctl-unix"
+            })
+            .arg(&path);
+            (cmd, Api::new(path))
+        };
         #[cfg(target_os = "macos")]
         if output.is_some() {
             cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         }
-        let child = cmd.spawn().context("无法启动 Mihomo")?;
+        let child = cmd.spawn().context("无法启动内核")?;
         #[cfg(target_os = "macos")]
         let child = {
             let mut child = child;
@@ -270,7 +325,7 @@ impl Process {
             child,
             #[cfg(target_os = "macos")]
             output,
-            api: Api::new(path),
+            api,
             files,
             version: String::new(),
             standby: false,

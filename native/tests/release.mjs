@@ -118,10 +118,10 @@ test(
     for (const file of ['country.mmdb', 'geoip.metadb', 'geosite.dat', 'geoip.dat', 'ASN.mmdb']) {
       writeFileSync(join(files, file), 'fixture')
     }
-    execFileSync('cc', ['-x', 'c', '-', '-o', join(sidecar, 'mihomo-smart')], {
+    execFileSync('cc', ['-x', 'c', '-', '-o', join(sidecar, 'concord')], {
       input: 'int main(void) { return 0; }'
     })
-    copyFileSync(join(sidecar, 'mihomo-smart'), join(files, 'party.mihomo.helper'))
+    copyFileSync(join(sidecar, 'concord'), join(files, 'party.mihomo.helper'))
 
     env.NSH_MACOS_SIGN_IDENTITY = '-'
     env.CARGO_PROFILE_RELEASE_STRIP = 'symbols'
@@ -133,11 +133,11 @@ test(
       encoding: 'utf8'
     })
     assert.notEqual(stale.status, 0)
-    assert.match(stale.stderr, /SHA-256 mismatch for mihomo-smart/)
+    assert.match(stale.stderr, /SHA-256 mismatch for concord/)
     const lock = join(dir, 'scripts', 'native-smart.json')
     const pins = JSON.parse(readFileSync(lock, 'utf8'))
     pins.targets['darwin-' + process.arch].binarySha256 = createHash('sha256')
-      .update(readFileSync(join(sidecar, 'mihomo-smart')))
+      .update(readFileSync(join(sidecar, 'concord')))
       .digest('hex')
     writeFileSync(lock, JSON.stringify(pins))
     const output = execFileSync(process.execPath, [script, 'package'], {
@@ -183,11 +183,11 @@ test(
     assert.equal(elevated.length, 1, bom)
     assert.match(
       elevated[0],
-      /Clash Club\.app\/Contents\/Resources\/sidecar\/mihomo-smart\t104755\t0\/0\t/
+      /Clash Club\.app\/Contents\/Resources\/sidecar\/concord\t104755\t0\/0\t/
     )
     assert.doesNotMatch(bom, /smart-service|smart-tun|ClashPartyHelper\.pkg|party\.mihomo\.helper/)
     assert.equal(
-      statSync(join(app, 'Contents', 'Resources', 'sidecar', 'mihomo-smart')).mode & 0o7777,
+      statSync(join(app, 'Contents', 'Resources', 'sidecar', 'concord')).mode & 0o7777,
       0o755
     )
     const info = readFileSync(join(expanded, 'PackageInfo'), 'utf8')

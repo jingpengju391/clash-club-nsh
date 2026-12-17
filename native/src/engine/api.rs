@@ -10,22 +10,81 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
+    net::SocketAddr,
     path::{Path, PathBuf},
+    pin::Pin,
+    task::{Context as TaskContext, Poll},
     time::Duration,
 };
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
 use tokio::time::timeout;
-use tokio_tungstenite::{WebSocketStream, client_async, tungstenite::Message};
+use tokio_tungstenite::{
+    WebSocketStream, client_async,
+    tungstenite::{Message, client::IntoClientRequest},
+};
 
 #[cfg(unix)]
 type Stream = tokio::net::UnixStream;
 #[cfg(windows)]
 type Stream = tokio::net::windows::named_pipe::NamedPipeClient;
 
+pub enum Conn {
+    Socket(Stream),
+    Tcp(TcpStream),
+}
+
+impl AsyncRead for Conn {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Socket(s) => Pin::new(s).poll_read(cx, buf),
+            Self::Tcp(s) => Pin::new(s).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for Conn {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            Self::Socket(s) => Pin::new(s).poll_write(cx, buf),
+            Self::Tcp(s) => Pin::new(s).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Socket(s) => Pin::new(s).poll_flush(cx),
+            Self::Tcp(s) => Pin::new(s).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Socket(s) => Pin::new(s).poll_shutdown(cx),
+            Self::Tcp(s) => Pin::new(s).poll_shutdown(cx),
+        }
+    }
+}
+
 pub const API_LIMIT: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
+enum Endpoint {
+    Socket(PathBuf),
+    Tcp { addr: SocketAddr, secret: String },
+}
+
+#[derive(Clone, Debug)]
 pub struct Api {
-    path: PathBuf,
+    endpoint: Endpoint,
 }
 
 #[derive(Default, Deserialize, Clone)]
@@ -328,15 +387,45 @@ pub struct Speed {
 
 impl Api {
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            endpoint: Endpoint::Socket(path),
+        }
     }
 
-    async fn socket(&self) -> Result<Stream> {
-        #[cfg(unix)]
-        let stream = Stream::connect(&self.path).await?;
-        #[cfg(windows)]
-        let stream = tokio::net::windows::named_pipe::ClientOptions::new().open(&self.path)?;
-        Ok(stream)
+    pub fn tcp(addr: SocketAddr, secret: impl Into<String>) -> Self {
+        Self {
+            endpoint: Endpoint::Tcp {
+                addr,
+                secret: secret.into(),
+            },
+        }
+    }
+
+    pub fn controller(&self) -> Option<(SocketAddr, &str)> {
+        match &self.endpoint {
+            Endpoint::Tcp { addr, secret } => Some((*addr, secret.as_str())),
+            Endpoint::Socket(_) => None,
+        }
+    }
+
+    fn secret(&self) -> &str {
+        match &self.endpoint {
+            Endpoint::Tcp { secret, .. } => secret.as_str(),
+            Endpoint::Socket(_) => "",
+        }
+    }
+
+    async fn connect(&self) -> Result<Conn> {
+        match &self.endpoint {
+            Endpoint::Socket(path) => {
+                #[cfg(unix)]
+                let stream = Stream::connect(path).await?;
+                #[cfg(windows)]
+                let stream = tokio::net::windows::named_pipe::ClientOptions::new().open(path)?;
+                Ok(Conn::Socket(stream))
+            }
+            Endpoint::Tcp { addr, .. } => Ok(Conn::Tcp(TcpStream::connect(*addr).await?)),
+        }
     }
 
     pub(super) async fn request(
@@ -346,14 +435,15 @@ impl Api {
         body: Option<Value>,
     ) -> Result<Bytes> {
         timeout(Duration::from_secs(30), async {
-            Self::request_on(self.socket().await?, method, path, body).await
+            Self::request_on(self.connect().await?, self.secret(), method, path, body).await
         })
         .await
         .context("等待内核响应超时")?
     }
 
     pub(super) async fn request_on(
-        stream: Stream,
+        stream: Conn,
+        secret: &str,
         method: Method,
         path: &str,
         body: Option<Value>,
@@ -368,6 +458,9 @@ impl Api {
             .uri(path)
             .header("Host", "localhost")
             .header("Connection", "close");
+        if !secret.is_empty() {
+            builder = builder.header("Authorization", format!("Bearer {secret}"));
+        }
         let payload = if let Some(v) = body {
             builder = builder.header("Content-Type", "application/json");
             Bytes::from(serde_json::to_vec(&v)?)
@@ -467,16 +560,26 @@ impl Api {
     }
 
     pub async fn stream(&self, path: &str) -> Result<Feed> {
+        let url = match &self.endpoint {
+            Endpoint::Socket(_) => format!("ws://localhost{path}"),
+            Endpoint::Tcp { addr, .. } => format!("ws://{addr}{path}"),
+        };
+        let mut req = url.into_client_request()?;
+        let secret = self.secret();
+        if !secret.is_empty() {
+            req.headers_mut()
+                .insert("Authorization", format!("Bearer {secret}").parse()?);
+        }
         let (socket, _) = timeout(
             Duration::from_secs(5),
-            client_async(format!("ws://localhost{path}"), self.socket().await?),
+            client_async(req, self.connect().await?),
         )
         .await??;
         Ok(Feed(socket))
     }
 }
 
-pub struct Feed(WebSocketStream<Stream>);
+pub struct Feed(WebSocketStream<Conn>);
 
 impl Feed {
     pub async fn read<T: DeserializeOwned>(&mut self) -> Result<T> {

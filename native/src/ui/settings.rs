@@ -107,7 +107,10 @@ fn core(s: State) -> View {
                 section("Mihomo")
                     .child(cores::choices(s))
                     .child(when(
-                        move || s.config().is_some_and(|c| c.core() == "mihomo-smart"),
+                        move || {
+                            s.config()
+                                .is_some_and(|c| c.core() == crate::config::core::Core::Smart.id())
+                        },
                         move || {
                             view()
                                 .gap_2()
@@ -133,9 +136,6 @@ fn core(s: State) -> View {
                                     true,
                                 ))
                         },
-                    ))
-                    .child(secondary(
-                        "指定版本从数据目录的 cores/mihomo-specific 读取，Windows 使用 .exe 后缀。",
                     ))
                     .child(edit_control(s)),
             )

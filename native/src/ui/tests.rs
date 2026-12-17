@@ -31,7 +31,6 @@ fn running_state() -> State {
         config: Arc::new(d.catalog),
         rule_preview: Rule::preview(&json!({"rules":["DOMAIN-SUFFIX,example.org,DIRECT", "GEOIP,CN,DIRECT,no-resolve", "MATCH,Test group"]})),
         installed: vec![crate::config::core::Core::Smart],
-        installing: None,
         version: Some("fixture".into()),
         pid: Some(1),
         system_proxy: false,
@@ -1125,7 +1124,7 @@ fn pkg_permission_is_read_only_and_separate_from_tun() -> Result<(), String> {
     app.wait_for("模拟已关闭")?;
     app.press("label:虚拟网卡开关")?;
     app.wait_for("模拟已开启")?;
-    app.press("停止 Smart")?;
+    app.press("停止 Concord")?;
     app.wait_for("PKG 已授权")?;
     app.press("取消自动开启 TUN")?;
     app.wait_for("模拟已关闭")?;

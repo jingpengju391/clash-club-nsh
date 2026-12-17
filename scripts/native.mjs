@@ -21,7 +21,7 @@ const native = join(root, 'native')
 const mac = process.platform === 'darwin'
 const win = process.platform === 'win32'
 const suffix = win ? '.exe' : ''
-const bundledCore = 'mihomo-smart' + suffix
+const bundledCore = 'concord' + suffix
 const toolchain = process.env.RUSTUP_TOOLCHAIN || 'stable'
 const rustup =
   spawnSync('rustup', ['which', '--toolchain', toolchain, 'cargo'], { stdio: 'ignore' }).status ===

@@ -374,7 +374,7 @@ async fn packaged_smart_accepts_generated_providers() -> Result<()> {
     for port in ["mixed-port", "port", "socks-port"] {
         d.catalog.control[port] = Value::from(0);
     }
-    assert_eq!(d.catalog.core(), "mihomo-smart");
+    assert_eq!(d.catalog.core(), "concord");
     let files = CoreFiles::locate(&ws, &assets()?, &d.catalog)?;
     for smart_groups in [false, true] {
         d.catalog.app["enableSmartOverride"] = json!(smart_groups);

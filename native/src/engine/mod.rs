@@ -1,7 +1,6 @@
 pub mod api;
 pub mod events;
 mod github;
-mod installer;
 mod logs;
 mod mcp;
 pub mod portrait;

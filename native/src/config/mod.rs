@@ -127,7 +127,9 @@ impl Catalog {
                 // Older Smart users inherited automatic group conversion. New
                 // installations keep the subscription's original groups.
                 if name == "config.yaml"
-                    && (v["core"] == core::Core::Smart.id() || v["enableSmartCore"] == true)
+                    && (v["core"] == core::Core::Smart.id()
+                        || v["core"] == "mihomo-smart"
+                        || v["enableSmartCore"] == true)
                 {
                     d["enableSmartOverride"] = json!(true);
                 }
@@ -141,6 +143,9 @@ impl Catalog {
             profiles: load("profile.yaml", json!({"items":[]}))?,
             overrides: load("override.yaml", json!({"items":[]}))?,
         };
+        if c.app["core"] != core::Core::Smart.id() {
+            c.app["core"] = json!(core::Core::Smart.id());
+        }
         c.migrate_sources();
         c.validate()?;
         Ok(c)
@@ -240,11 +245,7 @@ impl Catalog {
     }
 
     pub fn core(&self) -> &str {
-        if self.app["enableSmartCore"] == true {
-            core::Core::Smart.id()
-        } else {
-            string(&self.app, "core")
-        }
+        core::Core::Smart.id()
     }
 
     pub fn has_profile(&self) -> bool {

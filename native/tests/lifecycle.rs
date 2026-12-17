@@ -20,7 +20,11 @@ fn main() -> Result<()> {
         println!("Mihomo Meta v1.19.0 {os} {arch} with offline-fixture");
         return Ok(());
     }
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("-d")) {
+    let first = std::env::args_os().nth(1);
+    if matches!(
+        first.as_deref().and_then(|s| s.to_str()),
+        Some("-d" | "-t" | "run")
+    ) {
         return fake_sidecar();
     }
     tokio::runtime::Builder::new_current_thread()
@@ -33,14 +37,94 @@ fn main() -> Result<()> {
 fn main() {}
 
 #[cfg(unix)]
-fn fake_sidecar() -> Result<()> {
+fn serve_http(
+    mut stream: impl std::io::Read + std::io::Write,
+    selected: &mut &'static str,
+    reads: &mut usize,
+) -> Result<()> {
     use std::{
         fs,
-        io::{BufRead, BufReader, Read, Write},
-        os::unix::net::UnixListener,
+        io::{BufRead, BufReader, Read},
     };
+    let mut reader = BufReader::new(&mut stream);
+    let mut first = String::new();
+    if reader.read_line(&mut first)? == 0 {
+        return Ok(());
+    }
+    let mut len = 0;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 || line == "\r\n" {
+            break;
+        }
+        if let Some(n) = line.to_lowercase().strip_prefix("content-length: ") {
+            len = n.trim().parse()?
+        }
+    }
+    let mut body = vec![0; len];
+    reader.read_exact(&mut body)?;
+    let text = fs::read_to_string("config.yaml")?;
+    let routes;
+    let (code, value) = if first.starts_with("GET /version ") {
+        ("200 OK", r#"{"version":"offline-fixture"}"#)
+    } else if first.starts_with("GET /proxies ") {
+        *reads += 1;
+        fs::write("proxy-reads", reads.to_string())?;
+        routes = serde_json::json!({"proxies":{
+            "Fixture": {"type":"Selector", "now":*selected, "all":["A","B","C","D"]},
+            "A": {"history":[{"delay":12}]}
+        }})
+        .to_string();
+        ("200 OK", routes.as_str())
+    } else if first.starts_with("PUT /proxies/Fixture ") {
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body)?["name"],
+            "B"
+        );
+        *selected = "B";
+        ("200 OK", "{}")
+    } else if first.starts_with("GET /proxies/B/delay?") {
+        ("200 OK", r#"{"delay":29}"#)
+    } else if first.starts_with("GET /configs ") {
+        (
+            "200 OK",
+            r#"{"mode":"rule","mixed-port":0,"port":0,"socks-port":0}"#,
+        )
+    } else if first.starts_with("PUT /configs?") && text.contains("reject-at-reload") {
+        ("400 Bad Request", "{}")
+    } else if first.starts_with("PUT /configs?") {
+        fs::write("last-accepted.yaml", &text)?;
+        ("200 OK", "{}")
+    } else {
+        ("404 Not Found", "{}")
+    };
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {code}\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{value}",
+        value.len()
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+fn fake_sidecar() -> Result<()> {
+    use std::{fs, net::TcpListener, os::unix::net::UnixListener};
     let args = std::env::args().collect::<Vec<_>>();
-    if args[3] == "-t" {
+    if args.get(1).map(String::as_str) == Some("-t") {
+        assert_eq!(args[2], "-c");
+        let text = fs::read_to_string(&args[3])?;
+        if text.contains("reject-at-check") {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "error": "rules[3] [GEOIP,CN,DIRECT] error: can't remove invalid MMDB: fixture-private"
+                })
+            );
+            std::process::exit(1)
+        }
+        return Ok(());
+    }
+    if args.get(3).map(String::as_str) == Some("-t") {
         let text = fs::read_to_string(&args[5])?;
         if text.contains("reject-at-check") {
             eprintln!("warning: fixture-private");
@@ -51,7 +135,6 @@ fn fake_sidecar() -> Result<()> {
         }
         return Ok(());
     }
-    assert_eq!(args[3], "-ext-ctl-unix");
     #[cfg(target_os = "macos")]
     if fs::remove_file("fail-start-once").is_ok() {
         eprintln!("fixture first restart failed");
@@ -62,68 +145,24 @@ fn fake_sidecar() -> Result<()> {
         eprintln!("fixture failed");
         std::process::exit(2)
     }
-    let listener = UnixListener::bind(&args[4])?;
     let mut selected = "A";
     let mut reads = 0;
+    if args.get(1).map(String::as_str) == Some("run") {
+        let cfg_text = fs::read_to_string(&args[5])?;
+        let cfg = clash_party_native::config::parse(&cfg_text)?;
+        let addr = cfg["external-controller"]
+            .as_str()
+            .expect("missing external-controller");
+        let listener = TcpListener::bind(addr)?;
+        for stream in listener.incoming() {
+            serve_http(stream?, &mut selected, &mut reads)?;
+        }
+        return Ok(());
+    }
+    assert_eq!(args[3], "-ext-ctl-unix");
+    let listener = UnixListener::bind(&args[4])?;
     for stream in listener.incoming() {
-        let mut stream = stream?;
-        let mut reader = BufReader::new(&mut stream);
-        let mut first = String::new();
-        if reader.read_line(&mut first)? == 0 {
-            continue;
-        }
-        let mut len = 0;
-        loop {
-            let mut line = String::new();
-            if reader.read_line(&mut line)? == 0 || line == "\r\n" {
-                break;
-            }
-            if let Some(n) = line.to_lowercase().strip_prefix("content-length: ") {
-                len = n.trim().parse()?
-            }
-        }
-        let mut body = vec![0; len];
-        reader.read_exact(&mut body)?;
-        let text = fs::read_to_string("config.yaml")?;
-        let routes;
-        let (code, value) = if first.starts_with("GET /version ") {
-            ("200 OK", r#"{"version":"offline-fixture"}"#)
-        } else if first.starts_with("GET /proxies ") {
-            reads += 1;
-            fs::write("proxy-reads", reads.to_string())?;
-            routes = serde_json::json!({"proxies":{
-                "Fixture": {"type":"Selector", "now":selected, "all":["A","B","C","D"]},
-                "A": {"history":[{"delay":12}]}
-            }})
-            .to_string();
-            ("200 OK", routes.as_str())
-        } else if first.starts_with("PUT /proxies/Fixture ") {
-            assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(&body)?["name"],
-                "B"
-            );
-            selected = "B";
-            ("200 OK", "{}")
-        } else if first.starts_with("GET /proxies/B/delay?") {
-            ("200 OK", r#"{"delay":29}"#)
-        } else if first.starts_with("GET /configs ") {
-            (
-                "200 OK",
-                r#"{"mode":"rule","mixed-port":0,"port":0,"socks-port":0}"#,
-            )
-        } else if first.starts_with("PUT /configs?") && text.contains("reject-at-reload") {
-            ("400 Bad Request", "{}")
-        } else if first.starts_with("PUT /configs?") {
-            fs::write("last-accepted.yaml", &text)?;
-            ("200 OK", "{}")
-        } else {
-            ("404 Not Found", "{}")
-        };
-        let _ = write!(
-            stream,
-            "HTTP/1.1 {code}\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{value}",
-            value.len()
-        );
+        serve_http(stream?, &mut selected, &mut reads)?;
     }
     Ok(())
 }
@@ -159,7 +198,7 @@ async fn lifecycle() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     fs::create_dir(root.join("sidecar"))?;
-    fs::copy(std::env::current_exe()?, root.join("sidecar/mihomo-smart"))?;
+    fs::copy(std::env::current_exe()?, root.join("sidecar/concord"))?;
     fs::create_dir(root.join("cores"))?;
     fs::copy(std::env::current_exe()?, root.join("cores/mihomo-alpha"))?;
     let ws = Workspace::open(root.into())?;
@@ -181,8 +220,8 @@ async fn lifecycle() -> Result<()> {
     let (client, mut rx) = Client::start(root.into(), root.into())?;
     let initial = result(&mut rx).await?;
     assert!(initial.rule_preview.is_empty());
-    assert_eq!(initial.config.core(), "mihomo-smart");
-    assert_eq!(initial.installed, [Core::Smart, Core::Alpha]);
+    assert_eq!(initial.config.core(), "concord");
+    assert_eq!(initial.installed, [Core::Smart]);
     client.send(Action::View(None))?;
     assert_eq!(initial.config.app["autoStartCore"], true);
     let state = result(&mut rx).await?;
@@ -303,62 +342,6 @@ async fn lifecycle() -> Result<()> {
             .to_string()
             .contains("编辑期间")
     );
-    client.send(Action::Change(Change::Settings(
-        json!({"core":"mihomo-alpha"}),
-    )))?;
-    let restored = result(&mut rx).await?;
-    assert_eq!(restored.rule_preview[0].proxy, "REJECT");
-    assert_eq!(restored.config.core(), "mihomo-smart");
-    assert_ne!(restored.pid, changed.pid);
-    assert!(result(&mut rx).await.is_err());
-    assert!(!root.join(".pending").exists());
-
-    #[cfg(target_os = "macos")]
-    timeout(Duration::from_secs(2), async {
-        loop {
-            let log = fs::read_to_string(root.join("logs/core.log")).unwrap_or_default();
-            if log.contains("[stdout] fixture startup")
-                && log.contains("[stderr] fixture failed")
-                && log.contains("[exit] exit status: 2")
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await?;
-
-    let select = |core: Core| {
-        Action::Change(Change::Settings(
-            json!({"core": core.id(), "enableSmartCore": core == Core::Smart}),
-        ))
-    };
-    client.send(select(Core::Stable))?;
-    assert!(result(&mut rx).await.is_err());
-    assert!(!root.join("cores/mihomo").exists());
-    client.send(Action::InstallCore(
-        Core::Stable,
-        Some(std::env::current_exe()?),
-    ))?;
-    assert_eq!(result(&mut rx).await?.installing, Some(Core::Stable));
-    let installed = result(&mut rx).await?;
-    assert_eq!(installed.installing, None);
-    assert!(installed.installed.contains(&Core::Stable));
-    assert_eq!(installed.config.core(), "mihomo-smart");
-    assert_eq!(installed.pid, restored.pid);
-    client.send(select(Core::Stable))?;
-    let stable = result(&mut rx).await?;
-    assert_eq!(stable.config.core(), "mihomo");
-    assert_ne!(stable.pid, restored.pid);
-    client.send(Action::InstallCore(
-        Core::Stable,
-        Some(std::env::current_exe()?),
-    ))?;
-    assert!(result(&mut rx).await.is_err());
-    client.send(select(Core::Smart))?;
-    let smart = result(&mut rx).await?;
-    assert_eq!(smart.config.core(), "mihomo-smart");
-    assert_ne!(smart.pid, stable.pid);
 
     // A managed source has a different ID from the active aggregate. Its
     // update must go through the same staged reload and rollback as a profile.
@@ -520,6 +503,6 @@ async fn lifecycle() -> Result<()> {
     assert!(result(&mut rx).await?.pid.is_none());
     timeout(Duration::from_secs(3), client.shutdown()).await?;
     let ws = Workspace::open(root.into())?;
-    assert_eq!(Catalog::load(&ws)?.core(), "mihomo-smart");
+    assert_eq!(Catalog::load(&ws)?.core(), "concord");
     Ok(())
 }

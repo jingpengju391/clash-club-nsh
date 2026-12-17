@@ -244,7 +244,6 @@ fn panel(s: State, panel: Panel, compact: Signal<bool>) -> View {
                 Action::Restore => "恢复并替换配置",
                 Action::Upload => "覆盖远程备份",
                 Action::Import(_) => "导入并替换配置",
-                Action::InstallCore(_, _) => "安装内核",
                 Action::Change(Change::Settings(p)) if p.get("mcpAutoApprove").is_some() => {
                     "允许免确认写入"
                 }

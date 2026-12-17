@@ -42,17 +42,18 @@ fn smart_group_conversion_preserves_existing_preferences() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let ws = Workspace::open(dir.path().into())?;
     let fresh = Catalog::load(&ws)?;
-    assert_eq!(fresh.core(), "mihomo-smart");
+    assert_eq!(fresh.core(), "concord");
     assert_eq!(fresh.app["enableSmartOverride"], false);
     for (settings, expected) in [
         ("appTheme: dark", false),
+        ("core: concord", true),
         ("core: mihomo-smart", true),
         ("core: mihomo\nenableSmartCore: true", true),
-        ("core: mihomo-smart\nenableSmartOverride: false", false),
+        ("core: concord\nenableSmartOverride: false", false),
     ] {
         std::fs::write(dir.path().join("config.yaml"), settings)?;
         let loaded = Catalog::load(&ws)?;
-        assert_eq!(loaded.core(), "mihomo-smart");
+        assert_eq!(loaded.core(), "concord");
         assert_eq!(loaded.app["enableSmartOverride"], expected);
     }
     Ok(())
@@ -304,7 +305,7 @@ async fn smart_fallback_and_installed_channel_survive_restore_and_restart() -> R
         Ok(())
     };
     // Stale build resources must not make optional channels available.
-    for name in ["mihomo-smart", "mihomo", "mihomo-alpha"] {
+    for name in ["concord", "mihomo", "mihomo-alpha"] {
         install_fixture(&assets.join("sidecar"), name)?;
     }
     fs::write(
@@ -321,24 +322,24 @@ async fn smart_fallback_and_installed_channel_survive_restore_and_restart() -> R
     let (client, mut events) = Client::start(root.into(), assets.clone())?;
     let active = status(&mut events).await?;
     assert_eq!(active.installed, [Core::Smart]);
-    assert_eq!(active.config.core(), "mihomo-smart");
-    assert_eq!(active.config.app["enableSmartOverride"], false);
+    assert_eq!(active.config.core(), "concord");
+    assert_eq!(active.config.app["enableSmartOverride"], true);
     assert_eq!(active.config.app["customValue"], "original");
     assert!(!root.join("cores").exists());
     client.send(Action::Import(archive.clone()))?;
-    assert_eq!(status(&mut events).await?.config.core(), "mihomo-smart");
+    assert_eq!(status(&mut events).await?.config.core(), "concord");
     client.shutdown().await;
     install_fixture(&root.join("cores"), "mihomo-alpha")?;
     let (client, mut events) = Client::start(root.into(), assets.clone())?;
     let ready = status(&mut events).await?;
-    assert_eq!(ready.installed, [Core::Smart, Core::Alpha]);
-    assert_eq!(ready.config.core(), "mihomo-smart");
+    assert_eq!(ready.installed, [Core::Smart]);
+    assert_eq!(ready.config.core(), "concord");
     client.send(Action::Import(archive))?;
     let restored = status(&mut events).await?;
-    assert_eq!(restored.config.core(), "mihomo-alpha");
+    assert_eq!(restored.config.core(), "concord");
     client.shutdown().await;
     let (client, mut events) = Client::start(root.into(), assets)?;
-    assert_eq!(status(&mut events).await?.config.core(), "mihomo-alpha");
+    assert_eq!(status(&mut events).await?.config.core(), "concord");
     client.shutdown().await;
     Ok(())
 }

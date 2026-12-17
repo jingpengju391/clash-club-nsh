@@ -17,15 +17,18 @@ import { gzipSync } from 'node:zlib'
 
 const lock = new URL('../../scripts/native-smart.json', import.meta.url)
 
-test('Smart pins each supported target to its release and both SHA-256 values', () => {
+test('Concord pins each supported target to its release and both SHA-256 values', () => {
   const { sources, targets } = JSON.parse(readFileSync(lock, 'utf8'))
-  assert.equal(sources.desktop.repository, 'kalicyh/mihomo-smart')
-  assert.equal(sources.compatibility.repository, 'vernesong/mihomo')
-  for (const target of ['darwin-arm64', 'darwin-x64', 'win32-arm64', 'win32-x64']) {
+  assert.equal(sources.desktop.repository, 'concord-net/concord')
+  for (const target of [
+    'darwin-arm64',
+    'darwin-x64',
+    'win32-arm64',
+    'win32-x64',
+    'linux-x64',
+    'linux-arm64'
+  ]) {
     assert.equal(targets[target].source, 'desktop')
-  }
-  for (const target of ['linux-x64', 'linux-arm64', 'win32-ia32']) {
-    assert.equal(targets[target].source, 'compatibility')
   }
   for (const asset of Object.values(targets)) {
     assert.ok(sources[asset.source].version)
@@ -53,11 +56,12 @@ test('native setup needs no JS packages and preserves existing assets on failure
   const pins = JSON.parse(readFileSync(lock, 'utf8'))
   const asset = pins.targets[process.platform + '-x64']
   const { repository, version, tag = version } = pins.sources[asset.source]
-  const zipFile = `${asset.name}-${version}.${win ? 'zip' : 'gz'}`
+  const direct = asset.name.startsWith('concord-')
+  const zipFile = direct ? asset.name : `${asset.name}-${version}.${win ? 'zip' : 'gz'}`
   const downloadURL = `https://github.com/${repository}/releases/download/${tag}/${zipFile}`
-  const targetFile = win ? 'mihomo-smart.exe' : 'mihomo-smart'
-  let archive = gzipSync(payload)
-  if (win) {
+  const targetFile = win ? 'concord.exe' : 'concord'
+  let archive = direct ? Buffer.from(payload) : gzipSync(payload)
+  if (win && !direct) {
     const exe = asset.name + '.exe'
     writeFileSync(exe, payload)
     execFileSync('tar', ['-acf', zipFile, exe])
@@ -102,18 +106,15 @@ test('native setup needs no JS packages and preserves existing assets on failure
   fail = false
   asset.binarySha256 = '0'.repeat(64)
   writeFileSync('native-smart.json', JSON.stringify(pins))
-  await assert.rejects(
-    import(entry + '?wrong-binary'),
-    /SHA-256 mismatch for mihomo-(darwin|windows|linux)/
-  )
+  await assert.rejects(import(entry + '?wrong-binary'), /SHA-256 mismatch for concord-/)
   assert.equal(readFileSync(join('extra/sidecar', targetFile), 'utf8'), payload)
 
   archive = Buffer.from('corrupt archive')
-  await assert.rejects(import(entry + '?corrupt'), /SHA-256 mismatch.*\.(zip|gz)/)
+  await assert.rejects(import(entry + '?corrupt'), /SHA-256 mismatch for concord-/)
   assert.deepEqual(readdirSync('extra/sidecar'), cores)
   assert.equal(readFileSync(join('extra/sidecar', targetFile), 'utf8'), payload)
 
   delete asset.sha256
   writeFileSync('native-smart.json', JSON.stringify(pins))
-  await assert.rejects(import(entry + '?missing'), /Invalid Mihomo Smart pin/)
+  await assert.rejects(import(entry + '?missing'), /Invalid Concord pin/)
 })

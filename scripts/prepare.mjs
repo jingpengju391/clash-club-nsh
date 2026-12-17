@@ -160,18 +160,19 @@ function nativeSmart() {
   )
   const target = `${platform}-${arch}`
   const asset = targets[target]
-  if (!asset) throw new Error(`Unsupported Mihomo Smart target "${target}"`)
+  if (!asset) throw new Error(`Unsupported Concord target "${target}"`)
   const { name, sha256, binarySha256, source } = asset
   const { repository, version, tag = version } = sources[source]
   if (!version || !/^[a-f0-9]{64}$/.test(sha256) || !/^[a-f0-9]{64}$/.test(binarySha256)) {
-    throw new Error(`Invalid Mihomo Smart pin for "${target}" in scripts/native-smart.json`)
+    throw new Error(`Invalid Concord pin for "${target}" in scripts/native-smart.json`)
   }
   const win = platform === 'win32'
-  const zipFile = `${name}-${version}.${win ? 'zip' : 'gz'}`
+  const direct = name.startsWith('concord-')
+  const zipFile = direct ? name : `${name}-${version}.${win ? 'zip' : 'gz'}`
   return {
-    name: 'mihomo-smart',
-    targetFile: win ? 'mihomo-smart.exe' : 'mihomo-smart',
-    exeFile: win ? name + '.exe' : name,
+    name: 'concord',
+    targetFile: win ? 'concord.exe' : 'concord',
+    exeFile: direct ? name : win ? name + '.exe' : name,
     zipFile,
     downloadURL: `https://github.com/${repository}/releases/download/${tag}/${zipFile}`,
     sha256,
@@ -260,6 +261,10 @@ async function resolveSidecar(binInfo) {
       } else {
         throw new Error(`Expected file not found in ${tempDir}`)
       }
+    } else if (zipFile === exeFile) {
+      if (nativeOnly) await verifySha256(tempZip, binInfo.binarySha256)
+      if (process.platform !== 'win32') fs.chmodSync(tempZip, 0o755)
+      fs.renameSync(tempZip, sidecarPath)
     } else {
       await pipeline(
         fs.createReadStream(tempZip),

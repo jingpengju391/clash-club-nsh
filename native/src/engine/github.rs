@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use futures_util::StreamExt;
 use reqwest::Client;
 use ring::digest;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::Deserialize;
 use std::{
     fs::File,
     io::{BufWriter, Seek, Write},
@@ -54,26 +54,6 @@ pub(super) fn client() -> Result<Client> {
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(180))
         .build()?)
-}
-
-pub(super) async fn release<T: DeserializeOwned>(
-    client: &Client,
-    repo: &'static str,
-    endpoint: &'static str,
-) -> Result<T> {
-    let response = client
-        .get(format!(
-            "https://api.github.com/repos/{repo}/releases/{endpoint}"
-        ))
-        .timeout(Duration::from_secs(30))
-        .send()
-        .await
-        .map_err(|e| e.without_url())
-        .context("无法连接 GitHub，请检查网络")?;
-    let data = read_body(response, 2 * 1024 * 1024)
-        .await
-        .context("读取 GitHub 发布信息失败")?;
-    serde_json::from_slice(&data).context("无法解析 GitHub 发布信息")
 }
 
 fn asset_url(repo: &str, tag: &str, name: &str) -> String {

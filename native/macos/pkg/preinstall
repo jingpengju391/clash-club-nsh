@@ -17,7 +17,7 @@ fi
 
 # A quit request is asynchronous. Also guard unattended installs and other login sessions.
 client="$app/Contents/MacOS/clash-club"
-core="$app/Contents/Resources/sidecar/mihomo-smart"
+core="$app/Contents/Resources/sidecar/concord"
 remaining=15
 while :; do
     processes=$(/bin/ps -axww -o comm=)

@@ -234,7 +234,7 @@ fn native_desktop() -> Result<(), String> {
         assert_eq!(cfg.app["proxyDisplayOrder"], "delay");
         assert_eq!(cfg.app["proxyDisplayMode"], "simple");
         assert_eq!(cfg.app["hideUnavailableProxies"], true);
-        assert_eq!(cfg.app["core"], "mihomo-smart");
+        assert_eq!(cfg.app["core"], "concord");
         assert_eq!(cfg.app["enableSmartOverride"], false);
         assert_eq!(cfg.app["userAgentPreset"], "auto");
         assert_eq!(cfg.app["userAgentPresets"][0]["value"], "Second-Agent");
@@ -460,11 +460,7 @@ fn native_desktop() -> Result<(), String> {
         app.press(page)?;
         app.wait_for(expected)?;
     }
-    app.wait_for("Smart")?;
-    app.wait_for("label:下载稳定版")?;
-    app.wait_for("label:导入稳定版")?;
-    app.wait_for("label:下载Alpha")?;
-    app.wait_for("label:导入Alpha")?;
+    app.wait_for("Concord")?;
     app.press("代理组")?;
     app.press("label:节点显示设置")?;
     app.wait_for("信息模式")?;
