@@ -1,5 +1,6 @@
 //! Owned Mihomo process and private IPC. Configuration is checked in a
 //! separate process before a running instance is changed.
+pub mod concord;
 mod diagnostic;
 use super::api::Api;
 #[cfg(target_os = "macos")]
@@ -106,29 +107,62 @@ impl CoreFiles {
             .tempfile_in(&self.dir)?;
         pending.write_all(text.as_bytes())?;
         let path = pending.into_temp_path();
-        let command = if self.is_concord {
-            let mut command = self.base_command();
-            command.args(["-t", "-c"]).arg(dunce::simplified(&path));
-            command
-        } else {
-            let mut command = self.command();
-            command.args(["-t", "-f"]).arg(dunce::simplified(&path));
-            command
-        };
+        if self.is_concord {
+            let dir = dunce::simplified(&self.dir);
+            let check_path = dunce::simplified(&path);
+            let result = timeout(Duration::from_secs(30), async {
+                let (mut child, mut rpc) =
+                    concord::ConcordRpc::spawn(&self.binary, &self.dir, false).await?;
+                let check_res = async {
+                    rpc.call("core.init", json!({ "home": dir })).await?;
+                    let res = rpc
+                        .call(
+                            "config.validate",
+                            json!({ "profile": { "path": check_path } }),
+                        )
+                        .await?;
+                    if let Some(first) = res
+                        .get("issues")
+                        .and_then(Value::as_array)
+                        .and_then(|arr| arr.first())
+                    {
+                        let msg = first
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        if let Some(reason) = diagnostic::diagnostic(msg) {
+                            bail!("内核检查失败，{reason}");
+                        }
+                        bail!("内核检查失败，请检查运行配置和内核版本");
+                    }
+                    Ok(())
+                }
+                .await;
+                drop(rpc);
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                check_res.map_err(|err| {
+                    let msg = err.to_string();
+                    if msg.starts_with("内核检查失败") {
+                        err
+                    } else if let Some(reason) = diagnostic::diagnostic(&msg) {
+                        anyhow::anyhow!("内核检查失败，{reason}")
+                    } else {
+                        err
+                    }
+                })
+            })
+            .await
+            .context("内核检查超时，请确认规则文件与网络可用")?;
+            result?;
+            return Ok(text);
+        }
+        let mut command = self.command();
+        command.args(["-t", "-f"]).arg(dunce::simplified(&path));
         timeout(Duration::from_secs(30), diagnostic::check(command))
             .await
             .context("内核检查超时，请确认规则文件与网络可用")??;
         Ok(text)
-    }
-
-    fn inject_controller(&self, addr: std::net::SocketAddr, secret: &str) -> Result<()> {
-        let text = fs::read_to_string(self.config()).context("无法读取运行配置")?;
-        let mut cfg = crate::config::parse(&text)?;
-        if let Some(map) = cfg.as_object_mut() {
-            map.insert("external-controller".into(), json!(addr.to_string()));
-            map.insert("secret".into(), json!(secret));
-        }
-        self.write_config(&yaml(&cfg)?)
     }
 
     #[cfg(target_os = "macos")]
@@ -146,6 +180,7 @@ impl CoreFiles {
 
 pub struct Process {
     child: Child,
+    rpc: Option<concord::ConcordRpc>,
     #[cfg(target_os = "macos")]
     output: Option<CoreOutput>,
     pub api: Api,
@@ -166,11 +201,23 @@ pub(super) enum MixedPort {
 }
 
 impl Process {
-    pub(super) async fn reload_verified(&mut self, cfg: &Value, mixed: MixedPort) -> Result<()> {
-        if let Some((addr, secret)) = self.api.controller() {
-            self.files.inject_controller(addr, secret)?;
+    pub async fn reload(&mut self) -> Result<()> {
+        if let Some(rpc) = &mut self.rpc {
+            rpc.call(
+                "config.apply",
+                json!({
+                    "profile": { "path": dunce::simplified(&self.files.config()) }
+                }),
+            )
+            .await?;
+        } else {
+            self.api.reload(&self.files.config()).await?;
         }
-        self.api.reload(&self.files.config()).await?;
+        Ok(())
+    }
+
+    pub(super) async fn reload_verified(&mut self, cfg: &Value, mixed: MixedPort) -> Result<()> {
+        self.reload().await?;
         self.verify(cfg, mixed).await
     }
 
@@ -267,19 +314,41 @@ impl Process {
     ) -> Result<Self> {
         #[cfg(unix)]
         let mut dir = None;
-        let (mut cmd, api) = if files.is_concord {
+        #[cfg(target_os = "macos")]
+        let capture_output = output.is_some();
+        #[cfg(not(target_os = "macos"))]
+        let capture_output = false;
+
+        let (child, rpc, api) = if files.is_concord {
             let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
             let addr = listener.local_addr()?;
             drop(listener);
             let secret = uuid::Uuid::new_v4().simple().to_string();
-            files.inject_controller(addr, &secret)?;
-            let mut cmd = files.base_command();
-            cmd.arg("run")
-                .arg("-d")
-                .arg(dunce::simplified(&files.dir))
-                .arg("-c")
-                .arg(dunce::simplified(&files.config()));
-            (cmd, Api::tcp(addr, secret))
+            let (mut child, mut rpc) =
+                concord::ConcordRpc::spawn(&files.binary, &files.dir, capture_output).await?;
+            #[cfg(target_os = "macos")]
+            if let Some(log) = &output {
+                log.capture(child.stdout.take().unwrap(), "stdout");
+                log.capture(child.stderr.take().unwrap(), "stderr");
+            }
+            rpc.call(
+                "core.init",
+                json!({ "home": dunce::simplified(&files.dir) }),
+            )
+            .await?;
+            rpc.call(
+                "config.apply",
+                json!({
+                    "profile": { "path": dunce::simplified(&files.config()) },
+                    "host": {
+                        "externalController": addr.to_string(),
+                        "secret": secret
+                    }
+                }),
+            )
+            .await?;
+            rpc.call("engine.start", json!({})).await?;
+            (child, Some(rpc), Api::tcp(addr, secret))
         } else {
             #[cfg(unix)]
             let path = {
@@ -305,24 +374,22 @@ impl Process {
                 "-ext-ctl-unix"
             })
             .arg(&path);
-            (cmd, Api::new(path))
-        };
-        #[cfg(target_os = "macos")]
-        if output.is_some() {
-            cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-        }
-        let child = cmd.spawn().context("无法启动内核")?;
-        #[cfg(target_os = "macos")]
-        let child = {
-            let mut child = child;
+            #[cfg(target_os = "macos")]
+            if output.is_some() {
+                cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+            }
+            #[allow(unused_mut)]
+            let mut child = cmd.spawn().context("无法启动内核")?;
+            #[cfg(target_os = "macos")]
             if let Some(log) = &output {
                 log.capture(child.stdout.take().unwrap(), "stdout");
                 log.capture(child.stderr.take().unwrap(), "stderr");
             }
-            child
+            (child, None, Api::new(path))
         };
         let mut core = Self {
             child,
+            rpc,
             #[cfg(target_os = "macos")]
             output,
             api,
@@ -371,6 +438,13 @@ impl Process {
 
     pub async fn stop(mut self) -> Result<()> {
         if self.child.try_wait()?.is_some() {
+            return Ok(());
+        }
+        if self.rpc.take().is_some()
+            && timeout(Duration::from_secs(3), self.child.wait())
+                .await
+                .is_ok()
+        {
             return Ok(());
         }
         #[cfg(unix)]

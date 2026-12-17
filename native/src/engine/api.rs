@@ -401,13 +401,6 @@ impl Api {
         }
     }
 
-    pub fn controller(&self) -> Option<(SocketAddr, &str)> {
-        match &self.endpoint {
-            Endpoint::Tcp { addr, secret } => Some((*addr, secret.as_str())),
-            Endpoint::Socket(_) => None,
-        }
-    }
-
     fn secret(&self) -> &str {
         match &self.endpoint {
             Endpoint::Tcp { secret, .. } => secret.as_str(),

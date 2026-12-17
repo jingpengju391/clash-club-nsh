@@ -23,7 +23,7 @@ fn main() -> Result<()> {
     let first = std::env::args_os().nth(1);
     if matches!(
         first.as_deref().and_then(|s| s.to_str()),
-        Some("-d" | "-t" | "run")
+        Some(s) if s == "-d" || s.ends_with("ipc.sock")
     ) {
         return fake_sidecar();
     }
@@ -107,22 +107,122 @@ fn serve_http(
 }
 
 #[cfg(unix)]
-fn fake_sidecar() -> Result<()> {
-    use std::{fs, net::TcpListener, os::unix::net::UnixListener};
-    let args = std::env::args().collect::<Vec<_>>();
-    if args.get(1).map(String::as_str) == Some("-t") {
-        assert_eq!(args[2], "-c");
-        let text = fs::read_to_string(&args[3])?;
-        if text.contains("reject-at-check") {
-            println!(
-                "{}",
-                serde_json::json!({
-                    "error": "rules[3] [GEOIP,CN,DIRECT] error: can't remove invalid MMDB: fixture-private"
-                })
-            );
-            std::process::exit(1)
+fn fake_embedded(addr: &str) -> Result<()> {
+    use clash_party_native::engine::process::concord::{
+        initiate_handshake, read_frame, write_frame,
+    };
+    use std::{
+        fs,
+        io::BufRead,
+        net::TcpListener,
+        sync::{Arc, Mutex},
+    };
+    let mut token = String::new();
+    std::io::stdin().lock().read_line(&mut token)?;
+    let token = token.trim_end_matches(['\r', '\n']).to_owned();
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let selected = Arc::new(Mutex::new("A"));
+    let reads = Arc::new(Mutex::new(0usize));
+
+    rt.block_on(async move {
+        let mut stream = tokio::net::UnixStream::connect(addr).await?;
+        initiate_handshake(&mut stream, token.as_bytes()).await?;
+        loop {
+            let Ok(raw) = read_frame(&mut stream).await else {
+                break;
+            };
+            let req: serde_json::Value = serde_json::from_slice(&raw)?;
+            let id = req["id"].clone();
+            let method = req["method"].as_str().unwrap_or_default();
+            let params = &req["params"];
+            let reply = match method {
+                "core.hello" | "core.init" | "engine.start" => serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {}
+                }),
+                "config.validate" => {
+                    let path = params["profile"]["path"].as_str().unwrap_or_default();
+                    let text = fs::read_to_string(path)?;
+                    if text.contains("reject-at-check") {
+                        serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "issues": [{
+                                    "message": "rules[3] [GEOIP,CN,DIRECT] error: can't remove invalid MMDB: fixture-private"
+                                }]
+                            }
+                        })
+                    } else {
+                        serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "issues": [] }
+                        })
+                    }
+                }
+                "config.apply" => {
+                    let path = params["profile"]["path"].as_str().unwrap_or_default();
+                    let text = fs::read_to_string(path)?;
+                    if text.contains("reject-at-reload") {
+                        serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32000, "message": "reject-at-reload" }
+                        })
+                    } else {
+                        if fs::metadata("last-accepted.yaml").is_ok() || params["host"].is_null() {
+                            fs::write("last-accepted.yaml", &text)?;
+                        }
+                        if let Some(ctl) = params["host"]["externalController"].as_str() {
+                            let listener = TcpListener::bind(ctl)?;
+                            let sel = Arc::clone(&selected);
+                            let rd = Arc::clone(&reads);
+                            std::thread::spawn(move || {
+                                for s in listener.incoming() {
+                                    let Ok(s) = s else { break };
+                                    let mut cur_sel = *sel.lock().unwrap();
+                                    let mut cur_rd = *rd.lock().unwrap();
+                                    let _ = serve_http(s, &mut cur_sel, &mut cur_rd);
+                                    *sel.lock().unwrap() = cur_sel;
+                                    *rd.lock().unwrap() = cur_rd;
+                                }
+                            });
+                        }
+                        serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "warnings": [] }
+                        })
+                    }
+                }
+                _ => serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32601, "message": "method not found" }
+                }),
+            };
+            write_frame(&mut stream, &serde_json::to_vec(&reply)?).await?;
         }
-        return Ok(());
+        Ok::<(), anyhow::Error>(())
+    })
+}
+
+#[cfg(unix)]
+fn fake_sidecar() -> Result<()> {
+    use std::{fs, os::unix::net::UnixListener};
+    let args = std::env::args().collect::<Vec<_>>();
+    if args.get(1).is_some_and(|s| s.ends_with("ipc.sock")) {
+        #[cfg(target_os = "macos")]
+        if fs::remove_file("fail-start-once").is_ok() {
+            eprintln!("fixture first restart failed");
+            std::process::exit(3);
+        }
+        return fake_embedded(&args[1]);
     }
     if args.get(3).map(String::as_str) == Some("-t") {
         let text = fs::read_to_string(&args[5])?;
@@ -147,18 +247,6 @@ fn fake_sidecar() -> Result<()> {
     }
     let mut selected = "A";
     let mut reads = 0;
-    if args.get(1).map(String::as_str) == Some("run") {
-        let cfg_text = fs::read_to_string(&args[5])?;
-        let cfg = clash_party_native::config::parse(&cfg_text)?;
-        let addr = cfg["external-controller"]
-            .as_str()
-            .expect("missing external-controller");
-        let listener = TcpListener::bind(addr)?;
-        for stream in listener.incoming() {
-            serve_http(stream?, &mut selected, &mut reads)?;
-        }
-        return Ok(());
-    }
     assert_eq!(args[3], "-ext-ctl-unix");
     let listener = UnixListener::bind(&args[4])?;
     for stream in listener.incoming() {

@@ -25,19 +25,22 @@ async fn private_ipc_change_reload_and_shutdown() -> Result<()> {
     let files = CoreFiles::locate(&ws, &assets()?, &draft.catalog)?;
     let text = files.check(&draft.compile(&ws)?).await?;
     files.write_config(&text)?;
-    let core = Process::start(files).await?;
+    let mut core = Process::start(files).await?;
+    {
+        let api = &core.api;
+        assert!(!api.version().await?.is_empty());
+        let groups = api.proxies().await?;
+        assert!(groups.groups().contains(&"测试 / A".to_string()));
+        api.select("测试 / A", "REJECT").await?;
+        assert_eq!(api.proxies().await?.proxies["测试 / A"].now, "REJECT");
+        api.patch(json!({"mode":"global"})).await?;
+        assert_eq!(
+            api.get::<serde_json::Value>("/configs").await?["mode"],
+            "global"
+        );
+    }
+    core.reload().await?;
     let api = &core.api;
-    assert!(!api.version().await?.is_empty());
-    let groups = api.proxies().await?;
-    assert!(groups.groups().contains(&"测试 / A".to_string()));
-    api.select("测试 / A", "REJECT").await?;
-    assert_eq!(api.proxies().await?.proxies["测试 / A"].now, "REJECT");
-    api.patch(json!({"mode":"global"})).await?;
-    assert_eq!(
-        api.get::<serde_json::Value>("/configs").await?["mode"],
-        "global"
-    );
-    api.reload(&core.files.config()).await?;
     assert_eq!(
         api.get::<serde_json::Value>("/configs").await?["mode"],
         "rule"

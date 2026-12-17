@@ -58,7 +58,7 @@ pub(super) async fn check(mut command: Command) -> Result<()> {
 
 // Only emit known categories and numeric positions. Do not echo log text,
 // node names, paths, hosts or rule contents to the UI.
-fn diagnostic(line: &str) -> Option<String> {
+pub(super) fn diagnostic(line: &str) -> Option<String> {
     let lower = line.to_ascii_lowercase();
     let text = lower
         .split_once("msg=")
