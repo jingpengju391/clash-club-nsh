@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 [ "$3" = / ] || exit 1
-app='/Applications/Clash Party Native.app'
+app='/Applications/Clash Club.app'
 [ ! -L "$app" ] || exit 1
 for data in PORTABLE data-native; do
     if [ -e "$app/Contents/MacOS/$data" ]; then
@@ -16,14 +16,14 @@ if [ -f "$app/Contents/MacOS/smart-service" ]; then
 fi
 
 # A quit request is asynchronous. Also guard unattended installs and other login sessions.
-client="$app/Contents/MacOS/clash-party-native"
+client="$app/Contents/MacOS/clash-club"
 core="$app/Contents/Resources/sidecar/mihomo-smart"
 remaining=15
 while :; do
     processes=$(/bin/ps -axww -o comm=)
     if printf '%s\n' "$processes" | LC_ALL=C /usr/bin/grep -Fxq -e "$client" -e "$core"; then
         [ "$remaining" -gt 0 ] || {
-            echo 'Clash Party Native 或内置 Smart 仍在运行。请从托盘退出 Clash Party 后重新安装。' >&2
+            echo 'Clash Club 或内置 Smart 仍在运行。请从托盘退出 Clash Club 后重新安装。' >&2
             exit 1
         }
     else

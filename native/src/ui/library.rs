@@ -30,7 +30,7 @@ pub(super) fn pick(
 pub(super) fn backup(s: State) {
     spawn(async move {
         let filename = chrono::Local::now()
-            .format("Clash-Party-%Y-%m-%d-%H%M%S.zip")
+            .format("Clash-Club-%Y-%m-%d-%H%M%S.zip")
             .to_string();
         match pick_save_path(SaveDialog::new().title("保存配置备份").file_name(filename)).await
         {
@@ -42,7 +42,7 @@ pub(super) fn backup(s: State) {
 }
 
 pub(super) fn import(s: State, path: PathBuf) {
-    s.confirm("导入 Clash Party 配置",format!("将导入选定的订阅、覆写和规则。仅导入已保存的 Mihomo 配置，旧版内置服务的订阅将保留为本地快照。替换前会自动备份。不会改动源文件。请确认信任其中的 JavaScript 脚本。\n\n{}",path.display()),Action::Import(path));
+    s.confirm("导入备份或旧版配置",format!("将导入选定的订阅、覆写和规则。仅导入已保存的 Mihomo 配置，旧版内置服务的订阅将保留为本地快照。替换前会自动备份。不会改动源文件。请确认信任其中的 JavaScript 脚本。\n\n{}",path.display()),Action::Import(path));
 }
 
 fn metadata(item: &Value, kind: Kind) -> String {

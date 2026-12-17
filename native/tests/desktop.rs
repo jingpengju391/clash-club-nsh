@@ -3,7 +3,7 @@ use clash_party_native::App;
 use nsh_core::prelude::{px, size};
 use nsh_engine::{EngineConfig, Root};
 use nsh_testing::Headless;
-use std::{env, fs, process::Command, time::Duration};
+use std::{env, fs, path::PathBuf, process::Command, time::Duration};
 
 fn theme_shop(app: &mut Headless) -> Result<(), String> {
     let dir = tempfile::tempdir().unwrap();
@@ -157,8 +157,8 @@ fn native_desktop() -> Result<(), String> {
         let mut child = Command::new(env::current_exe().unwrap());
         child
             .args(["--exact", "native_desktop", "--nocapture"])
-            .env("CLASH_PARTY_HOME", folder.path())
-            .env("CLASH_PARTY_RESOURCES", folder.path().join("empty-assets"))
+            .env("CLASH_CLUB_HOME", folder.path())
+            .env("CLASH_CLUB_RESOURCES", folder.path().join("empty-assets"))
             .env(CHILD, folder.path())
             .env_remove(RESTART);
         for restart in [false, true] {
@@ -209,7 +209,12 @@ fn native_desktop() -> Result<(), String> {
         assert_eq!(runtime["proxy-groups"][0]["use"][1], "测试订阅");
         return Ok(());
     }
-    assert_eq!(env::var_os(CHILD), env::var_os("CLASH_PARTY_HOME"));
+    let folder = PathBuf::from(env::var_os(CHILD).unwrap());
+    assert_eq!(clash_party_native::storage::data_dir().unwrap(), folder);
+    assert_eq!(
+        clash_party_native::storage::assets().unwrap(),
+        folder.join("empty-assets")
+    );
     let mut config = EngineConfig::new(Root::of::<App>());
     let restart = env::var_os(RESTART).is_some();
     config.environment.os = if restart {

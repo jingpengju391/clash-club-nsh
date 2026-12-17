@@ -8,10 +8,9 @@ SetCompressor /SOLID lzma
 !include "MUI2.nsh"
 !include "x64.nsh"
 
-!define PRODUCT "Clash Party NSH"
-!define APP "$INSTDIR\Clash Party Native"
-!define EXE "${APP}\clash-party-native.exe"
-!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\org.mihomo-party.clash-party.native"
+!define APP "$INSTDIR\app"
+!define EXE "${APP}\clash-club.exe"
+!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\org.mihomo-party.clash-club.native"
 
 Name "${PRODUCT}"
 OutFile "${OUTPUT}"
@@ -35,8 +34,8 @@ VIAddVersionKey "LegalCopyright" "Clash Party contributors"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 !insertmacro MUI_LANGUAGE "English"
 
-LangString CloseApp ${LANG_SIMPCHINESE} "请先从托盘退出 Clash Party NSH，再重试。"
-LangString CloseApp ${LANG_ENGLISH} "Exit Clash Party NSH from the system tray and try again."
+LangString CloseApp ${LANG_SIMPCHINESE} "请先从托盘退出 ${PRODUCT}，再重试。"
+LangString CloseApp ${LANG_ENGLISH} "Exit ${PRODUCT} from the system tray and try again."
 LangString Portable ${LANG_SIMPCHINESE} "安装目录中已有便携版数据。请先备份并移走便携版。"
 LangString Portable ${LANG_ENGLISH} "Back up and move the portable copy out of this folder before installing."
 
@@ -60,7 +59,7 @@ LangString Portable ${LANG_ENGLISH} "Back up and move the portable copy out of t
 
 Function .onInit
   ${IfNot} ${RunningX64}
-    MessageBox MB_ICONSTOP|MB_OK "Clash Party NSH requires 64-bit Windows." /SD IDOK
+    MessageBox MB_ICONSTOP|MB_OK "${PRODUCT} requires 64-bit Windows." /SD IDOK
     Abort
   ${EndIf}
 FunctionEnd

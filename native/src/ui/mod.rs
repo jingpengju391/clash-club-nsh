@@ -141,7 +141,7 @@ pub(crate) fn tray(s: State) {
         };
         let show = move || s.show();
         let mut entries = vec![
-            MenuItem::new("打开 Clash Party").on_select(show),
+            MenuItem::new("打开 Clash Club").on_select(show),
             MenuItem::separator(),
             MenuItem::new(if running {
                 "停止内核"
@@ -185,7 +185,7 @@ pub(crate) fn tray(s: State) {
             }));
         }
         entries.push(MenuItem::separator());
-        entries.push(MenuItem::new("退出 Clash Party").on_select(move || s.quit()));
+        entries.push(MenuItem::new("退出 Clash Club").on_select(move || s.quit()));
         set_tray(
             app_tray()
                 .icon(icon.clone())
@@ -588,7 +588,7 @@ fn styled_shell(s: State) -> View {
         .child(when(move||s.offline.get(), move||{
             view().size_full().items_center().justify_center().gap_3()
                 .child(card().w(px(500.)).child(heading("无法打开工作目录"))
-                    .child(secondary("检查配置文件和目录权限，并确认没有另一个 Clash Party 实例在使用此目录。"))
+                    .child(secondary("检查配置文件和目录权限，并确认没有另一个 Clash Club 实例在使用此目录。"))
                     .child(feedback_bar(s))
                     .child(row().child(button("打开数据目录",move||{
                         match crate::storage::data_dir() {

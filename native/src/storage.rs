@@ -11,10 +11,17 @@ use tempfile::NamedTempFile;
 pub const DOCUMENT_LIMIT: u64 = 32 * 1024 * 1024;
 pub const ARCHIVE_LIMIT: u64 = 128 * 1024 * 1024;
 
+fn path_override(name: &str) -> Result<Option<PathBuf>> {
+    let Some(path) = env::var_os(name) else {
+        return Ok(None);
+    };
+    let path = PathBuf::from(path);
+    ensure!(path.is_absolute(), "{name} 需要绝对路径");
+    Ok(Some(path))
+}
+
 pub fn data_dir() -> Result<PathBuf> {
-    if let Some(path) = env::var_os("CLASH_PARTY_HOME") {
-        let path = PathBuf::from(path);
-        ensure!(path.is_absolute(), "CLASH_PARTY_HOME 需要绝对路径");
+    if let Some(path) = path_override("CLASH_CLUB_HOME")? {
         return Ok(path);
     }
     let exe = env::current_exe()?;
@@ -23,7 +30,7 @@ pub fn data_dir() -> Result<PathBuf> {
     }
     Ok(dirs::config_dir()
         .context("找不到应用数据目录")?
-        .join("clash-party-native"))
+        .join("clash-club"))
 }
 
 pub fn legacy_dir() -> Result<PathBuf> {
@@ -33,9 +40,7 @@ pub fn legacy_dir() -> Result<PathBuf> {
 }
 
 pub fn assets() -> Result<PathBuf> {
-    if let Some(path) = env::var_os("CLASH_PARTY_RESOURCES") {
-        let path = PathBuf::from(path);
-        ensure!(path.is_absolute(), "CLASH_PARTY_RESOURCES 需要绝对路径");
+    if let Some(path) = path_override("CLASH_CLUB_RESOURCES")? {
         return Ok(path);
     }
     let exe = env::current_exe()?;
@@ -140,7 +145,7 @@ impl Workspace {
             .truncate(false)
             .open(child(&root, ".lock")?)?;
         lock.try_lock()
-            .context("此数据目录已由另一个 Clash Party Native 实例打开")?;
+            .context("此数据目录已由另一个 Clash Club 实例打开")?;
         let ws = Self { root, _lock: lock };
         ws.recover()?;
         Ok(ws)

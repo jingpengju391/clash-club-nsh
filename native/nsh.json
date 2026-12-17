@@ -1,6 +1,6 @@
 {
   "nsh": ">=0.10.0",
-  "name": "Clash Party",
+  "name": "Clash Club",
   "id": "org.mihomo-party.clash-party.native",
   "rust": ".",
   "root": "App",

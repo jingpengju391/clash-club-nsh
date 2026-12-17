@@ -12,9 +12,9 @@ use std::{
 
 const MANUAL: &str = "安装目录中有额外文件，请从发布页手动更新";
 const EXE: &str = if cfg!(windows) {
-    "clash-party-native.exe"
+    "clash-club.exe"
 } else {
-    "clash-party-native"
+    "clash-club"
 };
 const SMART: &str = if cfg!(windows) {
     "mihomo-smart.exe"
@@ -50,11 +50,7 @@ fn entries(dir: &Path, files: &[&str], dirs: &[&str]) -> Result<()> {
 fn installation(exe: &Path, data: &Path) -> Result<Installation> {
     const LAYOUT: &str = "仅支持在原版安装目录内更新，请从发布页手动下载";
     let mac = cfg!(target_os = "macos");
-    let suffix = if mac {
-        "Clash Party Native.app"
-    } else {
-        "Clash Party Native"
-    };
+    let suffix = if mac { "Clash Club.app" } else { "Clash Club" };
     let root = exe
         .ancestors()
         .nth(if mac { 3 } else { 1 })
@@ -64,8 +60,10 @@ fn installation(exe: &Path, data: &Path) -> Result<Installation> {
     } else {
         root.to_owned()
     };
+    let known_layout =
+        root.ends_with(suffix) || (cfg!(windows) && root.ends_with("Clash Club/app"));
     ensure!(
-        root.ends_with(suffix) && bin.join(EXE) == exe && exe.is_file(),
+        known_layout && bin.join(EXE) == exe && exe.is_file(),
         LAYOUT
     );
     ensure!(
@@ -127,7 +125,7 @@ pub(super) fn current(data: &Path) -> Result<(PathBuf, Installation)> {
     let package = installation(&exe, data)?;
     #[cfg(target_os = "macos")]
     ensure!(
-        exe == Path::new("/Applications/Clash Party Native.app/Contents/MacOS/clash-party-native"),
+        exe == Path::new("/Applications/Clash Club.app/Contents/MacOS/clash-club"),
         "请通过 PKG 将应用安装到「应用程序」后再更新"
     );
     #[cfg(not(target_os = "macos"))]
@@ -219,11 +217,15 @@ mod tests {
 
     fn fixture(dir: &Path) -> Result<PathBuf> {
         let (bin, resources) = if cfg!(target_os = "macos") {
-            let contents = dir.join("Clash Party Native.app/Contents");
+            let contents = dir.join("Clash Club.app/Contents");
             fs::create_dir_all(contents.join("_CodeSignature"))?;
             (contents.join("MacOS"), contents.join("Resources"))
         } else {
-            let root = dir.join("Clash Party Native");
+            let root = dir.join(if cfg!(windows) {
+                "Clash Club/app"
+            } else {
+                "Clash Club"
+            });
             (root.clone(), root.join("resources"))
         };
         fs::create_dir_all(&bin)?;

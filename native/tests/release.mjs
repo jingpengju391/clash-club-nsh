@@ -30,7 +30,7 @@ function releaseFixture(t) {
   writeFileSync(
     join(native, 'src', 'main.rs'),
     `fn main() {
-      println!("{} {}", env!("CLASH_PARTY_VERSION"), env!("CLASH_PARTY_BUILD"));
+      println!("{} {} {}", env!("CLASH_CLUB_APP_NAME"), env!("CLASH_CLUB_VERSION"), env!("CLASH_CLUB_BUILD"));
       print!("{}", include_str!(concat!(env!("OUT_DIR"), "/nsh.json")));
     }`
   )
@@ -76,7 +76,7 @@ test('Cargo regenerates native metadata from Git history and release tags', (t) 
     const result = run(ref)
     assert.equal(result.status, 0, result.stderr)
     const [header, ...json] = result.stdout.trim().split(/\r?\n/)
-    assert.equal(header, version + ' ' + build)
+    assert.equal(header, `${manifest.name} ${version} ${build}`)
     assert.deepEqual(JSON.parse(json.join('\n')), { ...manifest, version, build })
   }
 
@@ -147,7 +147,7 @@ test(
     })
     const executable = output.match(/^Cargo executable: (.+)$/m)?.[1]
     assert.ok(executable, 'Missing Cargo executable path')
-    const app = join(dir, 'dist', 'native', 'Clash Party Native.app')
+    const app = join(dir, 'dist', 'native', 'Clash Club.app')
     execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', app])
     const infoPlist = JSON.parse(
       execFileSync('/usr/bin/plutil', [
@@ -160,27 +160,30 @@ test(
     )
     assert.equal(infoPlist.CFBundleShortVersionString, '3.0.0')
     assert.equal(infoPlist.CFBundleVersion, '2')
+    assert.equal(infoPlist.CFBundleDisplayName, 'Fixture')
+    assert.equal(infoPlist.CFBundleName, 'Fixture')
     assert.equal(infoPlist.LSMinimumSystemVersion, process.arch === 'arm64' ? '13.0' : '12.0')
     assert.deepEqual(
       readFileSync(join(app, 'Contents', 'Resources', 'service-icons-LICENSE.md')),
       readFileSync(join(native, 'assets', 'services', 'LICENSE.md'))
     )
     const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64'
-    const name = 'clash-party-native-3.0.0-macos-' + arch + '.pkg'
+    const name = 'clash-club-3.0.0-macos-' + arch + '.pkg'
     const pkg = join(dir, 'dist', 'native', name)
     const digest = createHash('sha256').update(readFileSync(pkg)).digest('hex')
     assert.equal(readFileSync(pkg + '.sha256', 'utf8'), digest + '  ' + name + '\n')
     const product = join(dir, 'expanded')
     execFileSync('/usr/sbin/pkgutil', ['--expand-full', pkg, product])
     const distribution = readFileSync(join(product, 'Distribution'), 'utf8')
+    assert.match(distribution, /<title>Fixture<\/title>/)
     assert.match(distribution, /<must-close>\s*<app id="org\.example\.fixture"\s*\/>/)
-    const expanded = join(product, 'ClashPartyNative.pkg')
+    const expanded = join(product, 'ClashClub.pkg')
     const bom = execFileSync('/usr/bin/lsbom', [join(expanded, 'Bom')], { encoding: 'utf8' })
     const elevated = bom.split('\n').filter((line) => /\t10[4567]\d{3}\t/.test(line))
     assert.equal(elevated.length, 1, bom)
     assert.match(
       elevated[0],
-      /Clash Party Native\.app\/Contents\/Resources\/sidecar\/mihomo-smart\t104755\t0\/0\t/
+      /Clash Club\.app\/Contents\/Resources\/sidecar\/mihomo-smart\t104755\t0\/0\t/
     )
     assert.doesNotMatch(bom, /smart-service|smart-tun|ClashPartyHelper\.pkg|party\.mihomo\.helper/)
     assert.equal(
@@ -210,7 +213,7 @@ test(
     assert.deepEqual(plist.AssociatedBundleIdentifiers, ['party.mihomo.app', 'org.example.fixture'])
     const symbols = (path) => execFileSync('nm', ['-j', path])
     assert.ok(
-      symbols(executable).equals(symbols(join(app, 'Contents', 'MacOS', 'clash-party-native'))),
+      symbols(executable).equals(symbols(join(app, 'Contents', 'MacOS', 'clash-club'))),
       'Signing the bundle must preserve the symbol table produced by Cargo'
     )
   }

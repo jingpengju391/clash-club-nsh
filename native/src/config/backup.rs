@@ -127,7 +127,8 @@ pub fn import_dir(dir: &Path, old: &Catalog) -> Result<Draft> {
 
 pub fn import_zip(data: &[u8], old: &Catalog) -> Result<Draft> {
     ensure!(data.len() as u64 <= ARCHIVE_LIMIT, "备份超过 128 MiB");
-    let mut zip = ZipArchive::new(Cursor::new(data)).context("请使用 Clash Party ZIP 备份")?;
+    let mut zip = ZipArchive::new(Cursor::new(data))
+        .context("请使用 Clash Club 或旧版 Clash Party 的 ZIP 备份")?;
     ensure!(zip.len() <= 4096, "备份文件过多");
     let mut changes = Changes::new();
     let mut remaining = ARCHIVE_LIMIT;

@@ -535,7 +535,7 @@ pub fn logo(tray: bool) -> ImageSrc {
     let encoded: &[u8] = include_bytes!("../../assets/tray.png");
     let size = if tray { 36 } else { 72 };
     let icon = ::image::load_from_memory(encoded)
-        .expect("bundled Clash Party icon")
+        .expect("bundled Clash Club icon")
         .thumbnail_exact(size, size)
         .into_rgba8();
     ImageSrc::rgba(size, size, icon.into_raw())

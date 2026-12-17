@@ -203,7 +203,7 @@ fn app_updates_are_available_in_settings() -> Result<(), String> {
     app.wait_for("启动时检查更新")?;
     app.wait_for("GitHub 发布页")?;
     app.wait_for(&format!("当前版本 {}", crate::DISPLAY_VERSION))?;
-    app.wait_for(&format!("Clash Party   {}", crate::DISPLAY_VERSION))?;
+    app.wait_for(&format!("Clash Club   {}", crate::DISPLAY_VERSION))?;
     app.press("检查更新")?;
     app.wait_for("后台服务没有启动")?;
     Ok(())
@@ -349,7 +349,7 @@ fn macos_title_bar_centers_the_brand_and_tracks_the_window_controls() -> Result<
             }))),
         );
         app.settle();
-        let brand = app.screen().layout("Clash Party")?.unwrap();
+        let brand = app.screen().layout("Clash Club")?.unwrap();
         let bounds = brand.bounds;
         let center = bounds.origin.y.0 + bounds.size.height.0 / 2.;
         assert!((center - TITLE_BAR_HEIGHT / 2.).abs() <= 1., "{brand:?}");

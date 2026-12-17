@@ -508,7 +508,7 @@ pub(super) fn rail_view(s: State) -> View {
         .pl(title_bar_padding)
         .child(image(logo(false)).size(px(26.)).rounded(px(7.)))
         .child(
-            heading("Clash Party")
+            heading(crate::APP_NAME)
                 .text_color(rail_ink())
                 .text_size(px(16.))
                 .font_weight(FontWeight::BOLD),

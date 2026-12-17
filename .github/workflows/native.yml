@@ -97,7 +97,7 @@ jobs:
         if: &release_tag github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: clash-party-native-windows-x64
+          name: clash-club-windows-x64
           path: |
             dist/native/*-windows-x86_64-setup.exe
             dist/native/*-windows-x86_64.zip
@@ -115,7 +115,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: clash-party-native-windows-x64
+          name: clash-club-windows-x64
           path: dist/native
       - name: Verify packages and publish NSH release
         shell: pwsh
@@ -124,7 +124,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = $env:GITHUB_REF_NAME
-          $base = "clash-party-native-$($tag.Substring(1))-windows-x86_64"
+          $base = "clash-club-$($tag.Substring(1))-windows-x86_64"
           $installer = "$base-setup.exe"
           $assets = @()
           foreach ($file in $installer, "$base.zip") {
@@ -144,7 +144,7 @@ jobs:
           $notes = @"
           [下载 Windows x64 安装程序]($repo/releases/download/$tag/$installer)
 
-          双击安装程序即可安装 Clash Party NSH，内置 Mihomo Smart。升级前请从托盘退出旧版。
+          双击安装程序即可安装 Clash Club，内置 Mihomo Smart。升级前请从托盘退出旧版。
           ZIP 供应用内更新和免安装使用。两个文件均附同名 SHA-256 校验文件。[安装与迁移]($repo/blob/$env:GITHUB_SHA/native/README.md)
           "@
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --verify-tag --title "Clash Party NSH $tag" --notes $notes
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --verify-tag --title "Clash Club $tag" --notes $notes

@@ -4,10 +4,12 @@ pub mod storage;
 pub mod themes;
 mod ui;
 
+const APP_NAME: &str = env!("CLASH_CLUB_APP_NAME");
+
 const DISPLAY_VERSION: &str = concat!(
-    env!("CLASH_PARTY_VERSION"),
+    env!("CLASH_CLUB_VERSION"),
     " Build ",
-    env!("CLASH_PARTY_BUILD")
+    env!("CLASH_CLUB_BUILD")
 );
 
 use engine::service::Client;
@@ -75,7 +77,7 @@ fn window(state: ui::State) -> impl IntoElement {
     app_window()
         .id("main")
         .kind(WindowKind::Normal)
-        .title("Clash Party")
+        .title(APP_NAME)
         .default_size(size(px(1120.), px(740.)))
         .restore_bounds(true)
         .attributes(move || {

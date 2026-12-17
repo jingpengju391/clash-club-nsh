@@ -245,7 +245,7 @@ fn client(port: u16) -> reqwest::Result<Client> {
         }))
         .connect_timeout(Duration::from_secs(4))
         .timeout(Duration::from_secs(7))
-        .user_agent(concat!("ClashPartyNative/", env!("CLASH_PARTY_VERSION")))
+        .user_agent(concat!("ClashPartyNative/", env!("CLASH_CLUB_VERSION")))
         .build()
 }
 

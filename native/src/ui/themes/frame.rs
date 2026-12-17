@@ -356,7 +356,7 @@ pub(super) fn slot(s: State, name: Slot, options: Option<&ServiceLayout>) -> Vie
             .gap(px(8.))
             .child(image(logo(false)).size(px(27.)).rounded(px(7.)))
             .child(
-                heading("Clash Party")
+                heading(crate::APP_NAME)
                     .font_weight(FontWeight::BOLD)
                     .text_size(px(16.)),
             ),

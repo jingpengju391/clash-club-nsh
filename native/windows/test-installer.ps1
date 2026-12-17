@@ -1,21 +1,21 @@
 $ErrorActionPreference = 'Stop'
 $dist = Join-Path $PSScriptRoot '..\..\dist\native'
-$source = Join-Path $dist 'Clash Party Native'
+$source = Join-Path $dist 'Clash Club'
 $installers = @(Get-ChildItem -LiteralPath $dist -Filter '*-windows-x86_64-setup.exe')
 if ($installers.Count -ne 1) { throw 'Expected exactly one installer' }
 $setup = $installers[0].FullName
 $version = $installers[0].VersionInfo.ProductVersion
 $build = git -C $PSScriptRoot rev-list --count HEAD
 if ($LASTEXITCODE -ne 0 -or $installers[0].VersionInfo.FileVersion -cne "$version.$build" -or
-    $installers[0].Name -cne "clash-party-native-$version-windows-x86_64-setup.exe") {
+    $installers[0].VersionInfo.ProductName -cne 'Clash Club' -or
+    $installers[0].Name -cne "clash-club-$version-windows-x86_64-setup.exe") {
     throw 'Installer name and version must match the release and Git build number'
 }
-$root = Join-Path $env:LOCALAPPDATA 'Programs\Clash Party NSH'
-$app = Join-Path $root 'Clash Party Native'
-$key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\org.mihomo-party.clash-party.native'
-$shortcuts = 'Programs', 'DesktopDirectory' | ForEach-Object {
-    Join-Path ([Environment]::GetFolderPath($_)) 'Clash Party NSH.lnk'
-}
+$root = Join-Path $env:LOCALAPPDATA 'Programs\Clash Club'
+$app = Join-Path $root 'app'
+$key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\org.mihomo-party.clash-club.native'
+$shortcutFolders = 'Programs', 'DesktopDirectory' | ForEach-Object { [Environment]::GetFolderPath($_) }
+$shortcuts = $shortcutFolders | ForEach-Object { Join-Path $_ 'Clash Club.lnk' }
 
 foreach ($path in @($root, $key) + $shortcuts) {
     if (Test-Path -LiteralPath $path) { throw "Test requires a clean Windows profile: $path already exists" }
@@ -28,12 +28,18 @@ function Invoke-Setup([string]$Path) {
 
 # Silent mode must install the app without running it or the proxy.
 Invoke-Setup $setup
-if ((Get-ItemProperty -LiteralPath $key).DisplayVersion -cne "$version Build $build") { throw 'Wrong installed version' }
+$entry = Get-ItemProperty -LiteralPath $key
+if ($entry.DisplayVersion -cne "$version Build $build" -or $entry.DisplayName -cne 'Clash Club') {
+    throw 'Wrong installed name or version'
+}
 foreach ($shortcut in $shortcuts) {
     if (!(Test-Path -LiteralPath $shortcut)) { throw "Missing shortcut: $shortcut" }
 }
-Remove-Item -LiteralPath "$app\icon.ico"
+Remove-Item -LiteralPath (@("$app\icon.ico") + $shortcuts)
 Invoke-Setup $setup
+foreach ($shortcut in $shortcuts) {
+    if (!(Test-Path -LiteralPath $shortcut)) { throw "Missing shortcut after reinstall: $shortcut" }
+}
 $files = Get-ChildItem -LiteralPath $source -Recurse -File
 if ((Get-ChildItem -LiteralPath $app -Recurse -File).Count -ne $files.Count) {
     throw 'Installed tree does not match the in-app update layout'
@@ -50,7 +56,7 @@ $keep = Join-Path $app 'data-native\keep.txt'
 New-Item -Path $keep -ItemType File -Value 'keep' -Force | Out-Null
 Invoke-Setup "$root\Uninstall.exe"
 if ((Get-Content -LiteralPath $keep -Raw) -cne 'keep') { throw 'Uninstaller removed user data' }
-foreach ($path in @($key, "$app\clash-party-native.exe", "$app\resources", "$app\icon.ico") + $shortcuts) {
+foreach ($path in @($key, "$app\clash-club.exe", "$app\resources", "$app\icon.ico") + $shortcuts) {
     if (Test-Path -LiteralPath $path) { throw "Uninstaller left $path" }
 }
-Write-Host "Verified installation, repair and removal of Clash Party NSH $version"
+Write-Host "Verified installation, repair and removal of Clash Club $version"

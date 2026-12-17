@@ -540,7 +540,7 @@ impl Service {
         if cfg["tun"]["enable"] == true && catalog.core() == Core::Smart.id() {
             ensure!(
                 CoreFiles::authorized(&files.binary),
-                "内置 Smart 缺少虚拟网卡权限，请使用 macOS PKG 安装 Clash Party 后重试"
+                "内置 Smart 缺少虚拟网卡权限，请使用 macOS PKG 安装 Clash Club 后重试"
             );
         }
         let text = files.check(cfg).await?;

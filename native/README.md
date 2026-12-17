@@ -1,14 +1,22 @@
-# Clash Party Native
+# Clash Club
 
 `mod` 分支的桌面入口采用 NSH 0.10.0 的 Rust 组件。窗口、托盘、订阅管理和 Mihomo 控制均由原生程序负责。启动内核后，应用通过私有 Unix socket 或 Windows 命名管道与独立的 Mihomo 进程通信。原生包不需要 Node.js 或网页管理服务。JavaScript 覆写在编译配置时按需使用 QuickJS。整窗主题插件也使用 QuickJS，导入后由原生组件渲染。
 
 ## Windows x64 安装
 
-下载以 `-windows-x86_64-setup.exe` 结尾的安装程序。升级前先从托盘退出旧版，双击安装即可。程序安装到当前用户的 `%LOCALAPPDATA%\Programs\Clash Party NSH`，在开始菜单和桌面创建快捷方式，无需管理员权限。
+下载以 `-windows-x86_64-setup.exe` 结尾的安装程序。升级前先从托盘退出应用。程序安装到当前用户的 `%LOCALAPPDATA%\Programs\Clash Club`，在开始菜单和桌面创建「Clash Club」快捷方式，无需管理员权限。
 
-在 Windows「设置 → 应用 → 已安装的应用」中卸载 Clash Party NSH。卸载保留 `%APPDATA%\clash-party-native` 中的设置和订阅。安装程序将卸载器放在程序目录外，以便内置更新器只替换 `Clash Party Native` 目录。ZIP 用于应用内更新和免安装运行，正常安装不需要下载 ZIP。
+在 Windows「设置 → 应用 → 已安装的应用」中卸载 Clash Club。卸载保留 `%APPDATA%\clash-club` 中的设置和订阅。安装程序将卸载器放在程序目录外，以便内置更新器只替换其中的 `app` 目录。ZIP 用于应用内更新和免安装运行，正常安装不需要下载 ZIP。
 
-## 从旧版迁移
+## 从 Clash Party NSH 迁移
+
+首次改用 Clash Club 时，从发布页手动安装 Windows 安装程序或 macOS PKG，Linux 解压新包。旧版应用和数据需要手动迁移。
+
+1. 退出旧版，备份旧数据目录。默认目录和新目录在同一位置，旧目录名为 `clash-party-native`。
+2. 在首次打开 Clash Club 前，把旧数据目录复制为 `clash-club`。使用自定义路径的脚本改用 `CLASH_CLUB_HOME` 和 `CLASH_CLUB_RESOURCES`。便携版将 `PORTABLE` 和 `data-native/` 复制到新版可执行文件旁。
+3. 启动 Clash Club，确认订阅和设置后，再手动卸载旧版及清理旧目录。如果新目录已有数据，先备份，并通过「导入备份」恢复需要的配置。
+
+## 从旧版 Electron 迁移
 
 1. 保留旧版，先导出一份配置备份。首次启动还没有订阅时，NSH 会等待添加配置。
 2. 在首次启动页或「订阅管理 → 导入与备份」中选择「从旧版导入」或「导入备份」。也可以点「添加订阅」，使用远程地址、本地 YAML 文件或粘贴配置。
@@ -28,7 +36,7 @@
 | 旧版插件凭据、流量数据库、日志、内核缓存、执行文件            | 不导入。原生版独立累积流量历史                                                                                                                                                                 |
 | 订阅 URL、认证头、age 私钥和节点凭据                          | 可能存在于本地配置、运行配置或 ZIP 中。备份未加密，WebDAV 只应指向可信服务                                                                                                                     |
 
-默认数据目录是系统配置目录下的 `clash-party-native`。macOS 上为 `~/Library/Application Support/clash-party-native`。可在「应用设置」打开目录。`CLASH_PARTY_HOME` 和 `CLASH_PARTY_RESOURCES` 可分别指定数据和资源的绝对路径。可执行文件旁的 `PORTABLE` 标记将数据放到同级的 `data-native/`。请勿把旧版工作目录指定为原生数据目录。
+默认数据目录是系统配置目录下的 `clash-club`。macOS 上为 `~/Library/Application Support/clash-club`。可在「应用设置」打开目录。`CLASH_CLUB_HOME` 和 `CLASH_CLUB_RESOURCES` 可分别指定数据和资源的绝对路径。可执行文件旁的 `PORTABLE` 标记将数据放到同级的 `data-native/`。请勿把旧版工作目录指定为原生数据目录。
 
 ## 功能与边界
 
@@ -46,7 +54,7 @@
 
 ### macOS 安装与权限
 
-1. 双击对应架构的 `.pkg`，按 macOS 安装器提示授权。若原生版正在运行，请按提示允许退出，系统代理和内核会暂时停止。安装脚本最多等待 15 秒，若目标应用或内置 Smart 仍在运行，会中止安装。此时请从托盘选择「退出 Clash Party」后重试。无人值守安装前请先退出原生版。安装完成后从「应用程序」重新打开 `Clash Party Native.app`。
+1. 双击对应架构的 `.pkg`，按 macOS 安装器提示授权。若原生版正在运行，请按提示允许退出，系统代理和内核会暂时停止。安装脚本最多等待 15 秒，若目标应用或内置 Smart 仍在运行，会中止安装。此时请从托盘选择「退出 Clash Club」后重试。无人值守安装前请先退出原生版。安装完成后从「应用程序」重新打开 `Clash Club.app`。
 2. PKG 只为随包的 `Contents/Resources/sidecar/mihomo-smart` 设置 `root:wheel` 和 `4755` 权限。「内核设置」会显示「PKG 已授权」。配置检查和实际运行都直接调用包内的 Smart，日常开关虚拟网卡无需再次运行授权脚本。请仅使用可信的配置。单独复制构建目录中的 `.app` 无此权限，另行下载或导入的内核也不会被安装器提权。
 3. 手动代理和 PAC 由独立的 `party.mihomo.helper` 处理。若原版的助手已经正常运行，安装器会复用它，否则会安装到 `/Library/PrivilegedHelperTools/` 并通过 `/Library/LaunchDaemons/party.mihomo.helper.plist` 加载。两个客户端共用此助手，请避免同时切换系统代理。
 
@@ -218,7 +226,7 @@ cargo test --release --locked --manifest-path native/Cargo.toml --test telemetry
 
 打包时会用 Smart 验证两种自动覆写设置下的合成配置和 GeoIP 加载，无需真实订阅。安装测试在干净的 Windows 运行器上静默安装、覆盖安装、比对文件并卸载，验证保留用户文件。两项任务分开缓存 Cargo 依赖，只从 `mod` 分支写入缓存。
 
-普通分支构建和手动构建不会创建 Release。旧版 [Electron Dev](../.github/workflows/build.yml) 仍为独立的手动构建流程。
+普通分支构建和手动构建不会创建 Release。
 
 ## 维护约定
 

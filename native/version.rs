@@ -5,7 +5,7 @@ fn git(args: &[&str]) -> String {
     let output = Command::new("git")
         .args(args)
         .output()
-        .expect("Git is required to build Clash Party");
+        .expect("Git is required to build Clash Club");
     assert!(
         output.status.success(),
         "git {} failed: {}",
@@ -71,11 +71,13 @@ pub fn generate() {
     let head = git(&["rev-parse", "HEAD"]);
     let version = version(&head);
     let build: u64 = git(&["rev-list", "--count", &head]).parse().unwrap();
-    println!("cargo:rustc-env=CLASH_PARTY_VERSION={version}");
-    println!("cargo:rustc-env=CLASH_PARTY_BUILD={build}");
+    println!("cargo:rustc-env=CLASH_CLUB_VERSION={version}");
+    println!("cargo:rustc-env=CLASH_CLUB_BUILD={build}");
 
     let mut manifest: serde_json::Value =
         serde_json::from_str(include_str!("nsh.json")).expect("invalid nsh.json");
+    let name = manifest["name"].as_str().expect("missing name in nsh.json");
+    println!("cargo:rustc-env=CLASH_CLUB_APP_NAME={name}");
     manifest["version"] = version.into();
     manifest["build"] = build.into();
     let out = env::var_os("OUT_DIR").unwrap();

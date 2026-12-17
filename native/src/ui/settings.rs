@@ -1,6 +1,6 @@
 use super::*;
-use crate::DISPLAY_VERSION;
 use crate::config::wireguard::list as csv;
+use crate::{APP_NAME, DISPLAY_VERSION};
 
 fn flag(s: State, title: &'static str, detail: &'static str, key: &'static str, app: bool) -> View {
     let get = move || {
@@ -563,7 +563,7 @@ pub(super) fn updates(s: State) -> View {
                 }
                 Update::Ready(tag) => {
                     let (button_text, title, detail) = if cfg!(target_os = "macos") {
-                        ("打开安装器", format!("安装 {tag} 并退出"), "应用会关闭自己设置的系统代理、停止内核并退出。请在 macOS 安装器中完成更新，然后重新打开 Clash Party。订阅与设置会保留。")
+                        ("打开安装器", format!("安装 {tag} 并退出"), "应用会关闭自己设置的系统代理、停止内核并退出。请在 macOS 安装器中完成更新，然后重新打开 Clash Club。订阅与设置会保留。")
                     } else {
                         ("安装并重启", format!("安装 {tag} 并重启"), "安装时会关闭系统代理并停止内核，连接将中断。订阅与设置会保留，重启后按启动设置运行内核。")
                     };
@@ -629,7 +629,7 @@ fn settings(s: State) -> View {
             .child(row().flex_wrap().child(button("WebDAV 设置",move||s.panel.set(Some(Panel::WebDav))))
                 .child(button("上传备份",move||s.confirm("上传到 WebDAV","将上传包含订阅和节点配置的备份，覆盖远程目录中的 native.zip。",Action::Upload)))
                 .child(button("恢复备份",move||s.confirm("从 WebDAV 恢复","请确认信任备份中的脚本。将替换订阅、覆写和规则。替换前会自动备份。",Action::Restore)))))
-        .child(section("关于").child(secondary(format!("Clash Party   {DISPLAY_VERSION}")))
+        .child(section("关于").child(secondary(format!("{APP_NAME}   {DISPLAY_VERSION}")))
             .child(row().child(button("编辑应用 YAML",move||s.send(Action::Read(Document::App)))))))
 }
 

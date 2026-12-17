@@ -71,7 +71,7 @@ function buildNative() {
   if (!bin || !build) throw new Error('Missing native executable or build metadata from Cargo')
   const manifest = JSON.parse(readFileSync(join(build.out_dir, 'nsh.json'), 'utf8'))
   process.stdout.write(`Cargo executable: ${bin.executable}\n`)
-  process.stdout.write(`Clash Party ${manifest.version} Build ${manifest.build}\n`)
+  process.stdout.write(`${manifest.name} ${manifest.version} Build ${manifest.build}\n`)
   return { exe: bin.executable, manifest }
 }
 
@@ -139,7 +139,7 @@ function macInstaller(staging, app, output, manifest) {
   const payload = join(staging, 'payload')
   const scripts = join(staging, 'scripts')
   const components = join(staging, 'components.plist')
-  const component = join(staging, 'ClashPartyNative.pkg')
+  const component = join(staging, 'ClashClub.pkg')
   const distribution = join(staging, 'Distribution')
   const core = join(app, 'Contents', 'Resources', 'sidecar', bundledCore)
   const helper = 'party.mihomo.helper'
@@ -193,8 +193,15 @@ function macInstaller(staging, app, output, manifest) {
   const xml = readFileSync(distribution, 'utf8')
   const end = '</installer-gui-script>'
   if (!xml.includes(end)) throw new Error('Invalid synthesized installer distribution')
+  const title = manifest.name
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
   const close = `<pkg-ref id="${manifest.id}"><must-close><app id="${manifest.id}"/></must-close></pkg-ref>`
-  writeFileSync(distribution, xml.replace(end, close + '\n' + end))
+  writeFileSync(
+    distribution,
+    xml.replace(end, () => `<title>${title}</title>\n${close}\n${end}`)
+  )
   const installer = process.env.NSH_MACOS_INSTALLER_IDENTITY
   run('/usr/bin/productbuild', [
     '--distribution',
@@ -213,7 +220,7 @@ function macBundle(output, exe, manifest) {
   const res = join(contents, 'Resources')
   sign(join(res, 'sidecar', bundledCore), true, manifest.id + '.core')
   copy(join(root, 'build', 'icon.icns'), join(res, 'AppIcon.icns'))
-  const name = 'clash-party-native'
+  const name = 'clash-club'
   copy(exe, join(bin, name), true)
   const arch = run('/usr/bin/lipo', ['-archs', join(bin, name)], native, true)
   run('/usr/bin/lipo', [join(res, 'sidecar', bundledCore), '-verify_arch', arch])
@@ -255,6 +262,7 @@ function windowsInstaller(app, output, manifest) {
     '/WX',
     '/INPUTCHARSET',
     'UTF8',
+    '/DPRODUCT=' + manifest.name,
     '/DVERSION=' + manifest.version,
     '/DBUILD=' + manifest.build,
     '/DSOURCE=' + app,
@@ -276,7 +284,7 @@ async function pack() {
   const dist = resolve(root, process.env.NSH_DIST_DIR || 'dist/native')
   mkdirSync(dist, { recursive: true })
   const staging = mkdtempSync(join(dist, '.bundle-'))
-  const name = mac ? 'Clash Party Native.app' : 'Clash Party Native'
+  const name = mac ? 'Clash Club.app' : 'Clash Club'
   const os = mac ? 'macos' : win ? 'windows' : 'linux'
   const cpu = host.split('-')[0]
   const arch = { x86_64: 'x64', aarch64: 'arm64', i686: 'ia32' }[cpu]
@@ -287,13 +295,13 @@ async function pack() {
     resources(res)
     const { exe, manifest } = buildNative()
     const ext = mac ? '.pkg' : win ? '.zip' : '.tar.gz'
-    const archive = `clash-party-native-${manifest.version}-${os}-${cpu}${ext}`
+    const archive = `clash-club-${manifest.version}-${os}-${cpu}${ext}`
     const output = join(staging, archive)
     if (mac) {
       macBundle(app, exe, manifest)
       macInstaller(staging, app, output, manifest)
     } else {
-      copy(exe, join(app, 'clash-party-native' + suffix), true)
+      copy(exe, join(app, 'clash-club' + suffix), true)
       copy(
         join(root, 'resources', win ? 'icon.ico' : 'icon.png'),
         join(app, win ? 'icon.ico' : 'icon.png')

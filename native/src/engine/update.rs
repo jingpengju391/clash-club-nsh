@@ -17,7 +17,7 @@ use std::{
 use tokio::{sync::mpsc::Sender, task::JoinHandle};
 
 const REPO: &str = "kalicyh/clash-party-nsh";
-pub const VERSION: &str = env!("CLASH_PARTY_VERSION");
+pub const VERSION: &str = env!("CLASH_CLUB_VERSION");
 
 pub fn releases_url() -> String {
     format!("https://github.com/{REPO}/releases/latest")
@@ -63,7 +63,7 @@ fn archive(version: &Version, os: &str, arch: &str) -> String {
         "linux" => "tar.gz",
         _ => "zip",
     };
-    format!("clash-party-native-{version}-{os}-{arch}.{ext}")
+    format!("clash-club-{version}-{os}-{arch}.{ext}")
 }
 
 enum Outcome {
@@ -112,7 +112,7 @@ async fn download(offer: Offer, data: PathBuf, events: Sender<Event>) -> Result<
     let (file, path) = tempfile::NamedTempFile::new_in(&data)?.into_parts();
     #[cfg(target_os = "macos")]
     let (file, path) = tempfile::Builder::new()
-        .prefix("Clash-Party-")
+        .prefix("Clash-Club-")
         .suffix(".pkg")
         .tempfile()?
         .into_parts();
@@ -271,7 +271,7 @@ mod tests {
         ] {
             assert_eq!(
                 archive(&Version::new(3, 1, 0), os, arch),
-                format!("clash-party-native-3.1.0-{suffix}")
+                format!("clash-club-3.1.0-{suffix}")
             );
         }
     }

@@ -224,7 +224,7 @@ mod platform {
         )
         .await
         .context("连接系统代理助手超时")?
-        .context("无法连接系统代理助手，请使用 macOS PKG 重新安装 Clash Party")?;
+        .context("无法连接系统代理助手，请使用 macOS PKG 重新安装 Clash Club")?;
         Ok(())
     }
 
@@ -303,7 +303,7 @@ mod platform {
             if error.is::<tokio::time::error::Elapsed>() {
                 anyhow::bail!("系统代理助手响应超时，请检查 macOS 网络设置中的代理状态");
             }
-            return Err(error.context("系统代理设置失败，请检查 Clash Party Helper 是否已启动"));
+            return Err(error.context("系统代理设置失败，请检查系统代理助手是否已启动"));
         }
         Ok(())
     }
