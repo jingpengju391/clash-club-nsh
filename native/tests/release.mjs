@@ -123,7 +123,6 @@ test(
     })
     copyFileSync(join(sidecar, 'mihomo-smart'), join(files, 'party.mihomo.helper'))
 
-    const target = env.CARGO_TARGET_DIR
     env.NSH_MACOS_SIGN_IDENTITY = '-'
     env.CARGO_PROFILE_RELEASE_STRIP = 'symbols'
     delete env.NSH_DIST_DIR
@@ -141,7 +140,13 @@ test(
       .update(readFileSync(join(sidecar, 'mihomo-smart')))
       .digest('hex')
     writeFileSync(lock, JSON.stringify(pins))
-    execFileSync(process.execPath, [script, 'package'], { cwd: dir, env, stdio: 'pipe' })
+    const output = execFileSync(process.execPath, [script, 'package'], {
+      cwd: dir,
+      env,
+      encoding: 'utf8'
+    })
+    const executable = output.match(/^Cargo executable: (.+)$/m)?.[1]
+    assert.ok(executable, 'Missing Cargo executable path')
     const app = join(dir, 'dist', 'native', 'Clash Party Native.app')
     execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', app])
     const infoPlist = JSON.parse(
@@ -200,9 +205,9 @@ test(
     )
     assert.equal(plist.Label, 'party.mihomo.helper')
     assert.deepEqual(plist.AssociatedBundleIdentifiers, ['party.mihomo.app', 'org.example.fixture'])
-    const symbols = (path) => execFileSync('nm', ['-j', join(path, 'clash-party-native')])
+    const symbols = (path) => execFileSync('nm', ['-j', path])
     assert.ok(
-      symbols(join(target, 'release')).equals(symbols(join(app, 'Contents', 'MacOS'))),
+      symbols(executable).equals(symbols(join(app, 'Contents', 'MacOS', 'clash-party-native'))),
       'Signing the bundle must preserve the symbol table produced by Cargo'
     )
   }

@@ -26,6 +26,8 @@ const toolchain = process.env.RUSTUP_TOOLCHAIN || 'stable'
 const rustup =
   spawnSync('rustup', ['which', '--toolchain', toolchain, 'cargo'], { stdio: 'ignore' }).status ===
   0
+// Select the toolchain without bypassing the Cargo executable on PATH.
+const toolchainArgs = rustup ? [`+${toolchain}`] : []
 
 function run(program, args, cwd = native, capture = false) {
   const result = spawnSync(program, args, {
@@ -41,9 +43,7 @@ function run(program, args, cwd = native, capture = false) {
 }
 
 function cargo(args, capture = false) {
-  return rustup
-    ? run('rustup', ['run', toolchain, 'cargo', ...args], native, capture)
-    : run('cargo', args, native, capture)
+  return run('cargo', [...toolchainArgs, ...args], native, capture)
 }
 
 function buildNative() {
@@ -70,6 +70,7 @@ function buildNative() {
   )
   if (!bin || !build) throw new Error('Missing native executable or build metadata from Cargo')
   const manifest = JSON.parse(readFileSync(join(build.out_dir, 'nsh.json'), 'utf8'))
+  process.stdout.write(`Cargo executable: ${bin.executable}\n`)
   process.stdout.write(`Clash Party ${manifest.version} Build ${manifest.build}\n`)
   return { exe: bin.executable, manifest }
 }
@@ -246,7 +247,7 @@ function windowsInstaller(app, output, manifest) {
 }
 
 async function pack() {
-  const targets = runRustVersion()
+  const targets = run('rustc', [...toolchainArgs, '-vV'], native, true)
   const host = targets.match(/^host: (.+)$/m)?.[1]
   if (!host || (process.env.CARGO_BUILD_TARGET && process.env.CARGO_BUILD_TARGET !== host))
     throw new Error('Package on the target OS and CPU architecture')
@@ -308,12 +309,6 @@ async function pack() {
   } finally {
     rmSync(staging, { force: true, recursive: true })
   }
-}
-
-function runRustVersion() {
-  return rustup
-    ? run('rustup', ['run', toolchain, 'rustc', '-vV'], native, true)
-    : run('rustc', ['-vV'], native, true)
 }
 
 switch (process.argv[2]) {

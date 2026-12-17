@@ -187,7 +187,7 @@ nub run build:native
 
 `prepare:native` 只准备 Smart、地理数据库和 macOS 代理助手。已有对应版本资源可跳过该步。
 
-脚本默认使用 rustup 的 stable 工具链，也支持系统 Cargo。`nub run build` 与 `nub run build:native` 输出到 `dist/native/`。macOS 输出本机架构的 PKG、SHA-256 文件和普通权限的应用包。Windows x64 同时输出安装程序、更新 ZIP 和各自的 SHA-256 文件。Linux 输出 tar.gz。
+脚本使用 `PATH` 中的 Cargo。检测到 rustup 管理的工具链时默认调用 `cargo +stable`，也可用 `RUSTUP_TOOLCHAIN` 指定工具链。没有 rustup 时直接调用系统 Cargo。`nub run build` 与 `nub run build:native` 输出到 `dist/native/`。macOS 输出本机架构的 PKG、SHA-256 文件和普通权限的应用包。Windows x64 同时输出安装程序、更新 ZIP 和各自的 SHA-256 文件。Linux 输出 tar.gz。
 
 macOS 构建可用 `NSH_MACOS_SIGN_IDENTITY` 指定应用、Smart 和助手的代码签名身份。默认查找唯一可用的 Developer ID Application 或 Apple Development 身份，找不到时使用临时签名。设置 `NSH_MACOS_INSTALLER_IDENTITY` 可用 Developer ID Installer 签署 PKG，未设置时 PKG 无签名。构建脚本不执行公证。公开分发前请完成 Developer ID 签名和公证，并在最终安装包上重新生成校验文件。
 
