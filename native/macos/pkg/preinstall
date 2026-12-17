@@ -14,3 +14,22 @@ done
 if [ -f "$app/Contents/MacOS/smart-service" ]; then
     /bin/launchctl bootout system/org.mihomo-party.clash-party.native.smart 2>/dev/null || true
 fi
+
+# A quit request is asynchronous. Also guard unattended installs and other login sessions.
+client="$app/Contents/MacOS/clash-party-native"
+core="$app/Contents/Resources/sidecar/mihomo-smart"
+remaining=15
+while :; do
+    processes=$(/bin/ps -axww -o comm=)
+    if printf '%s\n' "$processes" | LC_ALL=C /usr/bin/grep -Fxq -e "$client" -e "$core"; then
+        [ "$remaining" -gt 0 ] || {
+            echo 'Clash Party Native 或内置 Smart 仍在运行。请从托盘退出 Clash Party 后重新安装。' >&2
+            exit 1
+        }
+    else
+        [ "$?" -eq 1 ] || exit 1
+        break
+    fi
+    /bin/sleep 1
+    remaining=$((remaining - 1))
+done

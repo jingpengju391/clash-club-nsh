@@ -139,6 +139,8 @@ function macInstaller(staging, app, output, manifest) {
   const payload = join(staging, 'payload')
   const scripts = join(staging, 'scripts')
   const components = join(staging, 'components.plist')
+  const component = join(staging, 'ClashPartyNative.pkg')
+  const distribution = join(staging, 'Distribution')
   const core = join(app, 'Contents', 'Resources', 'sidecar', bundledCore)
   const helper = 'party.mihomo.helper'
   const bin = join(scripts, helper)
@@ -161,7 +163,6 @@ function macInstaller(staging, app, output, manifest) {
   run('/usr/bin/pkgbuild', ['--analyze', '--root', payload, components])
   run('/usr/bin/plutil', ['-replace', '0.BundleIsRelocatable', '-bool', 'NO', components])
   run('/usr/bin/plutil', ['-replace', '0.BundleOverwriteAction', '-string', 'upgrade', components])
-  const installer = process.env.NSH_MACOS_INSTALLER_IDENTITY
   // Record root ownership and the exact mode in the package BOM. Never grant
   // privileges to a path supplied by a running application or a user profile.
   chmodSync(core, 0o4755)
@@ -181,12 +182,28 @@ function macInstaller(staging, app, output, manifest) {
       '/Applications',
       '--scripts',
       scripts,
-      ...(installer ? ['--sign', installer] : []),
-      output
+      component
     ])
   } finally {
     chmodSync(core, 0o755)
   }
+
+  // Installer requests a normal quit in the user's GUI session before preinstall runs.
+  run('/usr/bin/productbuild', ['--synthesize', '--package', component, distribution])
+  const xml = readFileSync(distribution, 'utf8')
+  const end = '</installer-gui-script>'
+  if (!xml.includes(end)) throw new Error('Invalid synthesized installer distribution')
+  const close = `<pkg-ref id="${manifest.id}"><must-close><app id="${manifest.id}"/></must-close></pkg-ref>`
+  writeFileSync(distribution, xml.replace(end, close + '\n' + end))
+  const installer = process.env.NSH_MACOS_INSTALLER_IDENTITY
+  run('/usr/bin/productbuild', [
+    '--distribution',
+    distribution,
+    '--package-path',
+    staging,
+    ...(installer ? ['--sign', installer] : []),
+    output
+  ])
 }
 
 function macBundle(output, exe, manifest) {

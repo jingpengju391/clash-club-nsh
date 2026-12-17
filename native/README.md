@@ -46,7 +46,7 @@
 
 ### macOS 安装与权限
 
-1. 从托盘退出正在运行的 NSH，双击对应架构的 `.pkg`，按 macOS 安装器提示授权。安装或更新时可能需要管理员确认。请从「应用程序」启动 `Clash Party Native.app`。
+1. 双击对应架构的 `.pkg`，按 macOS 安装器提示授权。若原生版正在运行，请按提示允许退出，系统代理和内核会暂时停止。安装脚本最多等待 15 秒，若目标应用或内置 Smart 仍在运行，会中止安装。此时请从托盘选择「退出 Clash Party」后重试。无人值守安装前请先退出原生版。安装完成后从「应用程序」重新打开 `Clash Party Native.app`。
 2. PKG 只为随包的 `Contents/Resources/sidecar/mihomo-smart` 设置 `root:wheel` 和 `4755` 权限。「内核设置」会显示「PKG 已授权」。配置检查和实际运行都直接调用包内的 Smart，日常开关虚拟网卡无需再次运行授权脚本。请仅使用可信的配置。单独复制构建目录中的 `.app` 无此权限，另行下载或导入的内核也不会被安装器提权。
 3. 手动代理和 PAC 由独立的 `party.mihomo.helper` 处理。若原版的助手已经正常运行，安装器会复用它，否则会安装到 `/Library/PrivilegedHelperTools/` 并通过 `/Library/LaunchDaemons/party.mihomo.helper.plist` 加载。两个客户端共用此助手，请避免同时切换系统代理。
 
