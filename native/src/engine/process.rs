@@ -344,6 +344,7 @@ impl Process {
             let addr = listener.local_addr()?;
             drop(listener);
             let secret = uuid::Uuid::new_v4().simple().to_string();
+            #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
             let (mut child, mut rpc) =
                 concord::ConcordRpc::spawn(&files.binary, &files.dir, capture_output).await?;
             #[cfg(target_os = "macos")]

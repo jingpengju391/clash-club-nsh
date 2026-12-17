@@ -1,7 +1,11 @@
 use super::*;
 use crate::{config::core::Core, engine::events::Status};
 
-fn entry(s: State, state: &Status, channel: Core) -> View {
+fn entry(
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))] s: State,
+    state: &Status,
+    channel: Core,
+) -> View {
     let name = channel.label();
     let present = state.installed.contains(&channel);
     let detail = if present {
