@@ -219,14 +219,6 @@ pub(super) fn toggle_tun(s: State) {
         s.show();
         return;
     }
-    #[cfg(target_os = "macos")]
-    if next
-        && let Some(st) = s.status.get_untracked()
-        && st.config.core() == crate::config::core::Core::Smart.id()
-        && !st.smart_authorized
-    {
-        return s.send(Action::AuthorizeSmart { enable_tun: true });
-    }
     s.send(Action::Tun(next))
 }
 
@@ -340,37 +332,7 @@ fn proxy(s: State) -> View {
                     ))
                     .child(when(
                         || cfg!(target_os = "macos"),
-                        move || {
-                            row()
-                                .child(secondary(move || {
-                                    #[cfg(target_os = "macos")]
-                                    if !pac() && let Some(st) = s.status.get()
-                                        && st.config.core() == crate::config::core::Core::Smart.id() {
-                                        return if st.smart_authorized {
-                                            "已授权 Smart，可批量更新手动代理。切换 PAC 或其他端口时使用系统代理助手。"
-                                        } else {
-                                            "在内核设置中授权 Smart 可加快手动代理切换。未授权时使用系统代理助手。"
-                                        };
-                                    }
-                                    "macOS 通过系统代理助手应用设置。"
-                                }).flex_1())
-                                .child(button("打开助手安装包", move || {
-                                    let Ok(path) = crate::storage::assets()
-                                        .map(|p| p.join("files/ClashPartyHelper.pkg"))
-                                    else {
-                                        return;
-                                    };
-                                    if !path.is_file() {
-                                        s.error("请从打包的 macOS 应用打开助手安装包".into());
-                                        return;
-                                    }
-                                    spawn(async move {
-                                        if let Err(e) = open_path(path).await {
-                                            s.error(e)
-                                        }
-                                    });
-                                }))
-                        },
+                        || secondary("macOS 的手动代理和 PAC 均由独立的系统代理助手设置。助手随 PKG 安装。"),
                     )),
             )
             .child(
@@ -599,10 +561,14 @@ pub(super) fn updates(s: State) -> View {
                     actions = actions.child(button("取消更新", move || s.send(Action::CancelAppUpdate)));
                 }
                 Update::Ready(tag) => {
+                    let (button_text, title, detail) = if cfg!(target_os = "macos") {
+                        ("打开安装器", format!("安装 {tag} 并退出"), "应用会关闭自己设置的系统代理、停止内核并退出。请在 macOS 安装器中完成更新，然后重新打开 Clash Party。订阅与设置会保留。")
+                    } else {
+                        ("安装并重启", format!("安装 {tag} 并重启"), "安装时会关闭系统代理并停止内核，连接将中断。订阅与设置会保留，重启后按启动设置运行内核。")
+                    };
                     actions = actions
-                        .child(primary_button("安装并重启", move || s.confirm(
-                            format!("安装 {tag} 并重启"),
-                            "安装时会关闭系统代理并停止内核，连接将中断。订阅与设置会保留，重启后按启动设置运行内核。",
+                        .child(primary_button(button_text, move || s.confirm(
+                            title.clone(), detail,
                             Action::InstallAppUpdate(tag.clone()),
                         )).disabled(move || s.busy.get()))
                         .child(button("丢弃更新", move || s.send(Action::CancelAppUpdate)));

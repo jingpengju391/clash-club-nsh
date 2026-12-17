@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+[ "$3" = / ] || exit 1
+core='/Applications/Clash Party Native.app/Contents/Resources/sidecar/mihomo-smart'
+[ -f "$core" ] && [ ! -L "$core" ] && [ -u "$core" ] && [ "$(/usr/bin/stat -f %u "$core")" = 0 ] || {
+    echo 'The installed Smart core is missing its package permissions.' >&2
+    exit 1
+}
+
+# The original client uses the same helper. Leave its running instance intact.
+name=party.mihomo.helper
+bin=/Library/PrivilegedHelperTools/$name
+plist=/Library/LaunchDaemons/$name.plist
+scripts=$(/usr/bin/dirname "$0")
+for file in /Library/PrivilegedHelperTools /Library/LaunchDaemons "$bin" "$plist"; do
+    [ ! -L "$file" ] || exit 1
+done
+if /bin/launchctl print "system/$name" >/dev/null 2>&1; then
+    if [ -x "$bin" ] && [ -f "$plist" ] && [ -S /tmp/mihomo-party-helper.sock ]; then
+        exit 0
+    fi
+    /bin/launchctl bootout "system/$name"
+fi
+/bin/mkdir -p /Library/PrivilegedHelperTools /Library/LaunchDaemons
+/usr/bin/install -o root -g wheel -m 0544 "$scripts/$name" "$bin"
+/usr/bin/install -o root -g wheel -m 0644 "$scripts/$name.plist" "$plist"
+/bin/launchctl enable "system/$name"
+/bin/launchctl bootstrap system "$plist"

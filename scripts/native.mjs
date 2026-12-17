@@ -72,44 +72,35 @@ function copy(source, dest, exe = false) {
   copyFileSync(source, dest)
   if (exe && !win) chmodSync(dest, 0o755)
 }
-function sign(binary, hardened = false) {
+function signingIdentity() {
+  if (!mac || process.argv[2] !== 'package') return '-'
+  if (process.env.NSH_MACOS_SIGN_IDENTITY) return process.env.NSH_MACOS_SIGN_IDENTITY
+  const list = run('/usr/bin/security', ['find-identity', '-v', '-p', 'codesigning'], native, true)
+  const matches = [
+    ...list.matchAll(/([0-9A-F]{40}) "(Developer ID Application|Apple Development):/g)
+  ]
+  if (matches.length > 1) throw new Error('Select one identity with NSH_MACOS_SIGN_IDENTITY')
+  if (!matches.length) console.warn('Ad hoc build. Set NSH_MACOS_SIGN_IDENTITY for signed builds.')
+  return matches[0]?.[1] ?? '-'
+}
+const identity = signingIdentity()
+function sign(binary, hardened = false, id) {
   const options = hardened ? ['--options', 'runtime'] : []
-  run('/usr/bin/codesign', ['--force', '--sign', '-', '--timestamp=none', ...options, binary])
+  if (id) options.push('--identifier', id)
+  if (identity === '-') options.push('--timestamp=none')
+  run('/usr/bin/codesign', ['--force', '--sign', identity, ...options, binary])
 }
 function sidecars(dir) {
   const sidecar = join(dir, 'sidecar')
   mkdirSync(sidecar, { recursive: true })
   const bin = join(sidecar, bundledCore)
   copy(join(root, 'extra', 'sidecar', bundledCore), bin, true)
-  if (!mac) return
-  const gate = join(sidecar, 'smart-tun')
-  run('/usr/bin/clang', [
-    '-mmacosx-version-min=12.0',
-    '-Os',
-    '-Wall',
-    '-Werror',
-    '-framework',
-    'Security',
-    '-framework',
-    'CoreFoundation',
-    '-framework',
-    'SystemConfiguration',
-    join(native, 'macos', 'smart-tun.c'),
-    join(native, 'macos', 'system-proxy.c'),
-    '-o',
-    gate
-  ])
-  sign(bin)
-  sign(gate, true)
-  // Pin the exact signed bytes before compiling the NSH authorization flow.
-  const digest = (path) => createHash('sha256').update(readFileSync(path)).digest('hex')
-  process.env.NSH_SMART_SHA256 = digest(bin)
-  process.env.NSH_TUN_GATE_SHA256 = digest(gate)
+  if (mac) sign(bin, true, manifest.id + '.core')
 }
 function resources(dir) {
   const files = join(dir, 'files')
   mkdirSync(files, { recursive: true })
-  if (!mac) sidecars(dir)
+  sidecars(dir)
   for (const name of [
     'country.mmdb',
     'geoip.metadb',
@@ -122,47 +113,61 @@ function resources(dir) {
     if (name === 'Model.bin' && !existsSync(src)) continue
     copy(src, join(files, name))
   }
-  if (mac) helperPackage(files)
   copy(join(root, 'LICENSE'), join(dir, 'LICENSE'))
   copy(join(native, 'assets', 'services', 'LICENSE.md'), join(dir, 'service-icons-LICENSE.md'))
 }
 
-// Kept separate so normal installs never need privileges. The macOS
-// Installer checks for an existing shared helper before installing.
-function helperPackage(files) {
+function macInstaller(staging, app, output) {
+  const payload = join(staging, 'payload')
+  const scripts = join(staging, 'scripts')
+  const components = join(staging, 'components.plist')
+  const core = join(app, 'Contents', 'Resources', 'sidecar', bundledCore)
   const helper = 'party.mihomo.helper'
-  const staging = mkdtempSync(join(root, 'dist', 'native', '.pkg-'))
+  const bin = join(scripts, helper)
+  const plist = bin + '.plist'
+  mkdirSync(scripts)
+  for (const name of ['preinstall', 'postinstall']) {
+    copy(join(native, 'macos', 'pkg', name), join(scripts, name), true)
+  }
+  copy(join(root, 'extra', 'files', helper), bin, true)
+  sign(bin, true, helper)
+  run('/usr/bin/codesign', ['--verify', '--strict', bin])
+  copy(join(root, 'build', 'pkg-scripts', helper + '.plist'), plist)
+  run('/usr/bin/plutil', [
+    '-insert',
+    'AssociatedBundleIdentifiers.1',
+    '-string',
+    manifest.id,
+    plist
+  ])
+  run('/usr/bin/pkgbuild', ['--analyze', '--root', payload, components])
+  run('/usr/bin/plutil', ['-replace', '0.BundleIsRelocatable', '-bool', 'NO', components])
+  run('/usr/bin/plutil', ['-replace', '0.BundleOverwriteAction', '-string', 'upgrade', components])
+  const installer = process.env.NSH_MACOS_INSTALLER_IDENTITY
+  // Record root ownership and the exact mode in the package BOM. Never grant
+  // privileges to a path supplied by a running application or a user profile.
+  chmodSync(core, 0o4755)
   try {
-    const bin = join(staging, 'Library', 'PrivilegedHelperTools', helper)
-    const plist = join(staging, 'Library', 'LaunchDaemons', helper + '.plist')
-    mkdirSync(join(staging, 'Library', 'PrivilegedHelperTools'), { recursive: true })
-    mkdirSync(join(staging, 'Library', 'LaunchDaemons'), { recursive: true })
-    copy(join(root, 'extra', 'files', helper), bin, true)
-    copy(join(root, 'build', 'pkg-scripts', helper + '.plist'), plist)
-    run('/usr/bin/plutil', [
-      '-insert',
-      'AssociatedBundleIdentifiers.1',
-      '-string',
-      manifest.id,
-      plist
-    ])
     run('/usr/bin/pkgbuild', [
       '--root',
-      staging,
+      payload,
+      '--component-plist',
+      components,
       '--identifier',
-      manifest.id + '.helper',
+      manifest.id,
       '--version',
       manifest.version,
       '--ownership',
       'recommended',
       '--install-location',
-      '/',
+      '/Applications',
       '--scripts',
-      join(native, 'macos', 'helper'),
-      join(files, 'ClashPartyHelper.pkg')
+      scripts,
+      ...(installer ? ['--sign', installer] : []),
+      output
     ])
   } finally {
-    rmSync(staging, { force: true, recursive: true })
+    chmodSync(core, 0o755)
   }
 }
 
@@ -242,7 +247,7 @@ async function pack() {
     ? join(cargoMeta.target_directory, host)
     : cargoMeta.target_directory
   const exe = join(target, 'release', 'clash-party-native' + suffix)
-  const dist = resolve(root, 'dist', 'native')
+  const dist = resolve(root, process.env.NSH_DIST_DIR || 'dist/native')
   mkdirSync(dist, { recursive: true })
   const staging = mkdtempSync(join(dist, '.bundle-'))
   const name = mac ? 'Clash Party Native.app' : 'Clash Party Native'
@@ -254,15 +259,14 @@ async function pack() {
     os +
     '-' +
     host.split('-')[0] +
-    (mac || win ? '.zip' : '.tar.gz')
-  const app = join(staging, name)
-  const zip = join(staging, archive)
+    (mac ? '.pkg' : win ? '.zip' : '.tar.gz')
+  const app = mac ? join(staging, 'payload', name) : join(staging, name)
+  const output = join(staging, archive)
   try {
-    if (mac) sidecars(join(app, 'Contents', 'Resources'))
     cargo(['build', '--release', '--locked', '--bin', 'clash-party-native'])
     if (mac) {
       macBundle(app, exe)
-      run('/usr/bin/ditto', ['--norsrc', '-c', '-k', '--keepParent', app, zip])
+      macInstaller(staging, app, output)
     } else {
       resources(join(app, 'resources'))
       copy(exe, join(app, 'clash-party-native' + suffix), true)
@@ -270,9 +274,8 @@ async function pack() {
         join(root, 'resources', win ? 'icon.ico' : 'icon.png'),
         join(app, win ? 'icon.ico' : 'icon.png')
       )
-      run('tar', [win ? '-acf' : '-czf', zip, name], staging)
+      run('tar', [win ? '-acf' : '-czf', output, name], staging)
     }
-    // Keep the ZIP for in-app updates. The installer wraps the same clean tree.
     const artifacts = [archive]
     if (win && host.startsWith('x86_64-')) {
       const installer = archive.replace(/\.zip$/, '-setup.exe')

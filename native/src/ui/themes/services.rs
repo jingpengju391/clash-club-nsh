@@ -197,6 +197,8 @@ impl State {
             Some("待连接")
         } else if self.mixed_port().is_none() {
             Some("无混合端口")
+        } else if !self.mixed_available() {
+            Some("端口不可用")
         } else {
             None
         }

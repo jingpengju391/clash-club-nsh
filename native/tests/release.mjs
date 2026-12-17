@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync
 } from 'node:fs'
@@ -67,7 +68,7 @@ test('release tags set the native version without changing dependency versions',
 })
 
 test(
-  'macOS signs the bundle without re-stripping the Cargo binary',
+  'macOS packages only the signed bundled core as setuid and ships the proxy helper separately',
   { skip: process.platform !== 'darwin' },
   (t) => {
     const { dir, native, script, apply } = releaseFixture(t)
@@ -81,42 +82,25 @@ test(
     const sidecar = join(dir, 'extra', 'sidecar')
     mkdirSync(files, { recursive: true })
     mkdirSync(sidecar)
-    for (const file of [
-      'country.mmdb',
-      'geoip.metadb',
-      'geosite.dat',
-      'geoip.dat',
-      'ASN.mmdb',
-      'party.mihomo.helper'
-    ]) {
+    for (const file of ['country.mmdb', 'geoip.metadb', 'geosite.dat', 'geoip.dat', 'ASN.mmdb']) {
       writeFileSync(join(files, file), 'fixture')
     }
     execFileSync('cc', ['-x', 'c', '-', '-o', join(sidecar, 'mihomo-smart')], {
       input: 'int main(void) { return 0; }'
     })
-    writeFileSync(
-      join(native, 'src', 'main.rs'),
-      `fn main() {
-          let gate = std::env::current_exe().unwrap().parent().unwrap()
-              .join("../Resources/sidecar/smart-tun");
-          let identity = std::process::Command::new(&gate).output().unwrap();
-          assert!(identity.status.success());
-          assert!(!std::process::Command::new(&gate).arg("-v").status().unwrap().success());
-          assert!(!std::process::Command::new(&gate).args(["--check-tcp", "local", "7890"]).status().unwrap().success());
-          println!("{}", String::from_utf8(identity.stdout).unwrap().trim());
-          println!("{}", env!("NSH_SMART_SHA256"));
-          println!("{}", env!("NSH_TUN_GATE_SHA256"));
-      }`
-    )
+    copyFileSync(join(sidecar, 'mihomo-smart'), join(files, 'party.mihomo.helper'))
 
     const target = join(dir, 'target')
     const env = {
       ...process.env,
       CARGO_NET_OFFLINE: 'true',
       CARGO_TARGET_DIR: target,
+      NSH_MACOS_SIGN_IDENTITY: '-',
       CARGO_PROFILE_RELEASE_STRIP: 'symbols'
     }
     delete env.CARGO_BUILD_TARGET
+    delete env.NSH_DIST_DIR
+    delete env.NSH_MACOS_INSTALLER_IDENTITY
     execFileSync(process.execPath, [script, 'package'], { cwd: dir, env, stdio: 'pipe' })
     const app = join(dir, 'dist', 'native', 'Clash Party Native.app')
     execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', app])
@@ -124,16 +108,46 @@ test(
       readFileSync(join(app, 'Contents', 'Resources', 'service-icons-LICENSE.md')),
       readFileSync(join(native, 'assets', 'services', 'LICENSE.md'))
     )
-    const signature = spawnSync('/usr/bin/codesign', ['-dvvv', app], { encoding: 'utf8' })
-    const hash = signature.stderr.match(/^CDHash=([0-9a-f]{40})$/m)[1]
-    const probe = execFileSync(join(app, 'Contents', 'MacOS', 'clash-party-native'), {
-      encoding: 'utf8'
-    })
-    const digest = (name) =>
-      createHash('sha256')
-        .update(readFileSync(join(app, 'Contents', 'Resources', 'sidecar', name)))
-        .digest('hex')
-    assert.deepEqual(probe.trim().split('\n'), [hash, digest('mihomo-smart'), digest('smart-tun')])
+    const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64'
+    const name = 'clash-party-native-3.0.0-macos-' + arch + '.pkg'
+    const pkg = join(dir, 'dist', 'native', name)
+    const digest = createHash('sha256').update(readFileSync(pkg)).digest('hex')
+    assert.equal(readFileSync(pkg + '.sha256', 'utf8'), digest + '  ' + name + '\n')
+    const expanded = join(dir, 'expanded')
+    execFileSync('/usr/sbin/pkgutil', ['--expand-full', pkg, expanded])
+    const bom = execFileSync('/usr/bin/lsbom', [join(expanded, 'Bom')], { encoding: 'utf8' })
+    const elevated = bom.split('\n').filter((line) => /\t10[4567]\d{3}\t/.test(line))
+    assert.equal(elevated.length, 1, bom)
+    assert.match(
+      elevated[0],
+      /Clash Party Native\.app\/Contents\/Resources\/sidecar\/mihomo-smart\t104755\t0\/0\t/
+    )
+    assert.doesNotMatch(bom, /smart-service|smart-tun|ClashPartyHelper\.pkg|party\.mihomo\.helper/)
+    assert.equal(
+      statSync(join(app, 'Contents', 'Resources', 'sidecar', 'mihomo-smart')).mode & 0o7777,
+      0o755
+    )
+    const info = readFileSync(join(expanded, 'PackageInfo'), 'utf8')
+    assert.match(info, /install-location="\/Applications"/)
+    assert.match(info, /auth="root"/)
+    assert.match(info, /relocatable="false"/)
+    assert.match(info, /<upgrade-bundle>\s*<bundle id="org\.example\.fixture"/)
+    assert.match(info, /<preinstall file="\.\/preinstall"/)
+    assert.match(info, /<postinstall file="\.\/postinstall"/)
+    assert.doesNotMatch(info, /<relocate>\s*<bundle/)
+    const scripts = join(expanded, 'Scripts')
+    for (const file of ['preinstall', 'postinstall']) {
+      const path = join(scripts, file)
+      assert.ok(statSync(path).mode & 0o100)
+      execFileSync('/bin/sh', ['-n', path])
+    }
+    const helper = join(scripts, 'party.mihomo.helper')
+    execFileSync('/usr/bin/codesign', ['--verify', '--strict', helper])
+    const plist = JSON.parse(
+      execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', helper + '.plist'])
+    )
+    assert.equal(plist.Label, 'party.mihomo.helper')
+    assert.deepEqual(plist.AssociatedBundleIdentifiers, ['party.mihomo.app', 'org.example.fixture'])
     const symbols = (path) => execFileSync('nm', ['-j', join(path, 'clash-party-native')])
     assert.ok(
       symbols(join(target, 'release')).equals(symbols(join(app, 'Contents', 'MacOS'))),

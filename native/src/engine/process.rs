@@ -1,12 +1,9 @@
 //! Owned Mihomo process and private IPC. Configuration is checked in a
 //! separate process before a running instance is changed.
-#[cfg(target_os = "macos")]
-mod conflict;
 mod diagnostic;
-#[cfg(target_os = "macos")]
-pub(super) use conflict::CoreConflict;
-
 use super::api::Api;
+#[cfg(target_os = "macos")]
+use super::logs::CoreOutput;
 use crate::{
     config::{Catalog, core::Core, yaml},
     storage::{Workspace, atomic_write, child, private_dir},
@@ -102,50 +99,11 @@ impl CoreFiles {
     }
 
     #[cfg(target_os = "macos")]
-    pub(super) fn is_admin(&self) -> bool {
-        self.binary.ends_with(super::smart_tun::GATE)
-    }
-
-    pub(super) async fn preflight(&self, cfg: &Value, previous: Option<&Value>) -> Result<()> {
-        let result = Process::preflight(cfg, previous);
-        #[cfg(target_os = "macos")]
-        if self.is_admin()
-            && let Err(error) = &result
-            && let Some(Occupied(ports)) = error.downcast_ref()
-        {
-            let scope = if cfg["allow-lan"] == true {
-                "any"
-            } else {
-                "local"
-            };
-            let mut blocked = Vec::new();
-            for port in ports {
-                if port.udp {
-                    blocked.push(*port);
-                    continue;
-                }
-                // Only an approved Smart can reuse another uid's draining TCP port.
-                let status = timeout(
-                    Duration::from_secs(2),
-                    Command::new(&self.binary)
-                        .args(["--check-tcp", scope, &port.number.to_string()])
-                        .kill_on_drop(true)
-                        .status(),
-                )
-                .await
-                .context("Smart 端口检查超时")??;
-                match status.code() {
-                    Some(0) => (),
-                    Some(2) => blocked.push(*port),
-                    _ => bail!("Smart 管理员权限检查失败，请在「内核设置」重新授权"),
-                }
-            }
-            if blocked.is_empty() {
-                return Ok(());
-            }
-            return Err(Occupied(blocked).into());
-        }
-        result
+    pub(super) fn authorized(binary: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        binary.symlink_metadata().is_ok_and(|m| {
+            m.is_file() && m.uid() == 0 && m.mode() & 0o4001 == 0o4001 && m.mode() & 0o022 == 0
+        })
     }
 
     pub fn write_config(&self, text: &str) -> Result<()> {
@@ -155,20 +113,25 @@ impl CoreFiles {
 
 pub struct Process {
     child: Child,
+    #[cfg(target_os = "macos")]
+    output: Option<CoreOutput>,
     pub api: Api,
     pub files: CoreFiles,
     pub version: String,
     pub(super) standby: bool,
+    pub(super) mixed_ready: bool,
     #[cfg(unix)]
     _socket_dir: tempfile::TempDir,
 }
 
+#[cfg(not(target_os = "macos"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Port {
     number: u16,
     udp: bool,
 }
 
+#[cfg(not(target_os = "macos"))]
 impl std::fmt::Display for Port {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let protocol = if self.udp { "UDP" } else { "TCP" };
@@ -176,9 +139,11 @@ impl std::fmt::Display for Port {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 #[derive(Debug)]
 pub(super) struct Occupied(Vec<Port>);
 
+#[cfg(not(target_os = "macos"))]
 impl std::fmt::Display for Occupied {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -189,11 +154,13 @@ impl std::fmt::Display for Occupied {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 impl std::error::Error for Occupied {}
 
 impl Process {
     // Mihomo can report a version even when a listener failed to bind.
     // Check new ports before activation and the live configuration afterwards.
+    #[cfg(not(target_os = "macos"))]
     pub fn preflight(cfg: &Value, previous: Option<&Value>) -> Result<()> {
         let mut occupied = Vec::new();
         for k in ["mixed-port", "port", "socks-port"] {
@@ -234,12 +201,17 @@ impl Process {
         Ok(())
     }
 
-    pub async fn verify(&self, cfg: &Value) -> Result<()> {
+    pub(super) async fn reload_verified(&mut self, cfg: &Value, require_mixed: bool) -> Result<()> {
+        self.api.reload(&self.files.config()).await?;
+        self.verify(cfg, require_mixed).await
+    }
+
+    pub(super) async fn verify(&mut self, cfg: &Value, require_mixed: bool) -> Result<()> {
         let current: Value = self.api.get("/configs").await?;
         if cfg["tun"]["enable"] == true && current["tun"]["enable"] != true {
             #[cfg(target_os = "macos")]
-            if self.files.is_admin() {
-                bail!("Smart 已授权，但虚拟网卡未启用。请检查网卡设备名和其他 VPN 是否冲突。");
+            if CoreFiles::authorized(&self.files.binary) {
+                bail!("内核已授权，但虚拟网卡未启用。请检查网卡设备名和其他 VPN 是否冲突。");
             }
             #[cfg(target_os = "macos")]
             anyhow::bail!(
@@ -248,6 +220,9 @@ impl Process {
             #[cfg(not(target_os = "macos"))]
             anyhow::bail!("虚拟网卡未启用，请检查系统权限");
         }
+        // On macOS Mihomo keeps the controller alive if an individual listener fails.
+        // Check the actual mixed listener only when it will carry system traffic.
+        #[cfg(not(target_os = "macos"))]
         for key in ["mixed-port", "port", "socks-port"] {
             if let Some(port) = cfg[key].as_u64().filter(|n| *n > 0) {
                 ensure!(current[key] == port, "内核未启用 {key} 端口 {port}");
@@ -267,6 +242,26 @@ impl Process {
                 }
             }
         }
+        // A successful TCP connection can belong to another client. The private
+        // controller reports zero when Mihomo failed to bind the requested port.
+        let port = cfg["mixed-port"].as_u64().unwrap_or(0);
+        let ready = port > 0 && current["mixed-port"] == port;
+        #[cfg(target_os = "macos")]
+        let ready = ready
+            && (!current["allow-lan"]
+                .as_bool()
+                .unwrap_or(cfg["allow-lan"] == true)
+                || matches!(
+                    current["bind-address"]
+                        .as_str()
+                        .or_else(|| cfg["bind-address"].as_str()),
+                    None | Some("*" | "127.0.0.1" | "0.0.0.0")
+                ));
+        self.mixed_ready = ready;
+        ensure!(
+            !require_mixed || ready,
+            "Mihomo 未能监听本机混合端口 {port}，请检查端口占用和绑定地址后重试"
+        );
         Ok(())
     }
 
@@ -274,10 +269,17 @@ impl Process {
         files: CoreFiles,
         cfg: &Value,
         standby: bool,
+        require_mixed: bool,
+        #[cfg(target_os = "macos")] output: CoreOutput,
     ) -> Result<Self> {
-        let mut process = Self::start(files).await?;
+        let mut process = Self::spawn(
+            files,
+            #[cfg(target_os = "macos")]
+            Some(output),
+        )
+        .await?;
         process.standby = standby;
-        if let Err(error) = process.verify(cfg).await {
+        if let Err(error) = process.verify(cfg, require_mixed).await {
             // Wait for the failed candidate to release its ports and routes
             // before starting the previous core.
             process.stop().await?;
@@ -287,6 +289,18 @@ impl Process {
     }
 
     pub async fn start(files: CoreFiles) -> Result<Self> {
+        Self::spawn(
+            files,
+            #[cfg(target_os = "macos")]
+            None,
+        )
+        .await
+    }
+
+    async fn spawn(
+        files: CoreFiles,
+        #[cfg(target_os = "macos")] output: Option<CoreOutput>,
+    ) -> Result<Self> {
         #[cfg(unix)]
         let dir = {
             use std::os::unix::fs::PermissionsExt;
@@ -310,13 +324,29 @@ impl Process {
             "-ext-ctl-unix"
         })
         .arg(&path);
+        #[cfg(target_os = "macos")]
+        if output.is_some() {
+            cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        }
         let child = cmd.spawn().context("无法启动 Mihomo")?;
+        #[cfg(target_os = "macos")]
+        let child = {
+            let mut child = child;
+            if let Some(log) = &output {
+                log.capture(child.stdout.take().unwrap(), "stdout");
+                log.capture(child.stderr.take().unwrap(), "stderr");
+            }
+            child
+        };
         let mut core = Self {
             child,
+            #[cfg(target_os = "macos")]
+            output,
             api: Api::new(path),
             files,
             version: String::new(),
             standby: false,
+            mixed_ready: false,
             #[cfg(unix)]
             _socket_dir: dir,
         };
@@ -325,12 +355,10 @@ impl Process {
         loop {
             if let Some(status) = core.child.try_wait()? {
                 #[cfg(target_os = "macos")]
-                if core.files.is_admin() {
-                    bail!(
-                        "Smart 启动时退出 ({status})。请检查配置，若刚更新 NSH，请在「内核设置」重新授权。"
-                    );
+                if let Some(log) = &core.output {
+                    log.exit(status).await;
                 }
-                bail!("内核启动时退出 ({status})")
+                bail!("内核启动时退出 ({status})，请检查配置和内核日志")
             }
             if let Ok(Ok(version)) = timeout(Duration::from_secs(1), core.api.version()).await {
                 core.version = version;
@@ -350,7 +378,12 @@ impl Process {
     }
 
     pub async fn wait(&mut self) -> Result<std::process::ExitStatus> {
-        Ok(self.child.wait().await?)
+        let status = self.child.wait().await?;
+        #[cfg(target_os = "macos")]
+        if let Some(log) = &self.output {
+            log.exit(status).await;
+        }
+        Ok(status)
     }
 
     pub async fn stop(mut self) -> Result<()> {

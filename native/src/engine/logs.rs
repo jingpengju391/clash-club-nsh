@@ -76,14 +76,78 @@ impl Pending {
 
 type Writer = mpsc::Sender<(u64, String)>;
 
+// The macOS child emits startup failures before its WebSocket is available.
+// Keep draining both pipes across reloads, even while file logging is off.
+#[cfg(target_os = "macos")]
+#[derive(Default, Clone)]
+pub(super) struct CoreOutput(Arc<Mutex<Option<(u64, Writer)>>>);
+
+#[cfg(target_os = "macos")]
+impl CoreOutput {
+    pub(super) fn capture(
+        &self,
+        stream: impl tokio::io::AsyncRead + Unpin + Send + 'static,
+        source: &'static str,
+    ) {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+        let output = self.clone();
+        tokio::spawn(async move {
+            let mut stream = BufReader::new(stream);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                match (&mut stream).take(8192).read_until(b'\n', &mut line).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        output
+                            .write(source, String::from_utf8_lossy(&line).trim_end())
+                            .await
+                    }
+                }
+            }
+        });
+    }
+
+    pub(super) async fn exit(&self, status: std::process::ExitStatus) {
+        self.write("exit", &status.to_string()).await;
+    }
+
+    async fn write(&self, source: &str, text: &str) {
+        let writer = self.0.lock().unwrap().clone();
+        if let Some((limit, tx)) = writer {
+            let now = chrono::Local::now().format("%F %T");
+            let _ = tx.send((limit, format!("{now} [{source}] {text}\n"))).await;
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Logs {
+    #[cfg(target_os = "macos")]
+    output: CoreOutput,
     reader: Option<(Options, JoinHandle<()>)>,
     pending: Arc<Pending>,
     writer: Option<Writer>,
 }
 
 impl Logs {
+    #[cfg(target_os = "macos")]
+    pub(super) fn output(
+        &mut self,
+        c: &Catalog,
+        root: &Path,
+        events: &mpsc::Sender<Event>,
+    ) -> CoreOutput {
+        let limit = Options::from_catalog(c, false).and_then(|options| options.file_limit);
+        *self.output.0.lock().unwrap() = limit.map(|limit| {
+            let tx = self
+                .writer
+                .get_or_insert_with(|| start_writer(root, events.clone()));
+            (limit, tx.clone())
+        });
+        self.output.clone()
+    }
+
     pub fn sync(
         &mut self,
         api: &Api,
@@ -92,18 +156,24 @@ impl Logs {
         root: &Path,
         events: &mpsc::Sender<Event>,
     ) {
+        #[cfg(target_os = "macos")]
+        self.output(c, root, events);
         let options = Options::from_catalog(c, viewing);
         if self.reader.as_ref().map(|(opts, _)| *opts) == options {
             return;
         }
         self.stop();
         let Some(options) = options else { return };
-        let writer = options.file_limit.map(|limit| {
-            let sender = self
-                .writer
-                .get_or_insert_with(|| start_writer(root, events.clone()));
-            (limit, sender.clone())
-        });
+        // macOS already writes the same messages from stdout and stderr.
+        let writer = options
+            .file_limit
+            .filter(|_| !cfg!(target_os = "macos"))
+            .map(|limit| {
+                let sender = self
+                    .writer
+                    .get_or_insert_with(|| start_writer(root, events.clone()));
+                (limit, sender.clone())
+            });
         let api = api.clone();
         let pending = self.pending.clone();
         let task = tokio::spawn(async move {

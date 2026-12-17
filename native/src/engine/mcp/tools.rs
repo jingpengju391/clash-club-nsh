@@ -292,7 +292,7 @@ impl Service {
                 if item["type"] != "remote" || item["pluginId"].is_string() {
                     return Err(Error::Invalid);
                 }
-                if item["useProxy"] == true && !self.listening() {
+                if item["useProxy"] == true && !self.mixed_available() {
                     return Err(Error::Core);
                 }
                 let dl = crate::config::subscription::Download::fetch(c, item.clone())

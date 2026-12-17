@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+[ "$3" = / ] || exit 1
+app='/Applications/Clash Party Native.app'
+[ ! -L "$app" ] || exit 1
+for data in PORTABLE data-native; do
+    if [ -e "$app/Contents/MacOS/$data" ]; then
+        echo 'Move the portable application and its data before installing.' >&2
+        exit 1
+    fi
+done
+
+# Only retire the experimental NSH daemon when replacing its own bundle.
+if [ -f "$app/Contents/MacOS/smart-service" ]; then
+    /bin/launchctl bootout system/org.mihomo-party.clash-party.native.smart 2>/dev/null || true
+fi

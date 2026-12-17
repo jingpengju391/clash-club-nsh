@@ -58,7 +58,11 @@ fn newer(url: &str, current: &str) -> Result<Option<Version>> {
 }
 
 fn archive(version: &Version, os: &str, arch: &str) -> String {
-    let ext = if os == "linux" { "tar.gz" } else { "zip" };
+    let ext = match os {
+        "macos" => "pkg",
+        "linux" => "tar.gz",
+        _ => "zip",
+    };
     format!("clash-party-native-{version}-{os}-{arch}.{ext}")
 }
 
@@ -100,8 +104,18 @@ async fn check(data: PathBuf) -> Result<Outcome> {
 }
 
 async fn download(offer: Offer, data: PathBuf, events: Sender<Event>) -> Result<Outcome> {
-    let (exe, package) = package::current(&data)?;
+    #[cfg(target_os = "macos")]
+    let (exe, _) = package::current(&data)?;
+    #[cfg(not(target_os = "macos"))]
+    let (exe, installation) = package::current(&data)?;
+    #[cfg(not(target_os = "macos"))]
     let (file, path) = tempfile::NamedTempFile::new_in(&data)?.into_parts();
+    #[cfg(target_os = "macos")]
+    let (file, path) = tempfile::Builder::new()
+        .prefix("Clash-Party-")
+        .suffix(".pkg")
+        .tempfile()?
+        .into_parts();
     let file = github::download(
         &github::client()?,
         REPO,
@@ -115,7 +129,10 @@ async fn download(offer: Offer, data: PathBuf, events: Sender<Event>) -> Result<
     .await?;
     drop(file);
     let _ = events.send(Event::AppUpdate(State::Staging)).await;
-    let staged = tokio::task::spawn_blocking(move || package.stage(&path))
+    #[cfg(target_os = "macos")]
+    let staged = tokio::task::spawn_blocking(move || package::Staged::prepare(path)).await??;
+    #[cfg(not(target_os = "macos"))]
+    let staged = tokio::task::spawn_blocking(move || installation.stage(&path))
         .await?
         .context("无法解压或验证更新包，请检查磁盘空间和安装权限")?;
     Ok(Outcome::Ready(Ready {
@@ -203,11 +220,16 @@ impl Updater {
     pub fn install(&mut self, tag: &str, data: &Path) -> Result<()> {
         self.validate(tag, data)?;
         let ready = self.ready.take().unwrap();
-        nsh_core::restart::remember_program();
-        ready
-            .staged
-            .finish()
-            .context("替换应用失败，请检查安装权限或从发布页手动更新")?;
+        #[cfg(target_os = "macos")]
+        ready.staged.open()?;
+        #[cfg(not(target_os = "macos"))]
+        {
+            nsh_core::restart::remember_program();
+            ready
+                .staged
+                .finish()
+                .context("替换应用失败，请检查安装权限或从发布页手动更新")?;
+        }
         Ok(())
     }
 }
@@ -245,7 +267,7 @@ mod tests {
         for (os, arch, suffix) in [
             ("windows", "x86_64", "windows-x86_64.zip"),
             ("linux", "x86_64", "linux-x86_64.tar.gz"),
-            ("macos", "aarch64", "macos-aarch64.zip"),
+            ("macos", "aarch64", "macos-aarch64.pkg"),
         ] {
             assert_eq!(
                 archive(&Version::new(3, 1, 0), os, arch),

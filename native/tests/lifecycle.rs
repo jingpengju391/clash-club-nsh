@@ -52,7 +52,14 @@ fn fake_sidecar() -> Result<()> {
         return Ok(());
     }
     assert_eq!(args[3], "-ext-ctl-unix");
+    #[cfg(target_os = "macos")]
+    if fs::remove_file("fail-start-once").is_ok() {
+        eprintln!("fixture first restart failed");
+        std::process::exit(3);
+    }
     if args[0].ends_with("mihomo-alpha") {
+        println!("fixture startup");
+        eprintln!("fixture failed");
         std::process::exit(2)
     }
     let listener = UnixListener::bind(&args[4])?;
@@ -223,10 +230,10 @@ async fn lifecycle() -> Result<()> {
     let saved_control = fs::read(root.join("mihomo.yaml"))?;
     #[cfg(target_os = "macos")]
     {
-        assert!(!state.smart_authorized && !state.smart_admin);
-        client.send(Action::AuthorizeSmart { enable_tun: true })?;
+        assert!(!state.smart_authorized);
+        client.send(Action::Tun(true))?;
         let error = result(&mut rx).await.err().expect("external sidecar");
-        assert!(error.to_string().contains("不能授权外部资源"));
+        assert!(error.to_string().contains("macOS PKG"));
         assert_eq!(fs::read(root.join("mihomo.yaml"))?, saved_control);
         assert_eq!(fs::read(&runtime)?, active);
     }
@@ -236,12 +243,16 @@ async fn lifecycle() -> Result<()> {
         .err()
         .expect("TUN was not activated")
         .to_string();
+    #[cfg(not(target_os = "macos"))]
     assert!(failure.contains("已恢复旧配置") && failure.contains("虚拟网卡未启用"));
     #[cfg(target_os = "macos")]
-    assert!(failure.contains("TUN 权限") && failure.contains("系统代理助手"));
+    assert!(failure.contains("macOS PKG"));
     assert_eq!(fs::read(root.join("mihomo.yaml"))?, saved_control);
     assert_eq!(fs::read(&runtime)?, active);
+    #[cfg(not(target_os = "macos"))]
     assert_eq!(fs::read(root.join("work/last-accepted.yaml"))?, active);
+    #[cfg(target_os = "macos")]
+    assert!(!root.join("work/last-accepted.yaml").exists());
     let edit = |tag: &str| {
         Action::Change(Change::Write(Editor {
             document: Document::Profile(id.clone()),
@@ -296,6 +307,21 @@ async fn lifecycle() -> Result<()> {
     assert_ne!(restored.pid, changed.pid);
     assert!(result(&mut rx).await.is_err());
     assert!(!root.join(".pending").exists());
+
+    #[cfg(target_os = "macos")]
+    timeout(Duration::from_secs(2), async {
+        loop {
+            let log = fs::read_to_string(root.join("logs/core.log")).unwrap_or_default();
+            if log.contains("[stdout] fixture startup")
+                && log.contains("[stderr] fixture failed")
+                && log.contains("[exit] exit status: 2")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
 
     let select = |core: Core| {
         Action::Change(Change::Settings(
@@ -450,22 +476,38 @@ async fn lifecycle() -> Result<()> {
             _ => {}
         }
     }
-    let mut preview = false;
-    crash(restarted.pid.unwrap())?;
-    loop {
-        match timeout(Duration::from_secs(5), rx.recv()).await? {
-            Some(Event::Proxies(p)) => preview = p.is_preview(),
-            Some(Event::Failure(error)) => {
-                assert!(error.contains("暂停自动重启"), "{error}");
-                break;
-            }
-            None => anyhow::bail!("service exited"),
-            _ => {}
-        }
+    #[cfg(target_os = "macos")]
+    {
+        // A second unexpected exit must still attempt both recoveries, even
+        // if the first exit was less than a minute ago.
+        let marker = root.join("work/fail-start-once");
+        fs::write(&marker, "")?;
+        let start = tokio::time::Instant::now();
+        crash(restarted.pid.unwrap())?;
+        assert!(result(&mut rx).await?.pid.is_none());
+        let retry = result(&mut rx).await?.pid.unwrap();
+        assert_ne!(Some(retry), restarted.pid);
+        assert!(!marker.exists() && start.elapsed() >= Duration::from_millis(750));
     }
-    assert!(preview);
-    client.send(Action::Start)?;
-    assert!(result(&mut rx).await?.pid.is_some());
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut preview = false;
+        crash(restarted.pid.unwrap())?;
+        loop {
+            match timeout(Duration::from_secs(5), rx.recv()).await? {
+                Some(Event::Proxies(p)) => preview = p.is_preview(),
+                Some(Event::Failure(error)) => {
+                    assert!(error.contains("暂停自动重启"), "{error}");
+                    break;
+                }
+                None => anyhow::bail!("service exited"),
+                _ => {}
+            }
+        }
+        assert!(preview);
+        client.send(Action::Start)?;
+        assert!(result(&mut rx).await?.pid.is_some());
+    }
     client.send(Action::Stop)?;
     let stopped = result(&mut rx).await?;
     assert!(stopped.pid.is_none() && stopped.rule_preview.is_empty());

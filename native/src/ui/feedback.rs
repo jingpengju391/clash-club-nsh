@@ -60,10 +60,6 @@ impl Intent {
             }
             A::Tun(true) => Self::Core(Page::Tun, "开启网卡", "正在开启虚拟网卡…", Some(true)),
             A::Tun(false) => Self::Core(Page::Tun, "关闭网卡", "正在关闭虚拟网卡…", Some(false)),
-            #[cfg(target_os = "macos")]
-            A::AuthorizeSmart { enable_tun: true } => {
-                Self::Core(Page::Tun, "授权网卡", "正在授权虚拟网卡…", Some(true))
-            }
             A::Restart => Self::Core(Page::Core, "重启内核", "正在重启内核…", None),
             A::Stop => Self::Core(Page::Core, "停止内核", "正在停止内核…", None),
             A::Reload => Self::Core(Page::Core, "重载配置", "正在重载配置…", None),
@@ -241,8 +237,6 @@ impl Feedback {
 
     fn phase_title(self) -> Option<&'static str> {
         Some(match self.phase.get()?.1 {
-            CoreProgress::Releasing => "释放端口",
-            CoreProgress::WaitingPort { .. } => "等待端口",
             CoreProgress::Activating => "启用端口",
             CoreProgress::ApplyingProxy => "设置代理",
         })
@@ -253,23 +247,13 @@ impl Feedback {
             .or_else(|| self.current_core().map(|(_, title, _)| title))
     }
 
-    pub fn port_wait(self) -> Option<String> {
-        match self.phase.get()?.1 {
-            CoreProgress::WaitingPort { port, seconds } => Some(format!("{port} · {seconds} 秒")),
-            _ => None,
-        }
-    }
-
     pub fn progress(self) -> Option<&'static str> {
         self.find(|i| Some(i.message()))
     }
 
     pub fn status_progress(self) -> Option<String> {
         if let Some(title) = self.phase_title() {
-            return Some(match self.port_wait() {
-                Some(detail) => format!("{title} {detail}"),
-                None => format!("正在{title}…"),
-            });
+            return Some(format!("正在{title}…"));
         }
         self.core_message()
             .or_else(|| self.progress())

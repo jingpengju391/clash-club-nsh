@@ -36,10 +36,9 @@ fn running_state() -> State {
         pid: Some(1),
         system_proxy: false,
         standby: false,
+        mixed_ready: true,
         #[cfg(target_os = "macos")]
         smart_authorized: false,
-        #[cfg(target_os = "macos")]
-        smart_admin: false,
         dns_guarded: false,
         root: ws.root.clone(),
         revision: 1,
@@ -226,13 +225,13 @@ fn ConflictFixture() -> impl IntoElement {
             match action {
                 Action::Start => {
                     status.pid = Some(2);
-                    status.standby = true;
+                    status.mixed_ready = false;
                     status.version = Some("fixture".into());
                 }
                 Action::SystemProxy(on) => {
                     assert_ne!(status.system_proxy, on);
                     status.pid = Some(2);
-                    status.standby = false;
+                    status.mixed_ready = true;
                     status.system_proxy = on;
                 }
                 Action::View(_) | Action::ViewRoutes => continue,
@@ -274,9 +273,10 @@ fn port_conflict_starts_live_groups_without_a_dialog() -> Result<(), String> {
     app.wait_for("label:组测速 Video")?;
     assert!(!app.shows("role:dialog"));
     app.press("label:网络概览")?;
-    app.wait_for("就绪")?;
+    app.wait_for("端口不可用")?;
     assert!(!app.shows("label:关闭") && !app.shows("role:dialog"));
     app.press("label:切换系统代理")?;
+    app.wait_for_gone("端口不可用", Duration::from_secs(2))?;
     app.wait_for("运行中")?;
     assert!(!app.shows("role:dialog"));
     Ok(())
@@ -297,6 +297,7 @@ fn proxy_switch_works_from_stopped_without_a_start_step() -> Result<(), String> 
     app.wait_for("已停止")?;
     assert!(app.screen().press_target("已停止")?.is_none());
     app.press("label:切换系统代理")?;
+    app.wait_for_gone("端口不可用", Duration::from_secs(2))?;
     app.wait_for("运行中")?;
     assert!(!app.shows("role:dialog"));
     Ok(())
@@ -723,12 +724,6 @@ fn SwitchFixture() -> impl IntoElement {
         match action {
             Action::SystemProxy(on) => st.system_proxy = on,
             Action::Tun(on) => Arc::make_mut(&mut st.config).control["tun"]["enable"] = json!(on),
-            #[cfg(target_os = "macos")]
-            Action::AuthorizeSmart { enable_tun: true } => {
-                st.smart_authorized = true;
-                st.smart_admin = true;
-                Arc::make_mut(&mut st.config).control["tun"]["enable"] = json!(true);
-            }
             _ => panic!("unexpected action"),
         }
         if success {
@@ -758,11 +753,7 @@ fn network_switches_queue_independently_in_click_order() -> Result<(), String> {
     );
     let proxy = "label:切换系统代理";
     let tun = "label:切换虚拟网卡";
-    let tun_on = if cfg!(target_os = "macos") {
-        "授权网卡"
-    } else {
-        "开启网卡"
-    };
+    let tun_on = "开启网卡";
     app.wait_for(proxy)?;
     for (first, second, title, next, finish) in [
         (proxy, tun, "开启代理", tun_on, "f6"),
@@ -825,30 +816,22 @@ fn HandoffFixture() -> impl IntoElement {
     let handle = spawn(async move {
         while let Some((Action::SystemProxy(true), Some(id))) = actions.recv().await {
             active.replace(id);
-            s.receive(Event::CoreProgress(id, CoreProgress::Releasing));
+            s.receive(Event::CoreProgress(id, CoreProgress::Activating));
         }
     });
     cleanup(move || handle.cancel());
-    let wait = move |seconds| {
-        s.receive(Event::CoreProgress(
-            active.get(),
-            CoreProgress::WaitingPort {
-                port: 7890,
-                seconds,
-            },
-        ))
-    };
-    on_key("f3", move |_| wait(56));
     on_key("f4", move |_| {
-        wait(57);
         s.receive(Event::CoreProgress(
             active.get() + 10,
-            CoreProgress::Activating,
+            CoreProgress::ApplyingProxy,
         ));
     });
     on_key("f5", move |_| {
-        s.receive(Event::Completed(active.get(), Err("模拟端口超时".into())));
-        wait(58);
+        s.receive(Event::Completed(active.get(), Err("模拟端口占用".into())));
+        s.receive(Event::CoreProgress(
+            active.get(),
+            CoreProgress::ApplyingProxy,
+        ));
     });
     on_key("f6", move |_| {
         s.receive(Event::CoreProgress(
@@ -862,7 +845,7 @@ fn HandoffFixture() -> impl IntoElement {
         ready.system_proxy = true;
         s.receive(Event::Ready(ready));
         s.receive(Event::Completed(active.get(), Ok(())));
-        wait(59);
+        s.receive(Event::CoreProgress(active.get(), CoreProgress::Activating));
     });
     crate::window(s)
 }
@@ -885,7 +868,7 @@ fn sunset_keeps_logs_available_from_the_command_palette() -> Result<(), String> 
 }
 
 #[test]
-fn handoff_shows_the_blocked_port_while_routes_remain_browsable() -> Result<(), String> {
+fn proxy_progress_keeps_routes_browsable_and_ignores_stale_tickets() -> Result<(), String> {
     let mut app = fixture_on(
         Root::of::<HandoffFixture>(),
         nsh_core::platform::Os::MacOs,
@@ -898,19 +881,16 @@ fn handoff_shows_the_blocked_port_while_routes_remain_browsable() -> Result<(), 
     assert!(app.screen().press_target("Example A")?.is_none());
     assert!(app.screen().press_target("就绪")?.is_none());
     app.press(toggle)?;
-    app.wait_for("释放端口")?;
-    app.press_key("f3")?;
-    app.wait_for("等待端口")?;
+    app.wait_for("启用端口")?;
     let route = "label:查看全部节点";
     let original = app.screen().id(route)?;
-    app.wait_for("7890 · 56 秒")?;
     app.press_key("f4")?;
-    app.wait_for("7890 · 57 秒")?;
+    app.wait_for("启用端口")?;
     assert_eq!(app.screen().id(route)?, original);
     assert!(!app.shows("正在读取线路…") && !app.shows("role:dialog"));
     for (width, height) in [(892., 600.), (1050., 600.), (1120., 740.), (1586., 992.)] {
         app.set_viewport(size(px(width), px(height)))?;
-        for label in ["等待端口", "7890 · 57 秒", route] {
+        for label in ["启用端口", route] {
             let item = app.screen().layout(label)?.unwrap();
             assert!(!item.clipped && !item.hidden, "{width} {label} {item:?}");
         }
@@ -918,18 +898,18 @@ fn handoff_shows_the_blocked_port_while_routes_remain_browsable() -> Result<(), 
     app.press("label:查看全部节点")?;
     app.wait_for("代理组与节点")?;
     app.press("label:网络概览")?;
-    app.wait_for("7890 · 57 秒")?;
+    app.wait_for("启用端口")?;
     app.press_key("f5")?;
-    app.wait_for("模拟端口超时")?;
+    app.wait_for("模拟端口占用")?;
     app.wait_for("就绪")?;
-    assert!(!app.shows("等待端口"));
+    assert!(!app.shows("启用端口"));
     app.press(toggle)?;
-    app.wait_for("释放端口")?;
+    app.wait_for("启用端口")?;
     app.press_key("f6")?;
     app.wait_for("设置代理")?;
     app.press_key("f7")?;
     app.wait_for("运行中")?;
-    assert!(!app.shows("等待端口") && app.shows("Example A"));
+    assert!(!app.shows("启用端口") && app.shows("Example A"));
     Ok(())
 }
 
@@ -937,6 +917,9 @@ fn handoff_shows_the_blocked_port_while_routes_remain_browsable() -> Result<(), 
 #[component]
 fn SmartPermissionFixture() -> impl IntoElement {
     let s = running_state();
+    let mut status = s.status.get_untracked().unwrap();
+    status.smart_authorized = true;
+    s.receive(Event::Ready(status));
     s.page.set(Page::Overview);
     let (client, mut actions) = crate::engine::service::Client::capture();
     s.client.replace(Some(client));
@@ -944,26 +927,9 @@ fn SmartPermissionFixture() -> impl IntoElement {
         while let Some((action, ticket)) = actions.recv().await {
             let mut current = s.status.get_untracked().unwrap();
             match action {
-                Action::AuthorizeSmart { enable_tun: false } => {
-                    assert!(!s.tun());
-                    current.smart_authorized = true;
-                    current.smart_admin = true;
-                    current.pid = Some(2);
-                }
-                Action::Stop => {
-                    current.smart_admin = false;
-                    current.pid = None;
-                }
-                Action::RevokeSmart => {
-                    assert!(!current.smart_admin && current.pid.is_none());
-                    assert_eq!(current.config.control["tun"]["enable"], false);
-                    current.smart_authorized = false;
-                }
-                Action::AuthorizeSmart { enable_tun: true } => {
-                    s.receive(Event::Notice("模拟取消系统授权".into()));
-                }
+                Action::Stop => current.pid = None,
                 Action::Tun(on) => {
-                    assert!(!on || current.smart_admin);
+                    assert!(!on || current.smart_authorized);
                     Arc::make_mut(&mut current.config).control["tun"]["enable"] = json!(on);
                     s.receive(Event::Notice(
                         if on {
@@ -989,7 +955,7 @@ fn SmartPermissionFixture() -> impl IntoElement {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn smart_permission_is_explicit_and_separate_from_tun() -> Result<(), String> {
+fn pkg_permission_is_read_only_and_separate_from_tun() -> Result<(), String> {
     let mut app = fixture_on(
         Root::of::<SmartPermissionFixture>(),
         nsh_core::platform::Os::MacOs,
@@ -997,13 +963,9 @@ fn smart_permission_is_explicit_and_separate_from_tun() -> Result<(), String> {
         900.,
     );
     app.wait_for("停止内核")?;
-    app.press("label:切换虚拟网卡")?;
-    app.wait_for("模拟取消系统授权")?;
     app.press("label:内核设置 >> nth=0")?;
-    app.press("授权 Smart")?;
-    app.press("继续授权")?;
-    app.wait_for("管理员运行中")?;
-    assert!(!app.shows("撤销授权"));
+    app.wait_for("PKG 已授权")?;
+    assert!(!app.shows("授权 Smart") && !app.shows("撤销授权"));
     app.press("label:虚拟网卡开关")?;
     app.wait_for("模拟已开启")?;
     assert!(!app.shows("role:dialog"));
@@ -1012,12 +974,10 @@ fn smart_permission_is_explicit_and_separate_from_tun() -> Result<(), String> {
     app.press("label:虚拟网卡开关")?;
     app.wait_for("模拟已开启")?;
     app.press("停止 Smart")?;
-    app.wait_for("管理员已授权")?;
+    app.wait_for("PKG 已授权")?;
     app.press("取消自动开启 TUN")?;
     app.wait_for("模拟已关闭")?;
-    app.press("撤销授权")?;
-    app.press("确认撤销")?;
-    app.wait_for("授权 Smart")?;
+    assert!(app.shows("PKG 已授权"));
     Ok(())
 }
 
@@ -1049,16 +1009,25 @@ fn ready_update_waits_for_confirmation_and_can_be_dismissed() -> Result<(), Stri
     app.wait_for("取消更新")?;
     app.wait_for("正在下载更新  35%")?;
     app.press("模拟下载完成")?;
-    app.press("安装并重启")?;
-    app.wait_for("安装 v3.1.0 并重启")?;
-    app.wait_for("确认安装并重启")?;
+    use nsh_core::desktop::DesktopCommand;
+    let command = if cfg!(target_os = "macos") {
+        app.press("打开安装器")?;
+        app.wait_for("安装 v3.1.0 并退出")?;
+        app.wait_for("打开安装器并退出")?;
+        DesktopCommand::Quit
+    } else {
+        app.press("安装并重启")?;
+        app.wait_for("安装 v3.1.0 并重启")?;
+        app.wait_for("确认安装并重启")?;
+        DesktopCommand::Restart
+    };
     app.press("返回")?;
     app.wait_for("丢弃更新")?;
-    let restart = nsh_core::Command::Desktop(Box::new(nsh_core::desktop::DesktopCommand::Restart));
-    assert!(!app.screen().sent(&restart));
+    let exit = nsh_core::Command::Desktop(Box::new(command));
+    assert!(!app.screen().sent(&exit));
     app.press("模拟安装完成")?;
-    app.wait_until("请求重启应用", Duration::from_secs(1), |screen| {
-        screen.sent(&restart)
+    app.wait_until("请求退出应用", Duration::from_secs(1), |screen| {
+        screen.sent(&exit)
     })?;
     Ok(())
 }

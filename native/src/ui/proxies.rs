@@ -978,21 +978,6 @@ fn preview_bar(s: State) -> View {
             .flex_1()
             .truncate(),
         );
-    #[cfg(target_os = "macos")]
-    let bar = bar.child(when(
-        move || {
-            s.status.with(|v| {
-                v.as_ref().is_some_and(|st| {
-                    st.config.core() == crate::config::core::Core::Smart.id()
-                        && !st.smart_authorized
-                        && st.pid.is_none()
-                })
-            })
-        },
-        move || {
-            button("授权 Smart", move || cores::authorize_smart(s)).disabled(move || s.busy.get())
-        },
-    ));
     bar.child(when(
         move || !s.running(),
         move || {

@@ -167,13 +167,11 @@ pub(super) fn engine(s: State, show_node: bool) -> View {
         .child(divider().h(px(21.)))
         .child(
             label(move || {
-                s.feedback.port_wait().unwrap_or_else(|| {
-                    if node.get().is_some() && !s.feedback.core_pending() {
-                        status.to_owned()
-                    } else {
-                        core.clone()
-                    }
-                })
+                if node.get().is_some() && !s.feedback.core_pending() {
+                    status.to_owned()
+                } else {
+                    core.clone()
+                }
             })
             .flex_shrink_0()
             .text_size(|| scaled(0.015, 13., 23.))

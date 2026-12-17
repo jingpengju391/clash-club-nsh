@@ -224,6 +224,9 @@ fn panel(s: State, panel: Panel, compact: Signal<bool>) -> View {
             action,
         } => {
             let verb = match &action {
+                #[cfg(target_os = "macos")]
+                Action::InstallAppUpdate(_) => "打开安装器并退出",
+                #[cfg(not(target_os = "macos"))]
                 Action::InstallAppUpdate(_) => "确认安装并重启",
                 Action::SaveThemes(_) => "移除主题",
                 Action::Close(_) => "关闭所有连接",
@@ -231,10 +234,6 @@ fn panel(s: State, panel: Panel, compact: Signal<bool>) -> View {
                 Action::Upload => "覆盖远程备份",
                 Action::Import(_) => "导入并替换配置",
                 Action::InstallCore(_, _) => "安装内核",
-                #[cfg(target_os = "macos")]
-                Action::AuthorizeSmart { enable_tun: false } => "继续授权",
-                #[cfg(target_os = "macos")]
-                Action::RevokeSmart => "确认撤销",
                 Action::Change(Change::Settings(p)) if p.get("mcpAutoApprove").is_some() => {
                     "允许免确认写入"
                 }
@@ -485,7 +484,7 @@ fn add(s: State, kind: Kind, compact: Signal<bool>) -> View {
                 s.error("更新间隔请填写 0 至 35791 的整数，0 表示仅手动更新。".into());
                 return;
             };
-            if via_proxy.get_untracked() && !s.listening() {
+            if via_proxy.get_untracked() && !s.mixed_available() {
                 advanced.set(true);
                 s.error("本地代理端口尚未启用。请先开启代理，或取消「通过本地代理下载」。".into());
                 return;

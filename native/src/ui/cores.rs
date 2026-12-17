@@ -1,20 +1,6 @@
 use super::*;
 use crate::{config::core::Core, engine::events::Status};
 
-#[cfg(target_os = "macos")]
-pub(super) fn authorize_smart(s: State) {
-    let detail = if s.running() && s.config().is_some_and(|c| c.core() == Core::Smart.id()) {
-        "授权后将重启 Smart，现有连接会短暂中断。虚拟网卡设置不变。"
-    } else {
-        "授权后不会立即启动或更改系统路由。"
-    };
-    s.confirm(
-        "授权 Smart",
-        format!("macOS 将请求安装 NSH 的授权组件。此版本的内置 Smart 每次都会以管理员权限运行。开启手动代理时，组件可批量更新本机网络服务。{detail}"),
-        Action::AuthorizeSmart { enable_tun: false },
-    );
-}
-
 fn import(s: State, core: Core) {
     library::pick(
         s,
@@ -66,37 +52,19 @@ fn entry(s: State, state: &Status, channel: Core) -> View {
     #[cfg(target_os = "macos")]
     if channel == Core::Smart && present {
         if state.smart_authorized {
-            let detail = if state.smart_admin {
-                "管理员运行中"
-            } else {
-                "管理员已授权"
-            };
-            line = line.child(secondary(detail).text_color(good()));
-            if state.smart_admin {
-                return line.child(
-                    button("停止 Smart", move || s.send(Action::Stop))
-                        .disabled(move || s.busy.get()),
-                );
-            }
-            if selected && state.config.control["tun"]["enable"] == true {
-                return line.child(
-                    button("取消自动开启 TUN", move || s.send(Action::Tun(false)))
-                        .disabled(move || s.busy.get() || s.feedback.core_pending()),
-                );
-            }
-            line = line.child(
-                button("撤销授权", move || {
-                    s.confirm(
-                        "撤销 Smart 授权",
-                        "macOS 将请求管理员确认，移除当前用户的 Smart 管理员启动组件。普通代理仍可使用。",
-                        Action::RevokeSmart,
-                    )
-                })
-                .disabled(move || s.busy.get()),
-            );
+            line = line.child(secondary("PKG 已授权").text_color(good()));
         } else {
-            line = line.child(
-                button("授权 Smart", move || authorize_smart(s)).disabled(move || s.busy.get()),
+            line = line.child(secondary("使用 PKG 安装后可开启虚拟网卡"));
+        }
+        if selected && state.pid.is_some() {
+            return line.child(
+                button("停止 Smart", move || s.send(Action::Stop)).disabled(move || s.busy.get()),
+            );
+        }
+        if selected && state.config.control["tun"]["enable"] == true {
+            return line.child(
+                button("取消自动开启 TUN", move || s.send(Action::Tun(false)))
+                    .disabled(move || s.busy.get() || s.feedback.core_pending()),
             );
         }
     }

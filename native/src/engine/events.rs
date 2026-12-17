@@ -54,10 +54,9 @@ pub struct Status {
     pub pid: Option<u32>,
     pub system_proxy: bool,
     pub standby: bool,
+    pub mixed_ready: bool,
     #[cfg(target_os = "macos")]
     pub smart_authorized: bool,
-    #[cfg(target_os = "macos")]
-    pub smart_admin: bool,
     pub dns_guarded: bool,
     pub root: PathBuf,
     pub revision: u64,
@@ -119,12 +118,6 @@ pub enum Action {
     InstallAppUpdate(String),
     SystemProxy(bool),
     Tun(bool),
-    #[cfg(target_os = "macos")]
-    AuthorizeSmart {
-        enable_tun: bool,
-    },
-    #[cfg(target_os = "macos")]
-    RevokeSmart,
     Change(Change),
     UndoRemoval(u64),
     ForgetRemoval(u64),
@@ -189,8 +182,6 @@ pub struct Log {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CoreProgress {
-    Releasing,
-    WaitingPort { port: u16, seconds: u64 },
     Activating,
     ApplyingProxy,
 }

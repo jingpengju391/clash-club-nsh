@@ -325,6 +325,10 @@ impl State {
                 .is_some_and(|st| st.pid.is_some() && !st.standby)
         })
     }
+    pub fn mixed_available(self) -> bool {
+        self.status
+            .with(|s| s.as_ref().is_some_and(|s| s.mixed_ready))
+    }
     pub fn tun(self) -> bool {
         self.listening()
             && self
@@ -455,7 +459,7 @@ impl State {
                 }
                 self.app_update.set(state);
             }
-            Event::RestartApp => self.exit(true),
+            Event::RestartApp => self.exit(!cfg!(target_os = "macos")),
             Event::Approval(request) => {
                 if request.is_some() {
                     self.show();
@@ -492,7 +496,9 @@ impl State {
                 });
                 if self.status.with_untracked(|old| {
                     old.as_ref().is_none_or(|old| {
-                        old.revision != status.revision || old.standby != status.standby
+                        old.revision != status.revision
+                            || old.standby != status.standby
+                            || old.mixed_ready != status.mixed_ready
                     })
                 }) || profile_changed
                     || pid_changed

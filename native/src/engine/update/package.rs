@@ -1,8 +1,10 @@
 //! scripts/native.mjs ships a standalone directory, not an NSH CLI bundle.
-//! Only replace a known application tree. The updater swaps the whole tree,
-//! including any portable data or user files a user might have put there.
+//! Only replace a known application tree. On macOS the system installer owns
+//! the bundle and its privileged core. Only other platforms swap directories.
 use anyhow::{Context, Result, ensure};
-use nsh_updater::install::{Installation, Staged};
+use nsh_updater::install::Installation;
+#[cfg(not(target_os = "macos"))]
+use nsh_updater::install::Staged;
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -100,11 +102,10 @@ fn installation(exe: &Path, data: &Path) -> Result<Installation> {
     };
     entries(
         &resources,
-        &["LICENSE", "AppIcon.icns"],
+        &["LICENSE", "AppIcon.icns", "service-icons-LICENSE.md"],
         &["files", "sidecar"],
     )?;
-    let sidecars: &[&str] = if mac { &[SMART, "smart-tun"] } else { &[SMART] };
-    entries(&resources.join("sidecar"), sidecars, &[])?;
+    entries(&resources.join("sidecar"), &[SMART], &[])?;
     entries(
         &resources.join("files"),
         &[
@@ -114,7 +115,6 @@ fn installation(exe: &Path, data: &Path) -> Result<Installation> {
             "geoip.dat",
             "ASN.mmdb",
             "Model.bin",
-            "ClashPartyHelper.pkg",
         ],
         &[],
     )?;
@@ -125,6 +125,12 @@ fn installation(exe: &Path, data: &Path) -> Result<Installation> {
 pub(super) fn current(data: &Path) -> Result<(PathBuf, Installation)> {
     let exe = env::current_exe()?.canonicalize()?;
     let package = installation(&exe, data)?;
+    #[cfg(target_os = "macos")]
+    ensure!(
+        exe == Path::new("/Applications/Clash Party Native.app/Contents/MacOS/clash-party-native"),
+        "请通过 PKG 将应用安装到「应用程序」后再更新"
+    );
+    #[cfg(not(target_os = "macos"))]
     ensure!(package.can_install(), "安装目录不可写，请从发布页手动更新");
     Ok((exe, package))
 }
@@ -135,6 +141,57 @@ pub(super) fn cleanup(data: &Path) {
         && let Ok(package) = installation(&exe, data)
     {
         package.remove_leftovers();
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) struct Staged {
+    path: tempfile::TempPath,
+    metadata: fs::Metadata,
+}
+
+#[cfg(target_os = "macos")]
+impl Staged {
+    pub(super) fn prepare(path: tempfile::TempPath) -> Result<Self> {
+        let metadata = path.symlink_metadata()?;
+        ensure!(
+            metadata.is_file()
+                && std::process::Command::new("/usr/sbin/spctl")
+                    .args(["--assess", "--type", "install"])
+                    .arg(&path)
+                    .status()?
+                    .success(),
+            "macOS 未通过安装包安全检查，请从发布页核对来源和签名"
+        );
+        Ok(Self { path, metadata })
+    }
+
+    fn validate(&self) -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let now = self.path.symlink_metadata()?;
+        ensure!(
+            now.is_file()
+                && now.dev() == self.metadata.dev()
+                && now.ino() == self.metadata.ino()
+                && now.len() == self.metadata.len()
+                && now.modified()? == self.metadata.modified()?,
+            "安装包已更改，请重新下载"
+        );
+        Ok(())
+    }
+
+    pub(super) fn open(self) -> Result<()> {
+        ensure!(
+            std::process::Command::new("/usr/bin/open")
+                .args(["-a", "/System/Library/CoreServices/Installer.app"])
+                .arg(&self.path)
+                .status()?
+                .success(),
+            "无法打开 macOS 安装器"
+        );
+        // Installer reads the file after this process exits. Leave it in the OS temp directory.
+        self.path.keep()?;
+        Ok(())
     }
 }
 
@@ -150,6 +207,8 @@ impl Ready {
             current(data)?.0 == self.exe,
             "安装位置已改变，请重新检查更新"
         );
+        #[cfg(target_os = "macos")]
+        self.staged.validate()?;
         Ok(())
     }
 }
@@ -171,11 +230,27 @@ mod tests {
         fs::create_dir_all(resources.join("sidecar"))?;
         fs::create_dir_all(resources.join("files"))?;
         fs::write(resources.join("sidecar").join(SMART), b"core")?;
-        #[cfg(target_os = "macos")]
-        fs::write(resources.join("sidecar/smart-tun"), b"gate")?;
+        fs::write(resources.join("service-icons-LICENSE.md"), b"license")?;
         let exe = bin.join(EXE);
         fs::write(&exe, b"original")?;
         Ok(exe)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reject_changed_installer_before_stopping_the_core() -> Result<()> {
+        let path = tempfile::Builder::new()
+            .suffix(".pkg")
+            .tempfile()?
+            .into_temp_path();
+        let staged = Staged {
+            metadata: path.symlink_metadata()?,
+            path,
+        };
+        staged.validate()?;
+        fs::write(&staged.path, b"changed")?;
+        assert!(staged.validate().is_err());
+        Ok(())
     }
 
     #[test]
