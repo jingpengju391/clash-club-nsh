@@ -295,9 +295,10 @@ impl Service {
                 if item["useProxy"] == true && !self.mixed_available() {
                     return Err(Error::Core);
                 }
-                let dl = crate::config::subscription::Download::fetch(c, item.clone())
-                    .await
-                    .map_err(|_| Error::Network)?;
+                let dl =
+                    crate::config::subscription::Download::fetch(c, Kind::Profile, item.clone())
+                        .await
+                        .map_err(|_| Error::Network)?;
                 let mut draft = c.draft();
                 dl.apply(&mut draft, Kind::Profile)
                     .map_err(|_| Error::Validation)?;

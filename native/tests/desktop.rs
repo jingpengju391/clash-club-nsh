@@ -104,15 +104,31 @@ fn retry_remote_import(app: &mut Headless) -> Result<(), String> {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/test", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
-        for (status, body) in [
-            ("503 Service Unavailable", ""),
-            ("200 OK", "rules: ['MATCH,DIRECT']"),
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let encoded = STANDARD.encode("ss://fixture.invalid:443");
+        let profile = r#"{"proxies":[],"rules":["MATCH,DIRECT"]}"#;
+        for (status, body, expected_agent) in [
+            ("503 Service Unavailable", "", None),
+            ("200 OK", encoded.as_str(), None),
+            ("200 OK", profile, Some("Mihomo")),
+            ("200 OK", profile, Some("Second-Agent")),
         ] {
             let (mut stream, _) = listener.accept().unwrap();
+            let mut agent = None;
             for line in BufReader::new(&stream).lines() {
-                if line.unwrap().is_empty() {
+                let line = line.unwrap();
+                if line.is_empty() {
                     break;
                 }
+                if let Some(value) = line.strip_prefix("user-agent: ") {
+                    agent = Some(value.to_owned());
+                }
+            }
+            let agent = agent.unwrap();
+            if let Some(expected) = expected_agent {
+                assert_eq!(agent, expected);
+            } else {
+                assert!(agent.starts_with("mihomo.party/v"));
             }
             write!(
                 stream,
@@ -134,12 +150,46 @@ fn retry_remote_import(app: &mut Headless) -> Result<(), String> {
     app.press("保存并检查")?;
     app.wait_for("已下载并保存配置")?;
     app.wait_for_gone("role:dialog", Duration::from_secs(2))?;
-    server.join().unwrap();
     app.press("label:更多操作 下载重试")?;
+    app.press("订阅设置")?;
+    app.press("label:选择预设")?;
+    app.press("label:测试请求标识")?;
+    app.press("label:保存")?;
+    app.wait_for_gone("role:dialog", Duration::from_secs(2))?;
+    app.press("label:更新")?;
+    app.wait_for("已更新配置")?;
+    server.join().unwrap();
+    if !app.shows("删除") {
+        app.press("label:更多操作 下载重试")?;
+    }
     app.press("删除")?;
     app.wait_for("撤销")?;
     app.press("label:不再撤销")?;
     app.wait_for("还没有订阅")?;
+    Ok(())
+}
+
+fn user_agent_presets(app: &mut Headless) -> Result<(), String> {
+    app.press("label:管理 User-Agent")?;
+    app.press("label:FlClash")?;
+    app.press("label:新增 User-Agent")?;
+    app.type_text("label:预设名称", "测试请求标识")?;
+    app.type_text("label:User-Agent", "First-Agent")?;
+    app.press("label:保存")?;
+    app.wait_for_gone("role:dialog", Duration::from_secs(2))?;
+    app.press("label:测试请求标识")?;
+    app.press("label:编辑 User-Agent 测试请求标识")?;
+    assert_eq!(
+        app.screen().input_field_text("label:User-Agent")?,
+        Some("First-Agent")
+    );
+    app.type_text("label:User-Agent", "")?;
+    app.press_key("mod+a")?;
+    app.type_text("label:User-Agent", "Second-Agent")?;
+    app.press("label:保存")?;
+    app.wait_for_gone("role:dialog", Duration::from_secs(2))?;
+    app.wait_for("Second-Agent")?;
+    app.press("label:自动（Clash Party）")?;
     Ok(())
 }
 
@@ -186,6 +236,8 @@ fn native_desktop() -> Result<(), String> {
         assert_eq!(cfg.app["hideUnavailableProxies"], true);
         assert_eq!(cfg.app["core"], "mihomo-smart");
         assert_eq!(cfg.app["enableSmartOverride"], false);
+        assert_eq!(cfg.app["userAgentPreset"], "auto");
+        assert_eq!(cfg.app["userAgentPresets"][0]["value"], "Second-Agent");
         assert!(!folder.path().join("cores").exists());
         let runtime = cfg.draft().compile(&ws).unwrap();
         let providers = &runtime["proxy-providers"];
@@ -260,6 +312,7 @@ fn native_desktop() -> Result<(), String> {
     );
     app.press("label:应用设置")?;
     app.wait_for("软件更新")?;
+    user_agent_presets(&mut app)?;
     app.press("label:网络概览")?;
     app.press("取消预览")?;
     app.wait_for_gone("正在预览 · 港湾", Duration::from_secs(2))?;
@@ -271,6 +324,9 @@ fn native_desktop() -> Result<(), String> {
     app.press("认证与更新设置")?;
     app.wait_for("label:Authorization")?;
     assert_eq!(app.screen().layout("label:保存并检查")?, Some(header));
+    app.press("label:选择预设")?;
+    app.press("label:FlClash")?;
+    app.wait_for("订阅 User-Agent · FlClash")?;
     app.press("返回")?;
     app.press("订阅管理")?;
     app.wait_for("还没有订阅")?;

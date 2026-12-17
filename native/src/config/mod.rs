@@ -8,6 +8,7 @@ pub mod local;
 mod removal;
 pub(crate) use removal::Removal;
 pub mod subscription;
+pub(crate) mod user_agent;
 pub mod wireguard;
 
 use crate::storage::{Changes, Workspace, checked_id};

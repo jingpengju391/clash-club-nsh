@@ -28,6 +28,7 @@ pub(super) enum Panel {
     Detail(String, String),
     Services,
     WebDav,
+    UserAgent(Option<String>),
 }
 
 #[derive(Clone, Copy)]

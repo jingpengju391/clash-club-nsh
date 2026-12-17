@@ -14,6 +14,16 @@ pub(super) fn overlay(s: State, value: Panel) -> View {
         Panel::Detail(title, ..) => (title.clone(), 720., 510.),
         Panel::Rename(..) => ("重命名".into(), 470., 232.),
         Panel::WebDav => ("WebDAV 设置".into(), 620., 540.),
+        Panel::UserAgent(id) => (
+            if id.is_some() {
+                "编辑 User-Agent"
+            } else {
+                "新增 User-Agent"
+            }
+            .into(),
+            620.,
+            330.,
+        ),
         Panel::Add(Kind::Profile) => ("添加订阅".into(), 684., 650.),
         Panel::Add(Kind::Override) => ("添加覆写".into(), 684., 650.),
         Panel::Source(..) => ("订阅设置".into(), 760., 690.),
@@ -164,6 +174,7 @@ fn panel(s: State, panel: Panel, compact: Signal<bool>) -> View {
         Panel::Add(kind) => add(s, kind, compact),
         Panel::Aggregate(id) => aggregate::panel(s, id),
         Panel::Local(list) => local::panel(s, list),
+        Panel::UserAgent(id) => user_agents::editor(s, id),
         Panel::Edit(editor) => {
             let title = match &editor.document {
                 Document::App => "应用配置",
@@ -321,6 +332,7 @@ fn source(s: State, kind: Kind, id: String) -> View {
     let address = field_value("url");
     let auth = field_value("authToken");
     let agent = field_value("userAgent");
+    let agent_preset = field_value("userAgentPreset");
     let identity = field_value("ageSecretKey");
     let via = signal(item["useProxy"] == true);
     let update = signal(item["autoUpdate"] == true);
@@ -352,7 +364,8 @@ fn source(s: State, kind: Kind, id: String) -> View {
             return;
         };
         let patch = json!({"url":address.get_untracked().trim(),"authToken":auth.get_untracked(),"ageSecretKey":identity.get_untracked(),
-            "userAgent":agent.get_untracked(),"interval":mins,"updateTimeout":secs,"autoUpdate":update.get_untracked(),
+            "userAgent":agent.get_untracked().trim(),"userAgentPreset":agent_preset.get_untracked(),
+            "interval":mins,"updateTimeout":secs,"autoUpdate":update.get_untracked(),
             "useProxy":via.get_untracked(),"allowFixedInterval":fixed.get_untracked()});
         s.change(Change::Source(kind, id.clone(), status.revision, patch))
     };
@@ -365,17 +378,8 @@ fn source(s: State, kind: Kind, id: String) -> View {
                 .child(
                     section("来源与认证")
                         .child(field("配置地址", "https://…", address, true))
-                        .child(
-                            row()
-                                .child(
-                                    field("Authorization", "可选，完整请求头的值", auth, true)
-                                        .flex_1(),
-                                )
-                                .child(
-                                    field("User-Agent", "留空使用应用默认值", agent, false)
-                                        .flex_1(),
-                                ),
-                        )
+                        .child(field("Authorization", "可选，完整请求头的值", auth, true))
+                        .child(user_agents::source_field(s, agent_preset, agent))
                         .child(when(
                             move || kind == Kind::Profile,
                             move || field("age 私钥", "可选，多个密钥用逗号分隔", identity, true),
@@ -458,6 +462,7 @@ fn add(s: State, kind: Kind, compact: Signal<bool>) -> View {
     let address = signal(String::new());
     let auth = blank();
     let agent = blank();
+    let agent_preset = blank();
     let identity = blank();
     let advanced = signal(false);
     effect(move || compact.set(remote.get() && !advanced.get()));
@@ -492,6 +497,9 @@ fn add(s: State, kind: Kind, compact: Signal<bool>) -> View {
             item["url"] = json!(url.trim());
             if !agent.get_untracked().trim().is_empty() {
                 item["userAgent"] = json!(agent.get_untracked().trim());
+            }
+            if !agent_preset.with_untracked(String::is_empty) {
+                item["userAgentPreset"] = json!(agent_preset.get_untracked());
             }
             if !auth.get_untracked().is_empty() {
                 item["authToken"] = json!(auth.get_untracked())
@@ -590,27 +598,17 @@ fn add(s: State, kind: Kind, compact: Signal<bool>) -> View {
                                     move || {
                                         view()
                                             .gap_3()
-                                            .child(
-                                                row()
-                                                    .child(
-                                                        field(
-                                                            "Authorization",
-                                                            "可选，完整请求头的值",
-                                                            auth,
-                                                            true,
-                                                        )
-                                                        .flex_1(),
-                                                    )
-                                                    .child(
-                                                        field(
-                                                            "User-Agent",
-                                                            "可选，留空使用默认值",
-                                                            agent,
-                                                            false,
-                                                        )
-                                                        .flex_1(),
-                                                    ),
-                                            )
+                                            .child(field(
+                                                "Authorization",
+                                                "可选，完整请求头的值",
+                                                auth,
+                                                true,
+                                            ))
+                                            .child(user_agents::source_field(
+                                                s,
+                                                agent_preset,
+                                                agent,
+                                            ))
                                             .child(when(
                                                 move || profile,
                                                 move || {

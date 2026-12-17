@@ -1,9 +1,10 @@
-use super::{Catalog, Document, Draft, Kind, string};
+use super::{Catalog, Document, Draft, Kind, string, user_agent};
 use crate::storage::DOCUMENT_LIMIT;
 use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::StreamExt;
 use reqwest::{
-    Client, Response,
+    Client, RequestBuilder, Response,
     header::{AUTHORIZATION, HeaderMap, USER_AGENT},
 };
 use serde_json::{Value, json};
@@ -73,6 +74,47 @@ pub struct Download {
     pub text: String,
 }
 
+async fn fetch_text(request: RequestBuilder) -> Result<(HeaderMap, String)> {
+    let response = request
+        .send()
+        .await
+        .map_err(|e| e.without_url())
+        .context("订阅下载失败")?;
+    let headers = response.headers().clone();
+    let text = String::from_utf8(read_body(response, DOCUMENT_LIMIT).await?)
+        .context("订阅不是 UTF-8 文本")?;
+    Ok((headers, text))
+}
+
+fn is_encoded_proxy_list(text: &str) -> bool {
+    let Ok(bytes) = STANDARD.decode(text.trim_start_matches('\u{feff}').trim()) else {
+        return false;
+    };
+    let Ok(decoded) = std::str::from_utf8(&bytes) else {
+        return false;
+    };
+    decoded
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .is_some_and(|line| {
+            line.trim().split_once("://").is_some_and(|(scheme, _)| {
+                matches!(
+                    scheme,
+                    "ss" | "ssr"
+                        | "vmess"
+                        | "vless"
+                        | "trojan"
+                        | "hysteria"
+                        | "hysteria2"
+                        | "hy2"
+                        | "tuic"
+                        | "wireguard"
+                        | "wg"
+                )
+            })
+        })
+}
+
 fn header(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
         .get(name)
@@ -126,7 +168,7 @@ pub fn schedule(item: &Value) -> Option<i64> {
 }
 
 impl Download {
-    pub async fn fetch(c: &Catalog, mut item: Value) -> Result<Self> {
+    pub async fn fetch(c: &Catalog, kind: Kind, mut item: Value) -> Result<Self> {
         let url = parse_url(string(&item, "url"))?;
         let ms = item["updateTimeout"]
             .as_u64()
@@ -134,9 +176,10 @@ impl Download {
             .map(|n| n.min(300) * 1000)
             .or_else(|| c.app["subscriptionTimeout"].as_u64())
             .unwrap_or(30000);
+        let timeout = Duration::from_millis(ms.clamp(1000, 300_000));
         let mut builder = Client::builder()
             .no_proxy()
-            .timeout(Duration::from_millis(ms.clamp(1000, 300_000)))
+            .timeout(timeout)
             .redirect(reqwest::redirect::Policy::limited(5));
         if item["useProxy"] == true {
             let port = c.control["mixed-port"]
@@ -145,26 +188,27 @@ impl Download {
                 .context("请先启用混合端口")?;
             builder = builder.proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{port}"))?);
         }
-        let agent = [string(&item, "userAgent"), string(&c.app, "userAgent")]
-            .into_iter()
-            .find(|s| !s.is_empty())
-            .unwrap_or(concat!(
-                "mihomo.party/v",
-                env!("CLASH_CLUB_VERSION"),
-                " (clash.meta)"
-            ));
-        let mut request = builder.build()?.get(url.clone()).header(USER_AGENT, agent);
-        if let Some(token) = item["authToken"].as_str().filter(|s| !s.is_empty()) {
-            request = request.header(AUTHORIZATION, token);
+        let custom_agent = user_agent::effective(c, &item);
+        let client = builder.build()?;
+        let request = |agent| {
+            let mut request = client.get(url.clone()).header(USER_AGENT, agent);
+            if let Some(token) = item["authToken"].as_str().filter(|s| !s.is_empty()) {
+                request = request.header(AUTHORIZATION, token);
+            }
+            request
+        };
+        let started = tokio::time::Instant::now();
+        let (mut headers, mut text) = fetch_text(request(
+            custom_agent.as_deref().unwrap_or(user_agent::DEFAULT),
+        ))
+        .await?;
+        // Some providers serve node links for the Party UA and full profiles for Mihomo.
+        if kind == Kind::Profile && custom_agent.is_none() && is_encoded_proxy_list(&text) {
+            let remaining = timeout.saturating_sub(started.elapsed());
+            ensure!(!remaining.is_zero(), "订阅下载超时");
+            (headers, text) = fetch_text(request("Mihomo").timeout(remaining)).await?;
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|e| e.without_url())
-            .context("订阅下载失败")?;
-        read_metadata(&mut item, response.headers());
-        let text = String::from_utf8(read_body(response, DOCUMENT_LIMIT).await?)
-            .context("订阅不是 UTF-8 文本")?;
+        read_metadata(&mut item, &headers);
         if string(&item, "name").trim().is_empty() {
             item["name"] = json!(url.host_str().unwrap_or("订阅"))
         }
@@ -240,11 +284,14 @@ mod tests {
             client.write_all(b"HTTP/1.1 200 OK\r\nProfile-Update-Interval: 6\r\nConnection: close\r\n\r\nproxies: []\nrules: ['MATCH,DIRECT']\n").await.unwrap();
         });
         let item = json!({"url":url,"name":"local test"});
-        let d = Download::fetch(&draft.catalog, item.clone()).await?;
+        let d = Download::fetch(&draft.catalog, Kind::Profile, item.clone()).await?;
         assert_eq!(d.item["interval"], 360);
         d.apply(&mut draft, Kind::Profile)?;
         task.await?;
-        let err = Download::fetch(&draft.catalog, item).await.err().unwrap();
+        let err = Download::fetch(&draft.catalog, Kind::Profile, item)
+            .await
+            .err()
+            .unwrap();
         assert!(!format!("{err:#}").contains("private"));
         Ok(())
     }

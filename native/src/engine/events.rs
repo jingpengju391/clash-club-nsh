@@ -73,6 +73,11 @@ pub struct Editor {
 pub enum Change {
     Set(Value),
     Settings(Value),
+    UserAgentPreset {
+        id: Option<String>,
+        name: String,
+        value: String,
+    },
     SelectProfile(String),
     Add(Kind, Value, String),
     Aggregate {

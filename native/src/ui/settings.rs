@@ -617,6 +617,7 @@ fn settings(s: State) -> View {
             .child(flag(s,"切换节点时关闭连接","让已有连接重新选择出口","autoCloseConnection",true))
             .child(when(move || s.config().is_some_and(|c| c.app["autoCloseConnection"] == true),
                 move || flag(s,"仅关闭对应代理组的连接","关闭此项时，切换节点会断开所有连接。","autoCloseConnectionOnlyGroup",true))))
+        .child(user_agents::settings(s))
         .child(updates(s))
         .child(mcp::settings(s))
         .child(section("数据与备份")

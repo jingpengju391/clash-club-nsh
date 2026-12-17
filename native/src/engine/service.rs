@@ -950,7 +950,7 @@ impl Service {
         let tx = self.download_tx.clone();
         let c = self.catalog.clone();
         tokio::spawn(async move {
-            let result = Download::fetch(&c, item.clone()).await;
+            let result = Download::fetch(&c, kind, item.clone()).await;
             let _ = tx
                 .send(Fetched {
                     kind,
@@ -1181,6 +1181,10 @@ impl Service {
                 .any(|k| patch.get(k).is_some());
                 merge_settings(&mut d.catalog.app, patch)?;
             }
+            Change::UserAgentPreset { id, name, value } => {
+                crate::config::user_agent::save(&mut d.catalog.app, id.as_deref(), &name, &value)?;
+                reload = false;
+            }
             Change::SelectProfile(id) => {
                 d.catalog.item(Kind::Profile, &id)?;
                 d.catalog.profiles["current"] = json!(id);
@@ -1235,6 +1239,7 @@ impl Service {
                     "allowFixedInterval",
                     "autoUpdate",
                     "userAgent",
+                    "userAgentPreset",
                     "useProxy",
                 ] {
                     if let Some(value) = settings.get(k) {

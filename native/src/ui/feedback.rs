@@ -43,6 +43,7 @@ impl Intent {
                 | Change::Rename(..)
                 | Change::Source(..)
                 | Change::Aggregate { .. }
+                | Change::UserAgentPreset { .. }
                 | Change::WireGuard { .. },
             ) => Self::Save,
             A::Change(Change::Settings(p)) if p.get("webdavUrl").is_some() => Self::Save,
