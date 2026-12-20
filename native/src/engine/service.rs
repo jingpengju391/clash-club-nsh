@@ -2245,7 +2245,7 @@ impl Service {
                 let _ = run_delays(rpc, &names, &url, ms, &mut pending, &tx, Event::Delay).await;
             }
             stream::iter(names.into_iter().filter(|name| pending.remove(name)))
-                .for_each_concurrent(8, |name| {
+                .for_each_concurrent(DELAY_CONCURRENCY, |name| {
                     let tx = tx.clone();
                     let api = &api;
                     let url = &url;
@@ -2261,6 +2261,8 @@ impl Service {
     }
 }
 
+const DELAY_CONCURRENCY: usize = 32;
+
 async fn run_delays(
     rpc: &super::process::rpc::Rpc,
     names: &[String],
@@ -2274,7 +2276,7 @@ async fn run_delays(
     let mut feed = rpc
         .subscribe(
             "delay.run",
-            json!({"proxies":names,"url":url,"timeout":ms,"concurrency":8}),
+            json!({"proxies":names,"url":url,"timeout":ms,"concurrency":DELAY_CONCURRENCY}),
         )
         .await?;
     while !pending.is_empty() {
