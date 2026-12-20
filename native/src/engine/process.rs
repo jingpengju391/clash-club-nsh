@@ -234,8 +234,16 @@ impl Process {
         cfg: &Value,
         mixed: MixedPort,
     ) -> Result<()> {
+        let previous = self.faults.clone();
         self.api.patch(patch.clone()).await?;
-        self.verify_runtime(cfg, mixed, Some(&patch)).await
+        self.verify_runtime(cfg, mixed, Some(&patch)).await?;
+        if patch.get("allowLan").is_some() || patch.get("bindAddress").is_some() {
+            ensure!(
+                self.faults.iter().all(|fault| previous.contains(fault)),
+                "局域网设置导致监听失败"
+            );
+        }
+        Ok(())
     }
 
     pub(super) async fn save_selections(&mut self) -> Result<()> {
@@ -328,7 +336,12 @@ impl Process {
         self.selection_seq = current["seq"].as_u64().unwrap_or_default();
         if let Some(fields) = patch.and_then(Value::as_object) {
             for (key, value) in fields {
-                ensure!(current[key] == *value, "内核未应用 {key}");
+                let matches = if let Some(links) = value.as_object().filter(|_| key == "geoxUrl") {
+                    links.iter().all(|(kind, url)| current[key][kind] == *url)
+                } else {
+                    current[key] == *value
+                };
+                ensure!(matches, "内核未应用 {key}");
             }
         }
         if cfg["tun"]["enable"] == true && (self.faulty("tun") || current["tun"]["enable"] != true)
@@ -526,11 +539,35 @@ fn general_patch(mut previous: Value, next: &Value) -> Option<Value> {
         ("ipv6", "ipv6"),
         ("tcp-concurrent", "tcpConcurrent"),
         ("unified-delay", "unifiedDelay"),
+        ("find-process-mode", "findProcessMode"),
+        ("allow-lan", "allowLan"),
+        ("bind-address", "bindAddress"),
+        ("lan-allowed-ips", "lanAllowedIps"),
+        ("lan-disallowed-ips", "lanDisallowedIps"),
+        ("geo-auto-update", "geoAutoUpdate"),
+        ("geo-update-interval", "geoUpdateInterval"),
     ] {
         if previous[key] != next[key] && !next[key].is_null() {
             patch[field] = next[key].clone();
             previous[key] = next[key].clone();
         }
+    }
+    // URL patches merge into the active set. A removed key requires applying
+    // the full configuration to recover the corresponding built-in default.
+    if previous["geox-url"] != next["geox-url"] {
+        let links = next["geox-url"].as_object()?;
+        if links.is_empty()
+            || links.iter().any(|(key, url)| {
+                !matches!(key.as_str(), "mmdb" | "asn" | "geosite") || !url.is_string()
+            })
+            || previous["geox-url"]
+                .as_object()
+                .is_some_and(|old| old.keys().any(|key| !links.contains_key(key)))
+        {
+            return None;
+        }
+        patch["geoxUrl"] = next["geox-url"].clone();
+        previous["geox-url"] = next["geox-url"].clone();
     }
     (previous == *next && patch != json!({})).then_some(patch)
 }
@@ -538,6 +575,52 @@ fn general_patch(mut previous: Value, next: &Value) -> Option<Value> {
 #[cfg(test)]
 mod patch_tests {
     use super::*;
+    #[test]
+    fn patch_resets_and_unknown_settings_fall_back_to_apply() {
+        let old = json!({"geox-url":{"mmdb":"a","geosite":"b"},"allow-lan":false});
+        for next in [
+            json!({"geox-url":{"mmdb":"a"},"allow-lan":false}),
+            json!({"geox-url":{"mmdb":"a","geosite":"b","geoip":"c"},"allow-lan":false}),
+            json!({"geox-url":{"mmdb":"a","geosite":"b"},"allow-lan":null}),
+        ] {
+            assert!(general_patch(old.clone(), &next).is_none());
+        }
+        for key in [
+            "secret",
+            "authentication",
+            "mixed-port",
+            "external-controller",
+            "rules",
+        ] {
+            let mut next = old.clone();
+            next[key] = json!("changed");
+            assert!(general_patch(old.clone(), &next).is_none());
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires prepared Concord sidecar"]
+    async fn loopback_patch_verifies_process_lookup_lan_and_partial_geo_urls() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (mut process, _) =
+            crate::engine::loopback::start(tmp.path(), json!({"rules":["MATCH,DIRECT"]})).await?;
+        let mut cfg = crate::config::parse(&fs::read_to_string(process.files.config())?)?;
+        cfg["find-process-mode"] = json!("always");
+        cfg["bind-address"] = json!("127.0.0.1");
+        cfg["lan-allowed-ips"] = json!(["127.0.0.1/32"]);
+        cfg["lan-disallowed-ips"] = json!(["192.0.2.0/24"]);
+        cfg["geo-auto-update"] = json!(false);
+        cfg["geo-update-interval"] = json!(48);
+        cfg["geox-url"] = json!({"geosite":"http://127.0.0.1:1/site"});
+        let patch = process.patch_for(&cfg).unwrap();
+        assert_eq!(patch.as_object().unwrap().len(), 7);
+        process
+            .patch_verified(patch, &cfg, MixedPort::Required)
+            .await?;
+        assert!(process.mixed_ready);
+        process.stop().await
+    }
+
     #[test]
     fn patch_requires_only_general_changes() {
         let old = json!({"mode":"rule","rules":["MATCH,A"]});
