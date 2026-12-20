@@ -234,7 +234,7 @@ cargo test --release --locked --manifest-path native/Cargo.toml --test telemetry
 
 负载测试覆盖回退到定时快照的场景，在同一批合成快照上轮换测量三条处理路径。连接页解析完整明细，概览和后台只提取统计字段并记录流量，关闭流量记录的概览只读取汇总和连接数。前两条路径会校验各域名和各时间段的结果一致。耗时含解析、相应的聚合和定期 SQLite 写入、释放临时对象，不含生成数据、网络、内核、窗口渲染或最后的报表查询。
 
-准备好内核资源后，可在隔离环境运行以下回环测试。它们用合成配置验证私有 IPC、连接统计、代理组、日志、资源更新、订阅、规则、诊断和 [MCP 工具](../docs/mcp.md)。将 `CLASH_CLUB_RESOURCES` 指向待测资源根目录，其中应有 `sidecar/concord`。其他默认跳过的测试可能访问公网，请按名称选择。
+准备好内核资源后，可在隔离环境运行以下回环测试。它们用合成配置验证私有 IPC、连接统计、代理组、日志、资源更新、订阅、规则、诊断和 [MCP 工具](../docs/mcp.md)。TUN 开关测试在内核处于 `configured` 状态时回读设备名和开关状态，不启动监听器或创建真实网卡。将 `CLASH_CLUB_RESOURCES` 指向待测资源根目录，其中应有 `sidecar/concord`。其他默认跳过的测试可能访问公网，请按名称选择。
 
 ```sh
 CLASH_CLUB_RESOURCES="$PWD/extra" cargo test --locked --manifest-path native/Cargo.toml --lib -- --ignored loopback mixed_port_conflict

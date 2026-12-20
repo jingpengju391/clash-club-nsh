@@ -655,6 +655,43 @@ mod patch_tests {
         Ok(())
     }
 
+    #[tokio::test]
+    #[ignore = "requires prepared Concord sidecar"]
+    async fn loopback_tun_intent_round_trips_before_listeners_start() -> Result<()> {
+        // A configured, never-started engine accepts TUN changes without opening a device.
+        let isolated = Inspector::isolated(core::binary(&crate::storage::assets()?)?).await?;
+        let config = json!({
+            "mixed-port":0, "allow-lan":false, "dns":{"enable":false},
+            "tun":{"enable":false,"auto-route":false,"auto-redirect":false},
+            "find-process-mode":"off", "rules":["MATCH,REJECT"]
+        });
+        atomic_write(
+            &isolated.dir.join("config.yaml"),
+            &serde_json::to_vec(&config)?,
+        )?;
+        let rpc = &isolated.rpc;
+        rpc.call("config.apply", json!({})).await?;
+        let device = json!("club-test0");
+        let mut seq = None;
+        for enable in [false, true, false] {
+            if seq.is_some() {
+                switch_tun(rpc, enable, &device).await?;
+            }
+            let state = rpc.subscribe("engine.state", json!({})).await?;
+            assert_eq!(state.snapshot["state"], "configured");
+            let general = rpc.call("config.general", json!({})).await?;
+            assert_eq!(general["tun"]["enable"], enable);
+            assert_eq!(general["tun"]["autoRoute"], false);
+            let current = general["seq"].as_u64().context("missing change sequence")?;
+            if let Some(previous) = seq {
+                assert!(current > previous);
+                assert_eq!(general["tun"]["device"], device);
+            }
+            seq = Some(current);
+        }
+        Ok(())
+    }
+
     #[test]
     fn tun_fast_path_requires_the_same_device_and_routes() {
         let old = json!({"tun":{"enable":false,"device":"utun","route-exclude-address":[]}});
