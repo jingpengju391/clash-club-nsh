@@ -7,6 +7,7 @@ mod forms;
 mod library;
 mod local;
 mod mcp;
+mod mesh;
 mod overview;
 mod portrait;
 mod proxies;

@@ -8,6 +8,7 @@ mod logs;
 mod loopback;
 pub mod maintenance;
 mod mcp;
+pub mod mesh;
 pub mod portrait;
 pub mod probe;
 pub mod process;

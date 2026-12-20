@@ -2608,3 +2608,16 @@ fn sunset_service_order_updates_the_fixed_dashboard_and_survives_reopening() -> 
     assert!(!app.shows(added));
     Ok(())
 }
+
+#[test]
+fn mesh_enabling_requires_local_confirmation() -> Result<(), String> {
+    let mut app = fixture(1120., 900.);
+    app.wait_for("停止内核")?;
+    app.press("label:内核设置 >> nth=0")?;
+    app.wait_for("Tailscale 组网")?;
+    app.press("label:启用组网 >> nth=0")?;
+    app.wait_for("启用 Tailscale")?;
+    app.press("label:返回 >> nth=0")?;
+    app.wait_for("刷新组网状态")?;
+    Ok(())
+}

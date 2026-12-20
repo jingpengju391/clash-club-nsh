@@ -16,6 +16,7 @@ pub enum Sample {
     Speed(u64, Speed),
     Totals(u64, Summary, serde_json::Value),
     Dns(u64, super::diagnostics::DnsBatch),
+    Mesh(u64, super::mesh::Status),
 }
 
 #[derive(Default)]
@@ -32,6 +33,7 @@ struct Selection {
     speed: bool,
     native: bool,
     dns: bool,
+    mesh: bool,
 }
 
 impl Selection {
@@ -46,6 +48,7 @@ impl Selection {
             speed: page.is_some() || tray,
             native: false,
             dns: false,
+            mesh: false,
         }
     }
 }
@@ -81,6 +84,8 @@ impl Streams {
     ) {
         let mut selection = Selection::for_view(page, record, tray);
         selection.native = native;
+        selection.mesh =
+            page == Some(Page::Core) && api.rpc.as_ref().is_some_and(|r| r.supports("mesh.watch"));
         if native {
             selection.interval = page.map(|_| 1000);
             selection.dns = matches!(page, Some(Page::Dns | Page::Connections))
@@ -90,6 +95,24 @@ impl Streams {
             return;
         }
         self.stop();
+        if selection.mesh {
+            let generation = self.generation;
+            let rpc = api.rpc.clone().unwrap();
+            let tx = tx.clone();
+            self.tasks.push(tokio::spawn(async move {
+                while !tx.is_closed() {
+                    let _ = super::mesh::watch(&rpc, &tx, generation).await;
+                    if tx
+                        .send(Sample::Mesh(generation, Default::default()))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                    sleep(Duration::from_secs(2)).await;
+                }
+            }));
+        }
         let mut paths = vec![];
         if native {
             let generation = self.generation;
@@ -244,6 +267,7 @@ async fn listen(
 impl Sample {
     pub fn ui(self, generation: u64) -> Option<Event> {
         match self {
+            Self::Mesh(g, status) if g == generation => Some(Event::Mesh(status)),
             Self::Dns(g, line) if g == generation => Some(Event::DnsActivity(line)),
             Self::Speed(g, v) if g == generation => Some(Event::Speed(v)),
             _ => None,
@@ -372,6 +396,7 @@ mod tests {
 
     #[test]
     fn old_streams_cannot_update_the_new_view() {
+        assert!(Sample::Mesh(1, Default::default()).ui(2).is_none());
         assert!(Sample::Dns(1, Default::default()).ui(2).is_none());
         assert!(Sample::Speed(1, Speed::default()).ui(2).is_none());
         assert!(Sample::Snapshot(1, Bytes::new()).ui(2).is_none());

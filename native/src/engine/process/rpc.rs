@@ -236,6 +236,77 @@ async fn dispatch(
 mod tests {
     use super::*;
     #[tokio::test]
+    async fn mesh_commands_recheck_status_and_use_an_address_for_the_exit() -> Result<()> {
+        use crate::engine::{
+            events::Event,
+            mesh::{Request, Status},
+        };
+        let (io, mut peer) = tokio::io::duplex(8192);
+        let (rpc, task) = Rpc::connect(io);
+        let connected = json!({"network":"tailscale","state":"running","peers":[
+            {"id":"id1","addrs":["100.64.0.44"],"exitOption":true,"online":true}
+        ]});
+        let target = Status::parse(&connected).peers[0].target.clone();
+        let network = json!({"network":"tailscale"});
+        let server = async move {
+            for (method, params, answer) in [
+                (
+                    "mesh.status",
+                    network.clone(),
+                    json!({"state":"needsLogin","login":{"state":"failed"}}),
+                ),
+                ("mesh.login", network.clone(), json!({})),
+                ("mesh.status", network.clone(), connected.clone()),
+                (
+                    "mesh.ping",
+                    json!({"network":"tailscale","addr":"100.64.0.44","timeoutMs":5000}),
+                    json!({"path":"direct","latencyUs":1500}),
+                ),
+                ("mesh.status", network.clone(), connected.clone()),
+                (
+                    "mesh.setExitNode",
+                    json!({"network":"tailscale","exitNode":"100.64.0.44"}),
+                    json!({}),
+                ),
+                ("mesh.status", network.clone(), connected.clone()),
+                (
+                    "mesh.setExitNode",
+                    json!({"network":"tailscale","exitNode":""}),
+                    json!({}),
+                ),
+                ("mesh.status", network.clone(), connected),
+                ("mesh.logout", network, json!({})),
+            ] {
+                let req: Value = serde_json::from_slice(&read_frame(&mut peer).await?)?;
+                assert_eq!(req["method"], method);
+                assert_eq!(req["params"], params);
+                write_frame(
+                    &mut peer,
+                    &serde_json::to_vec(&json!({"id":req["id"],"result":answer}))?,
+                )
+                .await?;
+            }
+            anyhow::Ok(())
+        };
+        let client = async {
+            Request::Login.run(&rpc).await?;
+            assert!(
+                matches!(Request::Ping(target.clone()).run(&rpc).await?,Event::Notice(text) if text.contains("1.50 ms"))
+            );
+            Request::SetExit(Some(target)).run(&rpc).await?;
+            Request::SetExit(None).run(&rpc).await?;
+            Request::Logout.run(&rpc).await?;
+            anyhow::Ok(())
+        };
+        timeout(Duration::from_secs(2), async {
+            tokio::try_join!(server, client)
+        })
+        .await??;
+        task.await?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn interrupted_watch_retries_after_failed_resync() -> Result<()> {
         use crate::engine::live::Live;
         let (io, mut peer) = tokio::io::duplex(8192);

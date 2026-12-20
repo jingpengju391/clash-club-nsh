@@ -375,6 +375,7 @@ fn core(s: State) -> View {
                     )
                 },
             ))
+            .child(mesh::settings(s))
             .child(when(move || s.running(), move || maintenance(s)))
             .child(smart_settings(s))
             .child(

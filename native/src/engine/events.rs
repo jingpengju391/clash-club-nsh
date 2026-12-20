@@ -214,6 +214,8 @@ pub enum Event {
     Preflight(String),
     ProfilePreview(u64, String),
     Detail(String, String),
+    Mesh(super::mesh::Status),
+    MeshLogin(String),
     DnsActivity(super::diagnostics::DnsBatch),
     Connections(Arc<Connections>),
     Speed(Speed),

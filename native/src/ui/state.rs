@@ -62,6 +62,7 @@ pub(crate) struct State {
     pub speed: Signal<Speed>,
     pub summary: Signal<Summary>,
     pub diagnostics: Signal<Vec<String>>,
+    pub mesh: Signal<crate::engine::mesh::Status>,
     pub preflight: Signal<String>,
     pub preview_serial: Signal<u64>,
     pub profile_preview: Signal<String>,
@@ -128,6 +129,7 @@ impl State {
             speed: live(Speed::default()),
             summary: signal(Summary::default()),
             diagnostics: signal(vec![]),
+            mesh: signal(Default::default()),
             preflight: signal(String::new()),
             preview_serial: signal(0),
             profile_preview: signal(String::new()),
@@ -249,6 +251,7 @@ impl State {
 
     pub fn discard_page_data(self) {
         self.paused.set(false);
+        self.mesh.set(Default::default());
         self.dns_activity.set(DnsIndex::default());
         self.diagnostics.set(vec![]);
         match self.page.get_untracked() {
@@ -542,6 +545,7 @@ impl State {
                 }
                 // Concord's totals and speed samples belong to one core process.
                 if pid_changed || status.pid.is_none() {
+                    self.mesh.set(Default::default());
                     self.speed.set(Speed::default());
                     self.summary.set(Summary::default());
                     self.dns_activity.set(DnsIndex::default());
@@ -581,6 +585,30 @@ impl State {
                 }
             }
             Event::Detail(title, text) => self.panel.set(Some(Panel::Detail(title, text))),
+            Event::Mesh(status) => {
+                if self.viewing(Page::Core) && self.running() {
+                    self.mesh.set(status);
+                }
+            }
+            Event::MeshLogin(raw) => {
+                if self.viewing(Page::Core)
+                    && self.running()
+                    && self.panel.with_untracked(Option::is_none)
+                {
+                    let Some(url) = self
+                        .config()
+                        .and_then(|c| crate::engine::mesh::login_url(&raw, &c.control))
+                    else {
+                        self.error("登录地址不属于可信的 HTTPS 控制服务器".into());
+                        return;
+                    };
+                    spawn(async move {
+                        if !open_url(url).await {
+                            self.error("无法打开登录页，请检查默认浏览器".into());
+                        }
+                    });
+                }
+            }
             Event::Diagnostics(lines) => {
                 if self.viewing(Page::Core) {
                     self.diagnostics.set(lines);

@@ -339,7 +339,7 @@ impl Service {
                             Err(anyhow::anyhow!("探测期间已切换代理，请重新探测"))
                         }
                         Ok(event)=>{
-                            if job.origin==self.page || !matches!(event,Event::Detail(..)) {
+                            if job.origin==self.page || !matches!(event,Event::Detail(..) | Event::Mesh(_) | Event::MeshLogin(_)) {
                                 self.emit(event).await;
                             }
                             Ok(())
@@ -658,6 +658,10 @@ impl Service {
         let generation = self.streams.generation;
         let record = self.catalog.app["enableTrafficLogger"] == true;
         let (event, result) = match sample {
+            Sample::Mesh(g, status) if g == generation && self.page == Some(Page::Core) => {
+                self.emit(Event::Mesh(status)).await;
+                return;
+            }
             Sample::Totals(g, mut summary, detail) if g == generation => {
                 if !detail["connections"].is_object() {
                     // The page or subscription may have changed while the sample was queued.
