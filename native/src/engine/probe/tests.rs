@@ -108,7 +108,7 @@ async fn expanding_the_dashboard_shares_four_probe_slots() -> Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "requires the prepared Smart sidecar and public service connectivity"]
+#[ignore = "requires the prepared Concord sidecar and public service connectivity"]
 async fn isolated_service_routes() -> Result<()> {
     use crate::{
         config::Catalog,

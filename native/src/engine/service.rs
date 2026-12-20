@@ -1216,9 +1216,9 @@ impl Service {
                         self.status().await;
                         self.refresh_preview().await;
                         let message = if self.process.is_some() {
-                            "切换内核失败，配置已回滚"
+                            "切换工作目录失败，配置已回滚"
                         } else {
-                            "切换内核失败，配置已回滚，旧内核未能重启"
+                            "切换工作目录失败，配置已回滚，但内核未能在原目录重启"
                         };
                         return Err(e.context(message));
                     }
@@ -1925,7 +1925,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires the prepared Smart sidecar, only uses ephemeral loopback ports"]
+    #[ignore = "requires the prepared Concord sidecar, only uses ephemeral loopback ports"]
     async fn mixed_port_conflict_keeps_other_listeners_and_selected_node() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let ws = Workspace::open(tmp.path().to_owned())?;
