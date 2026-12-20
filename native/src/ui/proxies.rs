@@ -189,6 +189,7 @@ fn members(
     order: &str,
     hide: bool,
     results: &HashMap<String, u32>,
+    testing: &state::DelayProgress,
 ) -> Vec<String> {
     let Some(value) = proxies.proxies.get(group) else {
         return vec![];
@@ -200,6 +201,7 @@ fn members(
         .filter(|name| q.is_empty() || name.to_lowercase().contains(&q))
         .filter(|name| {
             !hide
+                || testing.pending.contains(*name)
                 || proxies
                     .proxies
                     .get(*name)
@@ -209,11 +211,9 @@ fn members(
         .cloned()
         .collect();
     match order {
-        "delay" => list.sort_by_cached_key(|name| {
-            delay(proxies, results, name)
-                .filter(|x| *x != 0)
-                .unwrap_or(u32::MAX)
-        }),
+        "delay" => {
+            list.sort_by_cached_key(|name| testing.sort_key(name, delay(proxies, results, name)))
+        }
         "name" => list.sort_by_cached_key(|name| name.to_lowercase()),
         _ => {}
     }
@@ -293,13 +293,22 @@ impl Layout {
                 } else {
                     String::new()
                 };
-                // Reorder once at the end of a batch. Individual timings bind
-                // directly to visible cells and do not rebuild the entire list.
-                let select = |d: &HashMap<_, _>| members(&model, &group, &query, order, hide, d);
-                let nodes = if (hide || order == "delay") && !s.testing.get() {
-                    s.delays.with(select)
+                let nodes = if hide || order == "delay" {
+                    s.testing_nodes.with(|testing| {
+                        s.delays.with(|results| {
+                            members(&model, &group, &query, order, hide, results, testing)
+                        })
+                    })
                 } else {
-                    s.delays.with_untracked(select)
+                    members(
+                        &model,
+                        &group,
+                        &query,
+                        order,
+                        hide,
+                        &HashMap::new(),
+                        &Default::default(),
+                    )
                 };
                 if searching && nodes.is_empty() && !group_matches {
                     continue;
@@ -639,6 +648,11 @@ fn node(
         })
     });
     let details = name.clone();
+    let testing_name = name.clone();
+    let waiting = computed(move || {
+        s.testing_nodes
+            .with(|nodes| nodes.pending.contains(&testing_name))
+    });
     let ms = name.clone();
     let duration = computed(move || s.groups.with(|g| s.delays.with(|d| delay(g, d, &ms))));
     let channel = group.to_owned();
@@ -800,29 +814,33 @@ fn node(
         .items_center()
         .justify_end()
         .hover(|h| h.border_color(selected_edge()))
-        .child(
-            secondary(move || match duration.get() {
-                Some(0) => "超时".into(),
-                Some(n) => n.to_string(),
-                None => "测试".into(),
-            })
-            .font_weight(FontWeight::MEDIUM)
-            .transition_colors()
-            .duration(transitions::RESPONSE)
-            .text_color(move || {
-                if solid() {
-                    on_primary()
-                } else {
-                    match duration.get() {
-                        Some(0) => danger(),
-                        Some(_) => good(),
-                        None => accent(),
-                    }
-                }
-            }),
-        )
+        .child(when(move || waiting.get(), move || spinner(solid())))
         .child(when(
-            move || duration.get().is_some_and(|d| d > 0),
+            move || !waiting.get(),
+            move || {
+                secondary(move || match duration.get() {
+                    Some(0) => "超时".into(),
+                    Some(n) => n.to_string(),
+                    None => "测试".into(),
+                })
+                .font_weight(FontWeight::MEDIUM)
+                .transition_colors()
+                .duration(transitions::RESPONSE)
+                .text_color(move || {
+                    if solid() {
+                        on_primary()
+                    } else {
+                        match duration.get() {
+                            Some(0) => danger(),
+                            Some(_) => good(),
+                            None => accent(),
+                        }
+                    }
+                })
+            },
+        ))
+        .child(when(
+            move || !waiting.get() && duration.get().is_some_and(|d| d > 0),
             move || {
                 secondary("ms")
                     .text_size(px(10.5))
@@ -1030,21 +1048,53 @@ mod tests {
         .unwrap();
         let mut results = HashMap::new();
         assert_eq!(
-            members(&proxies, "Group", "", "delay", true, &results),
+            members(
+                &proxies,
+                "Group",
+                "",
+                "delay",
+                true,
+                &results,
+                &Default::default()
+            ),
             ["Paris", "Tokyo", "Backup", "alpha"]
         );
         results.insert("Taipei".to_string(), 31);
         results.insert("Tokyo".to_string(), 0);
         assert_eq!(
-            members(&proxies, "Group", "", "delay", true, &results),
+            members(
+                &proxies,
+                "Group",
+                "",
+                "delay",
+                true,
+                &results,
+                &Default::default()
+            ),
             ["Taipei", "Paris", "Backup", "alpha"]
         );
         assert_eq!(
-            members(&proxies, "Group", " T ", "default", false, &results),
+            members(
+                &proxies,
+                "Group",
+                " T ",
+                "default",
+                false,
+                &results,
+                &Default::default()
+            ),
             ["Tokyo", "Taipei"]
         );
         assert_eq!(
-            members(&proxies, "Group", "", "name", true, &results),
+            members(
+                &proxies,
+                "Group",
+                "",
+                "name",
+                true,
+                &results,
+                &Default::default()
+            ),
             ["alpha", "Backup", "Paris", "Taipei"]
         );
     }

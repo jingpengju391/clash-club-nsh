@@ -3041,3 +3041,146 @@ fn http_test_requires_a_valid_port_and_explicit_consent() -> Result<(), String> 
     app.wait_for("开始回环测试")?;
     Ok(())
 }
+
+#[test]
+fn inactive_subscription_preview_and_test_stay_separate_from_activation() -> Result<(), String> {
+    #[component]
+    fn PreviewFixture() -> impl IntoElement {
+        let s = sunset_state();
+        let mut draft = s.config().unwrap().draft();
+        let active = draft.catalog.current().to_owned();
+        let other = draft
+            .add(
+                Kind::Profile,
+                json!({"name":"Second"}),
+                "rules: ['MATCH,DIRECT']".into(),
+            )
+            .unwrap();
+        s.status
+            .update(|v| v.as_mut().unwrap().config = Arc::new(draft.catalog));
+        let (client, mut actions) = crate::engine::service::Client::capture();
+        s.client.replace(Some(client));
+        s.goto(Page::Profiles);
+        let handle = spawn(async move {
+            while let Some((action, _)) = actions.recv().await {
+                assert_eq!(s.config().unwrap().current(), active);
+                match action {
+                    Action::ProfileNodes(serial, id, names) if names.is_empty() => {
+                        let name = if id == other {
+                            "Other endpoint"
+                        } else {
+                            "Live endpoint"
+                        };
+                        s.receive(Event::ProfileNodes(
+                            serial,
+                            vec![crate::engine::events::ProfileNode {
+                                name: name.into(),
+                                kind: "ss".into(),
+                                udp: true,
+                            }],
+                            false,
+                        ));
+                    }
+                    Action::ProfileNodes(serial, id, names) => {
+                        assert_eq!(id, other);
+                        assert_eq!(names, ["Other endpoint"]);
+                        s.receive(Event::ProfileDelay(serial, "Other endpoint".into(), 24));
+                        s.receive(Event::ProfileDone(serial, None));
+                        s.receive(Event::ProfileDelay(serial - 1, "Other endpoint".into(), 99));
+                    }
+                    Action::Change(Change::SelectProfile(_)) => {
+                        panic!("preview activated a profile")
+                    }
+                    _ => {}
+                }
+            }
+        });
+        cleanup(move || handle.cancel());
+        crate::window(s)
+    }
+    for (w, h) in [(892., 600.), (1337., 740.)] {
+        let mut app = fixture_on(
+            Root::of::<PreviewFixture>(),
+            nsh_core::platform::Os::MacOs,
+            w,
+            h,
+        );
+        app.wait_for("Live endpoint")?;
+        let target = "label:预览订阅 Second";
+        app.press(target)?;
+        app.wait_for("Other endpoint")?;
+        app.wait_for("使用中")?;
+        let left = app.screen().layout(target)?.unwrap();
+        let right = app.screen().layout("Other endpoint")?.unwrap();
+        assert!(
+            left.bounds.origin.x.0 + left.bounds.size.width.0 <= right.bounds.origin.x.0
+                && !right.clipped
+        );
+        app.press("label:订阅测速 Other endpoint")?;
+        app.wait_for("24 ms")?;
+        app.press("全部测速")?;
+        app.wait_for("24 ms")?;
+        app.press("label:预览订阅 Offline")?;
+        app.wait_for("Live endpoint")?;
+        assert!(!app.shows("24 ms"));
+    }
+    Ok(())
+}
+
+#[test]
+fn proxy_delay_reorders_before_batch_finishes() -> Result<(), String> {
+    #[component]
+    fn DelayFixture() -> impl IntoElement {
+        let s = running_state();
+        s.status.update(|v| {
+            Arc::make_mut(&mut v.as_mut().unwrap().config).app["proxyDisplayOrder"] = json!("delay")
+        });
+        let (client, mut actions) = crate::engine::service::Client::capture();
+        s.client.replace(Some(client));
+        let handle = spawn(async move {
+            while let Some((_, ticket)) = actions.recv().await {
+                if let Some(ticket) = ticket {
+                    s.receive(Event::Completed(ticket, Ok(())));
+                }
+            }
+        });
+        cleanup(move || handle.cancel());
+        on_key("f6", move |_| {
+            s.receive(Event::Delay("Example A".into(), 12))
+        });
+        on_key("f7", move |_| {
+            s.receive(Event::Delay("Example B".into(), 8))
+        });
+        on_key("f8", move |_| s.receive(Event::DelaysDone));
+        s.goto(Page::Proxies);
+        crate::window(s)
+    }
+    let mut app = fixture_on(
+        Root::of::<DelayFixture>(),
+        nsh_core::platform::Os::MacOs,
+        1120.,
+        740.,
+    );
+    let a = "label:测速 Test group · Example A";
+    let b = "label:测速 Test group · Example B";
+    app.wait_for(a)?;
+    let first = app.screen().layout(b)?.unwrap().bounds.origin.x;
+    app.press("label:组测速 Test group")?;
+    app.wait_for("label:测速中")?;
+    app.press_key("f6")?;
+    app.wait_for("12")?;
+    assert_eq!(app.screen().layout(a)?.unwrap().bounds.origin.x, first);
+    assert!(app.screen().matches("label:测速中")?);
+    app.press_key("f7")?;
+    app.wait_for("8")?;
+    assert_eq!(app.screen().layout(b)?.unwrap().bounds.origin.x, first);
+    assert!(app.screen().matches("label:测速中")?);
+    app.press_key("f8")?;
+    app.wait_for_gone("label:测速中", Duration::from_secs(1))?;
+    let before = app.screen().layout(a)?.unwrap().bounds.origin;
+    app.press(a)?;
+    app.wait_for("label:测速中")?;
+    assert_eq!(app.screen().layout(a)?.unwrap().bounds.origin, before);
+    assert!(app.shows("8"));
+    Ok(())
+}

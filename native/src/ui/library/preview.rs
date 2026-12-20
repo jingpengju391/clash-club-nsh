@@ -1,0 +1,243 @@
+use super::*;
+use crate::engine::events::ProfileNode;
+use std::{collections::HashMap, sync::Arc};
+
+#[derive(Clone, Copy)]
+pub(in crate::ui) struct Preview {
+    pub id: Signal<String>,
+    pub serial: Signal<u64>,
+    pub nodes: Signal<Arc<Vec<ProfileNode>>>,
+    pub partial: Signal<bool>,
+    pub error: Signal<Option<String>>,
+    pub loading: Signal<bool>,
+    pub progress: Signal<state::DelayProgress>,
+    pub delays: Signal<HashMap<String, u32>>,
+}
+
+impl Preview {
+    pub fn new() -> Self {
+        Self {
+            id: signal(String::new()),
+            serial: signal(0),
+            nodes: signal(Arc::default()),
+            partial: signal(false),
+            error: signal(None),
+            loading: signal(false),
+            progress: signal(state::DelayProgress::default()),
+            delays: signal(HashMap::new()),
+        }
+    }
+
+    pub fn reset(self) {
+        self.serial.update(|v| *v += 1);
+        self.nodes.set(Arc::default());
+        self.partial.set(false);
+        self.error.set(None);
+        self.loading.set(false);
+        self.progress.set(state::DelayProgress::default());
+        self.delays.set(HashMap::new());
+    }
+
+    fn request(self, s: State, names: Vec<String>) {
+        let Some(client) = s.client.get() else { return };
+        if names.is_empty() {
+            self.reset();
+            self.loading.set(true);
+        } else {
+            self.serial.update(|v| *v += 1);
+            self.error.set(None);
+            self.progress.set(state::DelayProgress::new(&names));
+        }
+        if let Err(error) = client.send(Action::ProfileNodes(
+            self.serial.get_untracked(),
+            self.id.get_untracked(),
+            names,
+        )) {
+            self.finish(Some(error.to_string()));
+        }
+    }
+
+    pub fn finish(self, error: Option<String>) {
+        self.progress.set(state::DelayProgress::default());
+        self.loading.set(false);
+        self.error.set(error);
+    }
+}
+
+fn node(s: State, n: ProfileNode) -> View {
+    let p = s.preview;
+    let name = n.name.clone();
+    let waiting = computed(move || p.progress.with(|set| set.pending.contains(&name)));
+    let name = n.name.clone();
+    let ms = computed(move || p.delays.with(|d| d.get(&name).copied()));
+    let test = n.name.clone();
+    row()
+        .h(px(44.))
+        .gap(px(8.))
+        .border_t_1()
+        .border_color(border())
+        .child(label(n.name.clone()).flex_1().min_w(px(0.)).truncate())
+        .child(secondary(if n.udp {
+            format!("{} · UDP", n.kind)
+        } else {
+            n.kind
+        }))
+        .child(
+            control(format!("订阅测速 {}", n.name), move || {
+                p.request(s, vec![test.clone()])
+            })
+            .disabled(move || p.progress.with(|v| !v.pending.is_empty()))
+            .w(px(76.))
+            .h(px(30.))
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .px(px(4.))
+            .hover(|h| h.border_color(selected_edge()))
+            .child(dynamic(move || {
+                if waiting.get() {
+                    spinner(false)
+                } else {
+                    view().child(
+                        secondary(move || match ms.get() {
+                            None => "测速".into(),
+                            Some(0) => "超时".into(),
+                            Some(v) => format!("{v} ms"),
+                        })
+                        .text_color(move || match ms.get() {
+                            None => accent(),
+                            Some(0) => danger(),
+                            Some(_) => good(),
+                        }),
+                    )
+                }
+            })),
+        )
+}
+
+pub(super) fn panel(s: State) -> View {
+    let p = s.preview;
+    let selection = computed(move || {
+        let c = s.config()?;
+        let q = s.filter.get().trim().to_lowercase();
+        let id = p.id.get();
+        let selected = c
+            .items(Kind::Profile)
+            .iter()
+            .filter(|item| activity::matches_filter(&q, string(item, "name")))
+            .min_by_key(|item| {
+                if item["id"] == id {
+                    0
+                } else if item["id"] == c.current() {
+                    1
+                } else {
+                    2
+                }
+            })?;
+        Some((
+            string(selected, "id").to_owned(),
+            string(selected, "name").to_owned(),
+            s.status.with(|st| st.as_ref().map(|st| st.revision)),
+        ))
+    });
+    effect(move || {
+        if !s.visible() || s.page.get() != Page::Profiles {
+            return;
+        }
+        if let Some((id, _, _)) = selection.get() {
+            if p.id.get_untracked() != id {
+                p.id.set(id);
+            }
+            p.request(s, vec![]);
+        } else {
+            p.reset();
+        }
+    });
+    let testing = computed(move || p.progress.with(|v| !v.pending.is_empty()));
+    let order = computed(move || {
+        p.nodes.with(|nodes| {
+            let mut indices: Vec<_> = (0..nodes.len()).collect();
+            p.delays.with(|delays| {
+                p.progress.with(|pending| {
+                    indices.sort_by_cached_key(|i| {
+                        let name = &nodes[*i].name;
+                        pending.sort_key(name, delays.get(name).copied())
+                    })
+                })
+            });
+            indices
+        })
+    });
+    card()
+        .flex_1()
+        .min_w(px(0.))
+        .min_h(px(0.))
+        .gap(px(10.))
+        .child(
+            row()
+                .child(
+                    heading(move || {
+                        selection
+                            .get()
+                            .map_or_else(|| "订阅节点".into(), |(_, name, _)| name)
+                    })
+                    .truncate()
+                    .flex_1()
+                    .min_w(px(0.)),
+                )
+                .child(secondary(move || {
+                    format!("{} 个节点", p.nodes.with(|v| v.len()))
+                }))
+                .child(
+                    button("全部测速", move || {
+                        p.request(
+                            s,
+                            p.nodes
+                                .with_untracked(|v| v.iter().map(|n| n.name.clone()).collect()),
+                        )
+                    })
+                    .disabled(move || testing.get() || p.nodes.with(|v| v.is_empty())),
+                ),
+        )
+        .child(when(
+            move || p.partial.get(),
+            || secondary("仅展示静态节点和可直接解析的内联节点，未加载外部或复杂改名节点集。"),
+        ))
+        .child(when(
+            move || p.error.with(Option::is_some),
+            move || {
+                row()
+                    .child(
+                        secondary(move || p.error.get().unwrap_or_default())
+                            .flex_1()
+                            .text_color(danger()),
+                    )
+                    .child(button("重新加载", move || p.request(s, vec![])))
+            },
+        ))
+        .child(
+            list(
+                move || order.with(Vec::len),
+                move |at| {
+                    dynamic(move || {
+                        order
+                            .with(|v| v.get(at.index()).copied())
+                            .and_then(|i| p.nodes.with(|v| v.get(i).cloned()))
+                            .map_or_else(view, |n| node(s, n))
+                    })
+                },
+            )
+            .key_at(move |i| order.with(|v| v.get(i).copied()))
+            .estimated_item_size(px(44.))
+            .flex_1()
+            .empty(secondary(move || {
+                if p.loading.get() {
+                    "正在读取节点…"
+                } else if selection.get().is_none() {
+                    "请选择订阅"
+                } else {
+                    "暂无可预览的节点"
+                }
+            })),
+        )
+}

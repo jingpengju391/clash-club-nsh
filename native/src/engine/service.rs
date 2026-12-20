@@ -1,3 +1,4 @@
+mod preview;
 use super::{
     api::{Api, Connections, Proxies, ProxyWatch, Rule, Summary},
     events::{Action, Change, CoreProgress, Editor, Event, Page, Status},
@@ -171,6 +172,7 @@ pub(super) struct Service {
     record_from: i64,
     report: (Range, Dimension),
     delay: Option<JoinHandle<()>>,
+    preview_job: Option<JoinHandle<()>>,
     geo: Option<GeoJob>,
     tool: Option<super::tools::Job>,
     http_test: Option<super::mitm::capture::Recorder>,
@@ -268,6 +270,7 @@ impl Service {
             record_from: now(),
             report: Default::default(),
             delay: None,
+            preview_job: None,
             geo: None,
             tool: None,
             http_test: None,
@@ -1144,6 +1147,9 @@ impl Service {
         if !show_routes {
             self.probes.cancel();
         }
+        if page != Some(Page::Profiles) {
+            self.cancel_preview();
+        }
         if page != Some(Page::Core) {
             self.end_http_test().await;
         }
@@ -1196,7 +1202,8 @@ impl Service {
                     let Some((action,ticket)) = command else { break };
                     if !matches!(action, Action::View(_) | Action::ViewRoutes | Action::Refresh
                         | Action::Read(_) | Action::Probe(_) | Action::ProxyStates(_) | Action::SelectProxy(..)
-                        | Action::Unfix(_) | Action::Delay(_))
+                        | Action::Unfix(_) | Action::Delay(_)
+                        | Action::ProfileNodes(..))
                     {
                         self.barrier = Some((action,ticket));
                         break;
@@ -2125,6 +2132,7 @@ impl Service {
             }
             SelectProxy(group, name) => self.select_proxy(&group, &name).await?,
             Unfix(group) => self.select_proxy(&group, "").await?,
+            ProfileNodes(serial, id, names) => self.profile_nodes(serial, id, names).await,
             Delay(names) => self.delay(names)?,
             Close(id) => self.api()?.close(id.as_deref()).await?,
             ToggleRule(i, disabled) => {
@@ -2211,12 +2219,7 @@ impl Service {
         Ok(())
     }
 
-    fn delay(&mut self, names: Vec<String>) -> Result<()> {
-        let api = self.api()?.clone();
-        if let Some(task) = self.delay.take() {
-            task.abort()
-        }
-        let tx = self.events.clone();
+    fn delay_settings(&self) -> (String, u64) {
         let url = self.catalog.app["delayTestUrl"]
             .as_str()
             .unwrap_or("https://www.gstatic.com/generate_204")
@@ -2224,12 +2227,22 @@ impl Service {
         let ms = self.catalog.app["delayTestTimeout"]
             .as_u64()
             .unwrap_or(5000);
+        (url, ms)
+    }
+
+    fn delay(&mut self, names: Vec<String>) -> Result<()> {
+        let api = self.api()?.clone();
+        if let Some(task) = self.delay.take() {
+            task.abort()
+        }
+        let tx = self.events.clone();
+        let (url, ms) = self.delay_settings();
         self.delay = Some(tokio::spawn(async move {
             let mut pending = names.iter().cloned().collect::<HashSet<_>>();
             if let Some(rpc) = api.rpc.as_ref().filter(|r| r.supports("delay.run"))
                 && !names.is_empty()
             {
-                let _ = run_delays(rpc, &names, &url, ms, &mut pending, &tx).await;
+                let _ = run_delays(rpc, &names, &url, ms, &mut pending, &tx, Event::Delay).await;
             }
             stream::iter(names.into_iter().filter(|name| pending.remove(name)))
                 .for_each_concurrent(8, |name| {
@@ -2255,6 +2268,7 @@ async fn run_delays(
     ms: u64,
     pending: &mut HashSet<String>,
     tx: &mpsc::Sender<Event>,
+    event: impl Fn(String, u32) -> Event,
 ) -> Result<()> {
     let ms = ms.clamp(500, 20000);
     let mut feed = rpc
@@ -2270,12 +2284,9 @@ async fn run_delays(
                     let name = string(&item, "name");
                     let value = item["value"].as_i64().context("测速结果缺失")?;
                     if pending.remove(name) {
-                        tx.send(Event::Delay(
-                            name.into(),
-                            u32::try_from(value).unwrap_or_default(),
-                        ))
-                        .await
-                        .map_err(|_| anyhow::anyhow!("测速已取消"))?;
+                        tx.send(event(name.into(), u32::try_from(value).unwrap_or_default()))
+                            .await
+                            .map_err(|_| anyhow::anyhow!("测速已取消"))?;
                     }
                 }
                 "done" => return Ok(()),
@@ -2953,6 +2964,7 @@ mod tests {
                 2000,
                 &mut pending,
                 &tx,
+                Event::Delay,
             )
             .await?;
             assert!(pending.is_empty());

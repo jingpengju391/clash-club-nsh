@@ -140,6 +140,7 @@ pub enum Action {
     RefreshItem(Kind, String),
     SelectProxy(String, String),
     Unfix(String),
+    ProfileNodes(u64, String, Vec<String>),
     Delay(Vec<String>),
     Close(Option<String>),
     ToggleRule(usize, bool),
@@ -227,6 +228,9 @@ pub enum Event {
     Speed(Speed),
     Log(Log),
     LogHistory(VecDeque<Log>),
+    ProfileNodes(u64, Vec<ProfileNode>, bool),
+    ProfileDelay(u64, String, u32),
+    ProfileDone(u64, Option<String>),
     Delay(String, u32),
     DelayBatch(std::collections::HashMap<String, u32>),
     ResetDelays,
@@ -247,4 +251,11 @@ pub enum Event {
     Saved,
     Busy(bool),
     Exited,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ProfileNode {
+    pub name: String,
+    pub kind: String,
+    pub udp: bool,
 }

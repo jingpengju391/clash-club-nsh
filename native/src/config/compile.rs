@@ -365,7 +365,7 @@ fn merge_control(
 }
 
 impl Draft {
-    pub(super) fn profile(&self, ws: &Workspace, id: &str) -> Result<Value> {
+    pub(crate) fn profile(&self, ws: &Workspace, id: &str) -> Result<Value> {
         let item = self.catalog.item(Kind::Profile, id)?;
         if super::aggregate::is_aggregate(item) {
             return self.materialize(ws, &super::aggregate::sources(item)?);

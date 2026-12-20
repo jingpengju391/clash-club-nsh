@@ -372,7 +372,7 @@ impl State {
         }
         if let Err(error) = result {
             if matches!(intent, Intent::Test) {
-                self.testing.set(false)
+                self.end_test()
             }
             let message = match intent {
                 Intent::Proxy(group, node) => format!("无法切换到「{group} / {node}」。{error}"),

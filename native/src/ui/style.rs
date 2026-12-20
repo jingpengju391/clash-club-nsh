@@ -623,3 +623,15 @@ pub fn disclosure(
             .ease_out(),
     )
 }
+
+pub fn spinner(solid: bool) -> View {
+    view()
+        .size(px(16.))
+        .label("测速中")
+        .animate_spin()
+        .child(icon(
+            "M21 12a9 9 0 1 1-9-9",
+            16.,
+            if solid { on_primary() } else { accent() },
+        ))
+}

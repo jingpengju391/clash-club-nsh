@@ -1,6 +1,8 @@
+mod preview;
 use super::*;
 use crate::{config::aggregate::is_aggregate, storage};
 use nsh_core::file_dialog::{OpenDialog, SaveDialog};
+pub(super) use preview::Preview;
 use std::path::PathBuf;
 
 pub(super) fn pick(
@@ -381,6 +383,17 @@ fn entry(s: State, c: &Catalog, kind: Kind, position: usize, expanded: Signal<St
         Page::Profiles.path()
     };
     let more_key = id.clone();
+    let target = id.clone();
+    let highlight = id.clone();
+    let info = if kind == Kind::Profile {
+        control(
+            format!("预览订阅 {}", string(item, "name")),
+            move || s.preview.id.set(target.clone()),
+        )
+        .hover(|h| h.bg(inset()))
+    } else {
+        view()
+    };
     card()
         .key(id)
         .transition_colors()
@@ -388,7 +401,7 @@ fn entry(s: State, c: &Catalog, kind: Kind, position: usize, expanded: Signal<St
         .p(px(15.))
         .gap(px(13.))
         .border_color(move || {
-            if selected() {
+            if kind == Kind::Profile && s.preview.id.with(|v| v == &highlight) {
                 selected_edge()
             } else {
                 border()
@@ -397,14 +410,21 @@ fn entry(s: State, c: &Catalog, kind: Kind, position: usize, expanded: Signal<St
         .child(
             row()
                 .gap(px(12.))
-                .child(emblem(glyph, active))
                 .child(
-                    view()
+                    info.flex_1()
                         .min_w(px(0.))
-                        .flex_1()
-                        .gap(px(5.))
-                        .child(title)
-                        .child(secondary(details)),
+                        .flex_row()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(emblem(glyph, active))
+                        .child(
+                            view()
+                                .min_w(px(0.))
+                                .flex_1()
+                                .gap(px(5.))
+                                .child(title)
+                                .child(secondary(details)),
+                        ),
                 )
                 .child(more),
         )
@@ -455,6 +475,38 @@ pub(super) fn library(s: State, kind: Kind) -> View {
         toolbar = toolbar.child(button("添加 WireGuard", move || s.wg()).test_id("add-wg"));
     }
     let what = if profiles { "订阅" } else { "覆写" };
+    let entries = view()
+        .flex_1()
+        .min_h(px(0.))
+        .child(scroll().fade_edges().flex_1().child(dynamic(move || {
+            let c = s.config().unwrap();
+            let items = c.items(kind);
+            if items.is_empty() {
+                return empty(
+                    if profiles {
+                        "还没有订阅"
+                    } else {
+                        "还没有覆写"
+                    },
+                    if profiles {
+                        "添加远程地址、本地 YAML，或导入已有配置。"
+                    } else {
+                        "使用 YAML、JavaScript 或 WireGuard 调整订阅配置。"
+                    },
+                );
+            }
+            let q = s.filter.get().trim().to_lowercase();
+            let rows: Vec<_> = items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| activity::matches_filter(&q, string(item, "name")))
+                .map(|(i, _)| entry(s, &c, kind, i, expanded))
+                .collect();
+            if rows.is_empty() {
+                return activity::clear_filter(s, what);
+            }
+            stack().gap(px(10.)).children(rows)
+        })));
     view()
         .flex_1()
         .min_h(px(0.))
@@ -532,38 +584,15 @@ pub(super) fn library(s: State, kind: Kind) -> View {
                     },
                 )),
         )
-        .child(
-            view()
+        .child(if profiles {
+            row()
                 .flex_1()
                 .min_h(px(0.))
-                .child(scroll().fade_edges().flex_1().child(dynamic(move || {
-                    let c = s.config().unwrap();
-                    let items = c.items(kind);
-                    if items.is_empty() {
-                        return empty(
-                            if profiles {
-                                "还没有订阅"
-                            } else {
-                                "还没有覆写"
-                            },
-                            if profiles {
-                                "添加远程地址、本地 YAML，或导入已有配置。"
-                            } else {
-                                "使用 YAML、JavaScript 或 WireGuard 调整订阅配置。"
-                            },
-                        );
-                    }
-                    let q = s.filter.get().trim().to_lowercase();
-                    let rows: Vec<_> = items
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, item)| activity::matches_filter(&q, string(item, "name")))
-                        .map(|(i, _)| entry(s, &c, kind, i, expanded))
-                        .collect();
-                    if rows.is_empty() {
-                        return activity::clear_filter(s, what);
-                    }
-                    stack().gap(px(10.)).children(rows)
-                }))),
-        )
+                .gap_3()
+                .items_stretch()
+                .child(entries.min_w(px(0.)))
+                .child(preview::panel(s))
+        } else {
+            entries
+        })
 }

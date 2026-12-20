@@ -7,9 +7,33 @@ use crate::engine::{
     usage::{Dimension, Range, Report},
 };
 use std::{
-    collections::{BTreeSet, HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     sync::Arc,
 };
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(super) struct DelayProgress {
+    pub pending: HashSet<String>,
+    batch: bool,
+}
+
+impl DelayProgress {
+    pub fn new(names: &[String]) -> Self {
+        Self {
+            pending: names.iter().cloned().collect(),
+            batch: names.len() > 1,
+        }
+    }
+
+    pub fn sort_key(&self, name: &str, delay: Option<u32>) -> u32 {
+        // Keep a single retest under the pointer until its result arrives.
+        if self.batch && self.pending.contains(name) {
+            u32::MAX - 1
+        } else {
+            delay.filter(|ms| *ms > 0).unwrap_or(u32::MAX)
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(super) enum Panel {
@@ -73,10 +97,12 @@ pub(crate) struct State {
     pub groups: Signal<Arc<Proxies>>,
     pub routes: Signal<Option<crate::engine::api::RouteGroup>>,
     pub(super) probes: Signal<themes::Results>,
+    pub(super) preview: library::Preview,
     pub delays: Signal<HashMap<String, u32>>,
     pub expanded: Signal<Option<BTreeSet<String>>>,
     pub show_hidden: Signal<bool>,
     pub testing: Signal<bool>,
+    pub(super) testing_nodes: Signal<DelayProgress>,
     pub rules: Signal<Arc<Vec<Rule>>>,
     pub providers: Signal<Arc<Vec<Provider>>>,
     pub connections: Signal<Arc<Connections>>,
@@ -142,10 +168,12 @@ impl State {
             groups: live(Arc::default()),
             routes: signal(None),
             probes: signal(themes::Results::default()),
+            preview: library::Preview::new(),
             delays: signal(HashMap::new()),
             expanded: signal(None),
             show_hidden: signal(false),
             testing: signal(false),
+            testing_nodes: signal(DelayProgress::default()),
             rules: live(Arc::default()),
             providers: live(Arc::default()),
             connections: live(Arc::default()),
@@ -271,6 +299,7 @@ impl State {
                 self.feedback.cleared.replace(VecDeque::new());
                 self.feedback.can_restore_logs.set(false);
             }
+            Page::Profiles => self.preview.reset(),
             Page::Proxies => self.groups.set(Arc::default()),
             Page::Providers => self.providers.set(Arc::default()),
             Page::Traffic => self.report.set(Arc::default()),
@@ -278,12 +307,20 @@ impl State {
         }
     }
 
+    pub(super) fn end_test(self) {
+        self.testing_nodes.set(DelayProgress::default());
+        self.testing.set(false);
+    }
+
     pub fn send(self, action: Action) {
         if self.quitting.get_untracked() {
             return;
         }
         if let Some(c) = self.client.get() {
-            let testing = matches!(&action, Action::Delay(_));
+            let testing = match &action {
+                Action::Delay(names) => Some(DelayProgress::new(names)),
+                _ => None,
+            };
             let intent = feedback::Intent::from_action(self, &action);
             if let Some(next) = &intent
                 && self.feedback.duplicate(next)
@@ -301,7 +338,8 @@ impl State {
             match c.dispatch(action, ticket) {
                 Err(e) => self.error(e.to_string()),
                 Ok(()) => {
-                    if testing {
+                    if let Some(nodes) = testing {
+                        self.testing_nodes.set(nodes);
                         self.testing.set(true)
                     }
                     if let Some((id, intent)) = ticket.zip(intent) {
@@ -526,6 +564,7 @@ impl State {
                     self.probes.set(themes::Results::default());
                 }
                 if profile_changed || pid_changed {
+                    self.end_test();
                     self.counts.set((None, None));
                     self.routes.set(None);
                     self.delays.set(HashMap::new());
@@ -556,7 +595,7 @@ impl State {
                     self.connections.set(Arc::default());
                     self.rules.set(Arc::default());
                     self.providers.set(Arc::default());
-                    self.testing.set(false);
+                    self.end_test();
                 }
                 self.tray_speed.set(status.config.app["traySpeed"] == true);
                 let theme = string(&status.config.app, "appTheme");
@@ -697,7 +736,32 @@ impl State {
                 self.rules.set(rules);
             }
             Event::Providers(providers) => self.providers.set(providers),
+            Event::ProfileNodes(serial, nodes, partial) => {
+                if self.preview.serial.get_untracked() == serial {
+                    self.preview.nodes.set(Arc::new(nodes));
+                    self.preview.partial.set(partial);
+                    self.preview.finish(None);
+                }
+            }
+            Event::ProfileDelay(serial, name, ms) => {
+                if self.preview.serial.get_untracked() == serial {
+                    self.preview.progress.update(|v| {
+                        v.pending.remove(&name);
+                    });
+                    self.preview.delays.update(|v| {
+                        v.insert(name, ms);
+                    });
+                }
+            }
+            Event::ProfileDone(serial, error) => {
+                if self.preview.serial.get_untracked() == serial {
+                    self.preview.finish(error);
+                }
+            }
             Event::Delay(name, ms) => {
+                self.testing_nodes.update(|nodes| {
+                    nodes.pending.remove(&name);
+                });
                 if self.delays.with_untracked(|d| d.get(&name) != Some(&ms)) {
                     self.delays.update(|d| {
                         d.insert(name, ms);
@@ -713,7 +777,7 @@ impl State {
                 }
             }
             Event::ResetDelays => self.delays.set(HashMap::new()),
-            Event::DelaysDone => self.testing.set(false),
+            Event::DelaysDone => self.end_test(),
             Event::Usage(report) => self.report.set(report),
             Event::DnsResult(text) => self.dns_result.set(text),
             Event::RefreshFailed(page, message) => {
