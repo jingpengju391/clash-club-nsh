@@ -435,7 +435,10 @@ impl Service {
                     self.status().await;
                     anyhow::bail!("内核监听已停止，请检查内核状态");
                 }
-                if array(&state, "faults") != process.faults {
+                // A stopped listener can recover with the same empty fault list.
+                if array(&state, "faults") != process.faults
+                    || (!process.standby && !process.mixed_ready)
+                {
                     let result = process
                         .verify(&self.catalog.control, MixedPort::Optional)
                         .await;
@@ -2345,6 +2348,42 @@ mod tests {
         })
         .await??;
         Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires prepared Concord sidecar"]
+    async fn loopback_listener_recovers_without_a_change_in_faults() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ws = Workspace::open(dir.path().to_owned())?;
+        let (mut core, port) =
+            crate::engine::loopback::start_in(&ws, json!({"rules":["MATCH,REJECT"]})).await?;
+        let (tx, _events) = mpsc::channel(48);
+        let (client, _) = Client::capture();
+        let mut s = Service::new(ws, storage::assets()?, tx, client.views.subscribe())?;
+        s.catalog.control["mixed-port"] = json!(port);
+        core.verify(&s.catalog.control, MixedPort::Required).await?;
+        s.process = Some(core);
+        assert!(s.mixed_available());
+        let rpc = s.api()?.ipc()?.clone();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for (method, ready) in [("engine.stop",false),("engine.start",true)] {
+                rpc.call(method, json!({})).await?;
+                loop {
+                    let signal = s.process.as_mut().unwrap().next_signal().await;
+                    let health = matches!(&signal, Signal::Health(state) if (state["state"] == "running") == ready);
+                    let result = s.core_signal(signal, &mut None).await;
+                    if health {
+                        assert_eq!(result.is_ok(), ready);
+                        break;
+                    }
+                }
+                assert!(s.process.as_ref().unwrap().faults.is_empty());
+                assert_eq!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok(), ready);
+                assert_eq!(s.mixed_available(), ready);
+            }
+            anyhow::Ok(())
+        }).await??;
+        s.stop().await
     }
 
     #[tokio::test]
