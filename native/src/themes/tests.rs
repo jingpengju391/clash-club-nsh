@@ -93,14 +93,15 @@ pub(crate) fn sunset_111() -> String {
 }
 
 // Recreate the published 1.1.0 layouts only in tests, including both settings
-// branches. The user-chosen order and switch value live outside the plugin.
+// branches. Keep the original captions because upgrade_sunset checks the
+// compiled layout digest. The order and switch value live outside the plugin.
 fn sunset_110() -> String {
     sunset_111()
         .replace("'1.1.1'", "'1.1.0'")
         .replace("  pages: {", "  settings: { details: { label: '显示卡片预览', default: true } }, pages: {")
         .replace("const rows =", r#"const captions = {
             rules: '查看分流条件与目标策略', traffic: '按时间和进程查看用量', overrides: '管理全局和订阅覆写',
-            dns: '设置上游服务器与解析策略', sniffer: '识别连接中的目标域名', core: '配置内核与端口',
+            dns: '设置上游服务器与解析策略', sniffer: '识别连接中的目标域名', core: '切换内核与配置端口',
             proxy: '设置代理方式与绕过列表', tun: '配置协议栈和路由', 'custom:preferences': '调整顶部栏与卡片预览'
         }; const rows ="#)
         .replace("...cards.map(", r#"...cards.map(([to, preview]) => [to,
