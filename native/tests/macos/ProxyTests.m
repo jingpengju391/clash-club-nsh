@@ -3,6 +3,7 @@
 #import <SystemConfiguration/SystemConfiguration.h>
 #import "../../macos/network/Current.m"
 #include <assert.h>
+#include <time.h>
 
 static NSString *path;
 static NSString *journalPath(void) { return path; }
@@ -87,9 +88,62 @@ static void test(void) {
     assert(!loadJournal().count);
 }
 
-int main(void) {
+static double timedApply(NSDictionary *request) {
+    uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+    NSDictionary *result = ClubProxyApply(request);
+    uint64_t elapsed = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - start;
+    assert([result[@"ok"] boolValue]);
+    return elapsed / 1e6;
+}
+
+static void report(NSUInteger count, const char *action, NSArray<NSNumber *> *samples) {
+    NSArray<NSNumber *> *sorted = [samples sortedArrayUsingSelector:@selector(compare:)];
+    printf("services=%zu action=%s n=%zu median_ms=%.3f min_ms=%.3f max_ms=%.3f\n",
+           (size_t)count, action, (size_t)sorted.count, sorted[sorted.count / 2].doubleValue,
+           sorted.firstObject.doubleValue, sorted.lastObject.doubleValue);
+}
+
+// Measure the batch and on-disk journal only. No XPC or configd wait.
+static void benchmark(NSUInteger count) {
+    NSDictionary *manual = @{@"op":@"manual", @"port":@7890,
+        @"bypass":@[@"localhost", @"127.0.0.1", @"192.168.0.0/16", @"10.0.0.0/8",
+                    @"172.16.0.0/12", @"*.local", @"<local>"]};
+    NSDictionary *off = @{@"op":@"off"};
+    services = [NSMutableDictionary dictionary];
+    for (NSUInteger i = 0; i < count; i++)
+        services[@(i).stringValue] = @{@"HTTPPort":@8080, @"HTTPEnable":@0,
+                                       @"ExceptionsList":@[@"original"]};
+    NSDictionary *original = [services copy];
+    location = services.allKeys;
+    NSMutableArray *onTimes = [NSMutableArray array], *offTimes = [NSMutableArray array];
+    for (int i = -3; i < 31; i++) {
+        @autoreleasepool {
+            int before = commits;
+            double on = timedApply(manual);
+            assert(loadJournal().count == count && commits == before + 1 && applies == commits);
+            for (NSString *key in location)
+                assert([effectiveProxy(services[key])[@"port"] isEqual:@7890]);
+            double restore = timedApply(off);
+            assert(!loadJournal().count && [services isEqual:original]);
+            assert(commits == before + 2 && applies == commits);
+            if (i >= 0) {
+                [onTimes addObject:@(on)];
+                [offTimes addObject:@(restore)];
+            }
+        }
+    }
+    report(count, "manual", onTimes);
+    report(count, "off", offTimes);
+}
+
+int main(int argc, const char *argv[]) {
     @autoreleasepool {
         path = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        if (argc == 2 && !strcmp(argv[1], "--benchmark")) {
+            benchmark(7);
+            benchmark(13);
+            return 0;
+        }
         test();
         puts("Proxy tests passed");
     }

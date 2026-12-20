@@ -297,7 +297,10 @@ async fn lifecycle() -> Result<()> {
     {
         assert!(!state.core_authorized);
         client.send(Action::Tun(true))?;
-        let error = result(&mut rx).await.err().expect("unregistered test process");
+        let error = result(&mut rx)
+            .await
+            .err()
+            .expect("unregistered test process");
         assert!(error.to_string().contains("签名的网络服务"));
         assert_eq!(fs::read(root.join("mihomo.yaml"))?, saved_control);
         assert_eq!(fs::read(&runtime)?, active);

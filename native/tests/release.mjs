@@ -15,6 +15,33 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+test(
+  'macOS batches proxy changes and restores only owned proxy, route and DNS settings',
+  { skip: process.platform !== 'darwin' },
+  (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'club-network-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    for (const name of ['ProxyTests', 'tunTests']) {
+      const binary = join(dir, name)
+      execFileSync('/usr/bin/clang', [
+        '-fobjc-arc',
+        '-Wall',
+        '-Wextra',
+        '-Werror',
+        '-framework',
+        'Foundation',
+        '-framework',
+        'SystemConfiguration',
+        fileURLToPath(new URL('./macos/' + name + '.m', import.meta.url)),
+        '-o',
+        binary
+      ])
+      execFileSync(binary)
+    }
+  }
+)
 
 function releaseFixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'party-release-'))

@@ -60,6 +60,19 @@ fn build_network_client() {
     assert!(archive.status().expect("ar").success());
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=clubnetwork");
+    // Rust links with -nodefaultlibs. Registration.m uses Clang's @available
+    // runtime to keep the macOS 12 fallback alongside SMAppService on 13+.
+    let runtime = Command::new("clang")
+        .arg("-print-file-name=libclang_rt.osx.a")
+        .output()
+        .expect("locate clang runtime");
+    let runtime = PathBuf::from(String::from_utf8(runtime.stdout).unwrap().trim());
+    assert!(runtime.is_file(), "missing macOS clang runtime");
+    println!(
+        "cargo:rustc-link-search=native={}",
+        runtime.parent().unwrap().display()
+    );
+    println!("cargo:rustc-link-lib=static=clang_rt.osx");
     for framework in [
         "Foundation",
         "Security",

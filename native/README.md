@@ -50,16 +50,18 @@
 | 连接与流量 | 代理组选择、并发测速、连接详情和关闭、日志过滤、SQLite 用量统计。通过连接增量和关闭事件记录用量，回退到定时快照时可能漏计短连接       |
 | 组网与诊断 | Tailscale 登录和出口选择、指定节点探测、规则集转换、模块检查、本机 CA 和回环 HTTP 测试                                                |
 | 桌面       | 原生窗口和托盘、速率、深浅外观、主题商店和整窗主题插件、登录时启动。关闭窗口后保留托盘，选择退出才会结束服务                          |
-| 系统代理   | macOS 通过随 PKG 安装的独立 `party.mihomo.helper` 设置手动代理和 PAC。Windows 使用用户系统代理，Linux 使用 GNOME 设置                 |
+| 系统代理   | macOS 通过 Clash Club 专用网络服务设置手动代理和 PAC。Windows 使用用户系统代理，Linux 使用 GNOME 设置                                 |
 | 备份和集成 | ZIP 和 WebDAV，包含聚合及其引用的普通订阅。MCP 支持原分支的 26 个工具和四种客户端配置片段                                             |
 
 ### macOS 安装与权限
 
 1. 双击对应架构的 `.pkg`，按 macOS 安装器提示授权。若原生版正在运行，请按提示允许退出，系统代理和内核会暂时停止。安装脚本最多等待 15 秒，若目标应用或内置 Concord 仍在运行，会中止安装。此时请从托盘选择「退出 Clash Club」后重试。无人值守安装前请先退出原生版。安装完成后从「应用程序」重新打开 `Clash Club.app`。
-2. PKG 只为随包的 `Contents/Resources/sidecar/concord` 设置 `root:wheel` 和 `4755` 权限。「内核设置」会显示「PKG 已授权」。配置检查和实际运行都直接调用包内的 Concord，日常开关虚拟网卡无需再次运行授权脚本。请仅使用可信的配置。单独复制构建目录中的 `.app` 无此权限，另行下载或导入的内核也不会被安装器提权。
-3. 手动代理和 PAC 由独立的 `party.mihomo.helper` 处理。若原版的助手已经正常运行，安装器会复用它，否则会安装到 `/Library/PrivilegedHelperTools/` 并通过 `/Library/LaunchDaemons/party.mihomo.helper.plist` 加载。两个客户端共用此助手，请避免同时切换系统代理。
+2. **macOS 13 及以上**首次使用系统代理或虚拟网卡时，应用通过 `SMAppService` 注册随包的网络服务。如提示需要批准，打开「系统设置 → 通用 → 登录项与扩展」，允许 Clash Club 在后台运行，再回到应用重试。
+3. **macOS 12（Intel）**由安装器将已签名的专用服务安装到 `/Library/PrivilegedHelperTools/org.clash.club.network` 并通过 launchd 加载。升级到 macOS 13 及以上后，请重新安装新版 PKG，以清理旧的专用服务。安装器不会移除其他客户端使用的共享助手。
 
-随包的 Tailscale 动态库沿用上游签名。Concord 会按编译时固定的 SHA-256 校验库文件，重新签名会改变文件内容。为加载该库，macOS 构建只给 Concord 设置 [关闭库验证](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation) 权限，主程序和系统代理助手没有此例外。安装后，具有提权权限的 Concord 在加载动态库时会少一层系统保护。请核对安装包来源和校验值，避免使用来源不明的内核、库或本机脚本。
+主程序 `clash-club` 和内核 `concord` 都以当前用户身份运行。需要修改系统网络设置时，launchd 按需启动第三个进程 `club-network`。它通过 XPC 校验调用方，代为设置代理、创建 utun 设备并管理路由和 DNS。Concord 接收设备文件描述符并处理流量。两个开关都关闭且清理完成后，服务空闲约 15 秒退出。
+
+随包的 Tailscale 动态库保留上游签名，Concord 按编译时固定的 SHA-256 校验库文件。仅 Concord 使用[关闭库验证](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation)权限，主程序和网络服务均未使用此例外。
 
 系统代理和虚拟网卡会立即显示你选择的状态。等待系统或 Concord 确认时仍可点击，后台会先完成正在执行的操作，再按每个开关的最后一次选择依次处理。操作失败时会提示原因，并按已确认的状态更新开关。单独启停、重启内核或重载配置时，两个开关会暂时禁用。
 
@@ -220,11 +222,34 @@ nub run test:native
 nub run build:native
 ```
 
-`prepare:native` 准备 Concord、配套的 Tailscale 动态库、许可文件、地理数据库和 macOS 代理助手。只更新内核资源可用 `node scripts/prepare.mjs --native --concord-only`。各平台的归档、可执行文件和动态库校验值在 [native-concord.json](../scripts/native-concord.json) 中固定。打包前会重新校验内核和库，旧版仅有可执行文件的资源目录需要重新准备。
+`prepare:native` 准备 Concord、配套的 Tailscale 动态库、许可文件、地理数据库。只更新内核资源可用 `node scripts/prepare.mjs --native --concord-only`。各平台的归档、可执行文件和动态库校验值在 [native-concord.json](../scripts/native-concord.json) 中固定。打包前会重新校验内核和库，旧版仅有可执行文件的资源目录需要重新准备。
 
 脚本使用 `PATH` 中的 Cargo。检测到 rustup 管理的工具链时默认调用 `cargo +stable`，也可用 `RUSTUP_TOOLCHAIN` 指定工具链。没有 rustup 时直接调用系统 Cargo。`nub run build` 与 `nub run build:native` 输出到 `dist/native/`。macOS 输出本机架构的 PKG、SHA-256 文件和普通权限的应用包。Windows x64 同时输出安装程序、更新 ZIP 和各自的 SHA-256 文件。Linux 输出 tar.gz。
 
-macOS 构建可用 `NSH_MACOS_SIGN_IDENTITY` 指定应用、Concord 和助手的代码签名身份。默认查找唯一可用的 Developer ID Application 或 Apple Development 身份，找不到时使用临时签名。设置 `NSH_MACOS_INSTALLER_IDENTITY` 可用 Developer ID Installer 签署 PKG，未设置时 PKG 无签名。构建脚本不执行公证。公开分发前请完成 Developer ID 签名和公证，并在最终安装包上重新生成校验文件。
+macOS 需在目标架构的 Mac 上安装 Xcode 命令行工具。打包时先校验上游资源，再由 [构建脚本](../scripts/build-concord-worker.mjs) 获取固定版本的 Concord 源码，校验提交、应用 [TUN 补丁](worker/inherit.patch)，编译支持 XPC 的内核和专用网络服务。首次构建需下载源码和 Cargo 依赖。可用 `NSH_CONCORD_REPOSITORY` 指定含相同标签和提交的本地 Git 仓库。
+
+用 `NSH_MACOS_SIGN_IDENTITY` 指定应用、Concord 和网络服务的代码签名身份。默认查找唯一可用的 Developer ID Application 或 Apple Development 身份，找不到时使用临时签名。直接运行 Cargo 或临时签名的构建无法注册专用服务。要验证系统代理和 TUN，请安装使用同一团队身份签名的构建。设置 `NSH_MACOS_INSTALLER_IDENTITY` 可用 Developer ID Installer 签署 PKG，未设置时 PKG 无签名。构建脚本不执行公证。公开分发前请完成 Developer ID 签名和公证，并在最终安装包上重新生成校验文件。
+
+### macOS 实测
+
+先退出已有实例，在仓库根目录运行以下命令。手动切换系统代理会更改本机网络设置。测试前完成服务授权，保持订阅、网络、窗口状态和虚拟网卡开关一致。
+
+```sh
+CLASH_CLUB_NETWORK_TIMING=1 "/Applications/Clash Club.app/Contents/MacOS/clash-club"
+```
+
+在内核已监听时反复开关系统代理，每次等状态确认后再切换。终端输出的 `elapsed_us` 是阶段耗时，`total_us` 是该计时器的累计微秒数。用 `proxy.confirm` 和 `proxy.restore` 的 `total_us` 分别比较系统代理设置与恢复耗时。`proxy_ready` 覆盖开启时的监听检查、应用设置和状态刷新，另行统计，不与前两项相加。以上均不含界面点击到后台开始处理的排队时间。
+
+在另一终端查看实际进程，将示例 PID 替换为本次运行的值。网络服务已退出时省略 `service` 参数。
+
+```sh
+ps -axww -o pid=,user=,comm= | grep -E '/(clash-club|concord|club-network|org.clash.club.network)$'
+python3 native/tests/macos/measure.py gui=101 core=102 service=103
+```
+
+脚本每 10 秒采集一次 `top` 的 MEM，共 7 次，输出各进程及同期合计的中位数和范围（MiB）。采样期间保持开关和负载不变，进程重启或退出后需重新选择 PID。
+
+### 开发检查
 
 项目在 `package.json` 固定 Nub 版本。提交前使用 `nub ci --ignore-scripts` 按 `nub.lock` 安装检查工具，再执行 `nub run review`、`nub run check:native` 和 `nub run test:native`。
 
