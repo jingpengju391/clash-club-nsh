@@ -162,19 +162,13 @@ const resolveASN = () =>
     downloadURL:
       'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/GeoLite2-ASN.mmdb'
   })
-const resolveHelper = () =>
-  resolveResource({
-    file: 'party.mihomo.helper',
-    downloadURL: `https://github.com/mihomo-party-org/mihomo-party-helper/releases/download/${arch}/party.mihomo.helper`
-  })
 
 const tasks = [
   { name: 'concord', func: () => resolveSidecar(pin), retry: 5 },
   { name: 'mmdb', func: resolveMmdb, retry: 5 },
   { name: 'metadb', func: resolveMetadb, retry: 5 },
   { name: 'geosite', func: resolveGeosite, retry: 5 },
-  { name: 'asn', func: resolveASN, retry: 5 },
-  { name: 'helper', func: resolveHelper, retry: 5, darwinOnly: true }
+  { name: 'asn', func: resolveASN, retry: 5 }
 ]
 
 if (process.argv.includes('--concord-only')) tasks.length = 1
@@ -182,7 +176,6 @@ if (process.argv.includes('--concord-only')) tasks.length = 1
 async function runTask() {
   const task = tasks.shift()
   if (!task) return
-  if (task.darwinOnly && platform !== 'darwin') return runTask()
 
   for (let i = 0; i < task.retry; i++) {
     try {

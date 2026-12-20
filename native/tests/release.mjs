@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -101,7 +102,7 @@ test('Cargo regenerates native metadata from Git history and release tags', (t) 
 })
 
 test(
-  'macOS packages only the signed bundled core as setuid and ships the proxy helper separately',
+  'macOS packages the worker without setuid and embeds a signed XPC launch daemon',
   { skip: process.platform !== 'darwin' },
   (t) => {
     const { dir, native, script, git, env } = releaseFixture(t)
@@ -128,7 +129,15 @@ test(
     execFileSync('cc', ['-x', 'c', '-', '-o', join(sidecar, 'concord')], {
       input: 'int main(void) { return 0; }'
     })
-    copyFileSync(join(sidecar, 'concord'), join(files, 'party.mihomo.helper'))
+    const worker = join(dir, 'worker')
+    execFileSync('cc', ['-x', 'c', '-', '-o', worker], { input: 'int main(void) { return 42; }' })
+    writeFileSync(
+      join(dir, 'scripts', 'build-concord-worker.mjs'),
+      `export function buildConcordWorker(arch) {
+      if (arch !== process.arch) throw new Error('wrong worker architecture')
+      return ${JSON.stringify(worker)}
+    }`
+    )
 
     env.NSH_MACOS_SIGN_IDENTITY = '-'
     env.CARGO_PROFILE_RELEASE_STRIP = 'symbols'
@@ -214,11 +223,9 @@ test(
     const expanded = join(product, 'ClashClub.pkg')
     const bom = execFileSync('/usr/bin/lsbom', [join(expanded, 'Bom')], { encoding: 'utf8' })
     const elevated = bom.split('\n').filter((line) => /\t10[4567]\d{3}\t/.test(line))
-    assert.equal(elevated.length, 1, bom)
-    assert.match(
-      elevated[0],
-      /Clash Club\.app\/Contents\/Resources\/sidecar\/concord\t104755\t0\/0\t/
-    )
+    assert.deepEqual(elevated, [], bom)
+    assert.match(bom, /Clash Club\.app\/Contents\/Resources\/sidecar\/concord\t100755\t0\/0\t/)
+    assert.match(bom, /Clash Club\.app\/Contents\/MacOS\/club-network\t100755\t0\/0\t/)
     assert.doesNotMatch(bom, /geoip\.dat|Model\.bin/)
     assert.doesNotMatch(bom, /smart-service|smart-tun|ClashPartyHelper\.pkg|party\.mihomo\.helper/)
     assert.equal(
@@ -239,13 +246,34 @@ test(
       assert.ok(statSync(path).mode & 0o100)
       execFileSync('/bin/sh', ['-n', path])
     }
-    const helper = join(scripts, 'party.mihomo.helper')
-    execFileSync('/usr/bin/codesign', ['--verify', '--strict', helper])
+    assert.deepEqual(readdirSync(scripts).sort(), ['postinstall', 'preinstall'])
+    const service = join(app, 'Contents', 'MacOS', 'club-network')
+    const label = 'org.clash.club.network'
+    const idOf = (file) =>
+      spawnSync('/usr/bin/codesign', ['-dvv', file], { encoding: 'utf8' }).stderr.match(
+        /^Identifier=(.+)$/m
+      )?.[1]
+    assert.equal(idOf(service), label)
+    assert.equal(idOf(join(bundled, 'concord')), 'org.clash.club.core')
+    assert.equal(spawnSync(join(bundled, 'concord')).status, 42)
+    assert.doesNotMatch(entitlements(service), /disable-library-validation/)
     const plist = JSON.parse(
-      execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', helper + '.plist'])
+      execFileSync('/usr/bin/plutil', [
+        '-convert',
+        'json',
+        '-o',
+        '-',
+        join(app, 'Contents', 'Library', 'LaunchDaemons', label + '.plist')
+      ])
     )
-    assert.equal(plist.Label, 'party.mihomo.helper')
-    assert.deepEqual(plist.AssociatedBundleIdentifiers, ['party.mihomo.app', 'org.example.fixture'])
+    assert.equal(plist.Label, label)
+    assert.equal(plist.BundleProgram, 'Contents/MacOS/club-network')
+    assert.deepEqual(plist.MachServices, { [label]: true })
+    assert.equal(plist.Program, undefined)
+    const post = readFileSync(join(scripts, 'postinstall'), 'utf8')
+    assert.doesNotMatch(post, /party\.mihomo\.helper|\/Applications\//)
+    assert.match(post, /\/Library\/PrivilegedHelperTools\//)
+    assert.match(post, /\/Library\/LaunchDaemons\//)
     const symbols = (path) => execFileSync('nm', ['-j', path])
     assert.ok(
       symbols(executable).equals(symbols(join(app, 'Contents', 'MacOS', 'clash-club'))),

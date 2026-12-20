@@ -79,7 +79,7 @@ test('native setup needs no JS packages and preserves existing assets on failure
   t.mock.method(console, 'error', () => {})
   // Keep this isolated test process offline for all retries, including late callbacks.
   t.mock.method(globalThis, 'fetch', async (url) => {
-    assert.doesNotMatch(url, /sub-store|nodejs\.org/i)
+    assert.doesNotMatch(url, /sub-store|nodejs\.org|mihomo-party-helper/i)
     assert.doesNotMatch(url, /github\.com\/metacubex\/mihomo\/releases\//i)
     assert.doesNotMatch(url, /version\.txt$/)
     if (url === downloadURL) return new Response(binary)
@@ -91,7 +91,6 @@ test('native setup needs no JS packages and preserves existing assets on failure
   const entry = pathToFileURL(script).href
   await import(entry)
   const files = ['country.mmdb', 'geoip.metadb', 'geosite.dat', 'ASN.mmdb']
-  if (process.platform === 'darwin') files.push('party.mihomo.helper')
   for (const [folder, names] of [
     ['files', files],
     ['sidecar', cores]

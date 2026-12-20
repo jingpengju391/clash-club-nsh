@@ -10,11 +10,6 @@ for data in PORTABLE data-native; do
     fi
 done
 
-# Only retire the experimental NSH daemon when replacing its own bundle.
-if [ -f "$app/Contents/MacOS/smart-service" ]; then
-    /bin/launchctl bootout system/org.mihomo-party.clash-party.native.smart 2>/dev/null || true
-fi
-
 # A quit request is asynchronous. Also guard unattended installs and other login sessions.
 client="$app/Contents/MacOS/clash-club"
 core="$app/Contents/Resources/sidecar/concord"

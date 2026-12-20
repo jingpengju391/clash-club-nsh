@@ -6,6 +6,9 @@
 // 0 ready, 1 needs approval, 2 missing/unsigned, 3 registration failed.
 int ClubNetworkStatus(bool install, bool interactive) {
     @autoreleasepool {
+        // A CLI, unsigned development executable or integration fixture must
+        // never borrow the installed GUI's registration or request approval.
+        if (![NSBundle.mainBundle.bundleIdentifier isEqual:@"org.clash.club"]) return 2;
         if (@available(macOS 13.0, *)) {
             SMAppService *service = [SMAppService daemonServiceWithPlistName:CLUB_PLIST];
             SMAppServiceStatus status = service.status;

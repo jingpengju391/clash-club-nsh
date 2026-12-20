@@ -143,52 +143,48 @@ function macInstaller(staging, app, output, manifest) {
   const components = join(staging, 'components.plist')
   const component = join(staging, 'ClashClub.pkg')
   const distribution = join(staging, 'Distribution')
-  const core = join(app, 'Contents', 'Resources', 'sidecar', bundledCore)
-  const helper = 'party.mihomo.helper'
-  const bin = join(scripts, helper)
-  const plist = bin + '.plist'
   mkdirSync(scripts)
   for (const name of ['preinstall', 'postinstall']) {
     copy(join(native, 'macos', 'pkg', name), join(scripts, name), true)
   }
-  copy(join(root, 'extra', 'files', helper), bin, true)
-  sign(bin, true, helper)
-  run('/usr/bin/codesign', ['--verify', '--strict', bin])
-  copy(join(root, 'build', 'pkg-scripts', helper + '.plist'), plist)
-  run('/usr/bin/plutil', [
-    '-insert',
-    'AssociatedBundleIdentifiers.1',
-    '-string',
-    manifest.id,
-    plist
-  ])
+  // Monterey has no SMAppService. Its installer uses a sealed copy from the
+  // package scripts, never an executable found under a mutable application path.
+  if (process.arch === 'x64' && identity !== '-') {
+    const label = 'org.clash.club.network'
+    const plist = join(scripts, label + '.plist')
+    const contents = join(app, 'Contents')
+    copy(join(contents, 'MacOS', 'club-network'), join(scripts, label), true)
+    copy(join(contents, 'Library', 'LaunchDaemons', label + '.plist'), plist)
+    run('/usr/bin/plutil', ['-remove', 'BundleProgram', plist])
+    run('/usr/bin/plutil', [
+      '-insert',
+      'Program',
+      '-string',
+      '/Library/PrivilegedHelperTools/' + label,
+      plist
+    ])
+    run('/usr/bin/plutil', ['-lint', plist])
+  }
   run('/usr/bin/pkgbuild', ['--analyze', '--root', payload, components])
   run('/usr/bin/plutil', ['-replace', '0.BundleIsRelocatable', '-bool', 'NO', components])
   run('/usr/bin/plutil', ['-replace', '0.BundleOverwriteAction', '-string', 'upgrade', components])
-  // Record root ownership and the exact mode in the package BOM. Never grant
-  // privileges to a path supplied by a running application or a user profile.
-  chmodSync(core, 0o4755)
-  try {
-    run('/usr/bin/pkgbuild', [
-      '--root',
-      payload,
-      '--component-plist',
-      components,
-      '--identifier',
-      manifest.id,
-      '--version',
-      manifest.version,
-      '--ownership',
-      'recommended',
-      '--install-location',
-      '/Applications',
-      '--scripts',
-      scripts,
-      component
-    ])
-  } finally {
-    chmodSync(core, 0o755)
-  }
+  run('/usr/bin/pkgbuild', [
+    '--root',
+    payload,
+    '--component-plist',
+    components,
+    '--identifier',
+    manifest.id,
+    '--version',
+    manifest.version,
+    '--ownership',
+    'recommended',
+    '--install-location',
+    '/Applications',
+    '--scripts',
+    scripts,
+    component
+  ])
 
   // Installer requests a normal quit in the user's GUI session before preinstall runs.
   run('/usr/bin/productbuild', ['--synthesize', '--package', component, distribution])
@@ -224,10 +220,32 @@ function macBundle(output, exe, manifest) {
   // the library would break its embedded pin. Scope the exception to Concord.
   const library = join(res, 'sidecar', 'libconcord_tsnet.dylib')
   run('/usr/bin/codesign', ['--verify', '--strict', library])
+  const label = 'org.clash.club.network'
+  const network = join(native, 'macos', 'network')
+  const service = join(bin, 'club-network')
+  const daemons = join(contents, 'Library', 'LaunchDaemons')
+  mkdirSync(daemons, { recursive: true })
+  copy(join(network, label + '.plist'), join(daemons, label + '.plist'))
+  run('/usr/bin/plutil', ['-lint', join(daemons, label + '.plist')])
+  run('/usr/bin/clang', [
+    '-Os',
+    '-fobjc-arc',
+    '-fblocks',
+    process.arch === 'arm64' ? '-mmacosx-version-min=13.0' : '-mmacosx-version-min=12.0',
+    ...['Foundation', 'Security', 'SystemConfiguration', 'IOKit'].flatMap((name) => [
+      '-framework',
+      name
+    ]),
+    ...['Service.m', 'Proxy.m', 'Tun.m'].map((name) => join(network, name)),
+    '-o',
+    service
+  ])
+  sign(service, true, label)
+  run('/usr/bin/codesign', ['--verify', '--strict', service])
   sign(
     join(res, 'sidecar', bundledCore),
     true,
-    manifest.id + '.core',
+    'org.clash.club.core',
     join(native, 'macos', 'concord.entitlements')
   )
   copy(join(root, 'build', 'icon.icns'), join(res, 'AppIcon.icns'))
@@ -235,6 +253,7 @@ function macBundle(output, exe, manifest) {
   copy(exe, join(bin, name), true)
   const arch = run('/usr/bin/lipo', ['-archs', join(bin, name)], native, true)
   run('/usr/bin/lipo', [join(res, 'sidecar', bundledCore), '-verify_arch', arch])
+  run('/usr/bin/lipo', [service, '-verify_arch', arch])
   run('/usr/bin/lipo', [library, '-verify_arch', arch])
   const fields = {
     CFBundleDevelopmentRegion: 'zh_CN',
@@ -304,6 +323,10 @@ async function pack() {
   try {
     const res = mac ? join(app, 'Contents', 'Resources') : join(app, 'resources')
     await sidecars(res, arch)
+    if (mac) {
+      const { buildConcordWorker } = await import('./build-concord-worker.mjs')
+      copy(buildConcordWorker(arch), join(res, 'sidecar', bundledCore), true)
+    }
     resources(res)
     const { exe, manifest } = buildNative()
     const ext = mac ? '.pkg' : win ? '.zip' : '.tar.gz'

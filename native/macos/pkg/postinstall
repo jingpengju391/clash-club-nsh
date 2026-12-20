@@ -1,28 +1,37 @@
 #!/bin/sh
 set -eu
 [ "$3" = / ] || exit 1
-core='/Applications/Clash Club.app/Contents/Resources/sidecar/concord'
-[ -f "$core" ] && [ ! -L "$core" ] && [ -u "$core" ] && [ "$(/usr/bin/stat -f %u "$core")" = 0 ] || {
-    echo 'The installed Concord core is missing its package permissions.' >&2
-    exit 1
-}
 
-# The original client uses the same helper. Leave its running instance intact.
-name=party.mihomo.helper
+name=org.clash.club.network
 bin=/Library/PrivilegedHelperTools/$name
 plist=/Library/LaunchDaemons/$name.plist
 scripts=$(/usr/bin/dirname "$0")
+major=$(/usr/bin/sw_vers -productVersion | /usr/bin/cut -d. -f1)
+
+# Only touch the private Monterey installation. SMAppService owns the bundled
+# daemon on Ventura and later, even when upgrading a Monterey installation.
+if [ "$major" -ge 13 ] && [ ! -e "$plist" ]; then exit 0; fi
+if [ "$major" -eq 12 ]; then
+    [ -f "$scripts/$name" ] || exit 0
+    /usr/bin/codesign --verify --strict -R='anchor apple generic and identifier "org.clash.club.network"' "$scripts/$name"
+fi
 for file in /Library/PrivilegedHelperTools /Library/LaunchDaemons "$bin" "$plist"; do
     [ ! -L "$file" ] || exit 1
-done
-if /bin/launchctl print "system/$name" >/dev/null 2>&1; then
-    if [ -x "$bin" ] && [ -f "$plist" ] && [ -S /tmp/mihomo-party-helper.sock ]; then
-        exit 0
+    if [ -e "$file" ]; then
+        [ "$(/usr/bin/stat -f %u "$file")" = 0 ] || exit 1
+        [ "$((0$(/usr/bin/stat -f %Lp "$file") & 022))" = 0 ] || exit 1
     fi
-    /bin/launchctl bootout "system/$name"
+done
+if [ -f "$plist" ]; then
+    [ "$(/usr/bin/plutil -extract Label raw "$plist")" = "$name" ] || exit 1
+    [ "$(/usr/bin/plutil -extract Program raw "$plist")" = "$bin" ] || exit 1
+    if /bin/launchctl print "system/$name" >/dev/null 2>&1; then
+        /bin/launchctl bootout "system/$name"
+    fi
+    /bin/rm -f "$plist" "$bin"
 fi
+[ "$major" -eq 12 ] || exit 0
 /bin/mkdir -p /Library/PrivilegedHelperTools /Library/LaunchDaemons
-/usr/bin/install -o root -g wheel -m 0544 "$scripts/$name" "$bin"
+/usr/bin/install -o root -g wheel -m 0555 "$scripts/$name" "$bin"
 /usr/bin/install -o root -g wheel -m 0644 "$scripts/$name.plist" "$plist"
-/bin/launchctl enable "system/$name"
 /bin/launchctl bootstrap system "$plist"

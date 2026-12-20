@@ -297,8 +297,8 @@ async fn lifecycle() -> Result<()> {
     {
         assert!(!state.core_authorized);
         client.send(Action::Tun(true))?;
-        let error = result(&mut rx).await.err().expect("external sidecar");
-        assert!(error.to_string().contains("macOS PKG"));
+        let error = result(&mut rx).await.err().expect("unregistered test process");
+        assert!(error.to_string().contains("签名的网络服务"));
         assert_eq!(fs::read(root.join("mihomo.yaml"))?, saved_control);
         assert_eq!(fs::read(&runtime)?, active);
     }
@@ -311,7 +311,7 @@ async fn lifecycle() -> Result<()> {
     #[cfg(not(target_os = "macos"))]
     assert!(failure.contains("已恢复旧配置") && failure.contains("虚拟网卡未启用"));
     #[cfg(target_os = "macos")]
-    assert!(failure.contains("macOS PKG"));
+    assert!(failure.contains("登录项与扩展"));
     assert_eq!(fs::read(root.join("mihomo.yaml"))?, saved_control);
     assert_eq!(fs::read(&runtime)?, active);
     #[cfg(not(target_os = "macos"))]
