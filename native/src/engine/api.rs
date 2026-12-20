@@ -318,6 +318,8 @@ fn nullable<'de, T: Deserialize<'de> + Default, D: serde::Deserializer<'de>>(
 pub struct Connection {
     pub id: String,
     pub metadata: Metadata,
+    #[serde(skip)]
+    pub diagnostics: String,
     pub upload: u64,
     pub download: u64,
     pub start: String,

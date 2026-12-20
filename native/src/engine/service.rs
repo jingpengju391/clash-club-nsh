@@ -149,6 +149,7 @@ pub(super) struct Service {
     pub(super) mcp: super::mcp::Bridge,
     pub(super) proxy: Option<Lease>,
     streams: Streams,
+    live: Option<super::live::Live>,
     logs: super::logs::Logs,
     sample_tx: mpsc::Sender<Sample>,
     sample_rx: mpsc::Receiver<Sample>,
@@ -245,6 +246,7 @@ impl Service {
             mcp: super::mcp::Bridge::new()?,
             proxy: None,
             streams: Streams::default(),
+            live: None,
             logs: super::logs::Logs::default(),
             sample_tx,
             sample_rx,
@@ -291,6 +293,8 @@ impl Service {
             self.respond(result).await;
         }
         let mut last_recovery = None;
+        let mut audit = tokio::time::interval(Duration::from_secs(1));
+        audit.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut schedule = tokio::time::interval(Duration::from_secs(60));
         schedule.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -341,6 +345,26 @@ impl Service {
                     self.scheduled();
                 },
                 Some(sample)=self.sample_rx.recv()=>self.sample(sample).await,
+                batch=async{self.live.as_mut().unwrap().next().await},if self.live.is_some()=>{
+                    let live=self.live.as_mut().unwrap();
+                    match batch {
+                        Ok(deltas)=>{
+                            for delta in deltas{
+                                if let Err(e)=live.apply(delta,self.usage.as_mut(),false){
+                                    self.record_error(e).await;
+                                    break
+                                }
+                            }
+                        }
+                        Err(_)=>{let _=live.resync(self.usage.as_mut()).await;}
+                    }
+                }
+                _=audit.tick(),if self.live.as_ref().is_some_and(|l|l.record)=>{
+                    if let (Some(live),Some(db))=(&mut self.live,&mut self.usage)
+                        && let Err(e)=live.check(db).await{
+                            self.record_error(e).await;
+                        }
+                }
                 logs=self.logs.next(), if self.page == Some(Page::Logs) => self.emit(logs).await,
             }
         }
@@ -422,10 +446,66 @@ impl Service {
         .await;
     }
 
-    fn sync(&mut self) {
+    async fn finish_live(
+        live: Option<super::live::Live>,
+        db: Option<&mut Recorder>,
+        events: &mpsc::Sender<Event>,
+    ) {
+        if let (Some(mut live), Some(db)) = (live, db)
+            && live.record
+        {
+            let result = tokio::time::timeout(Duration::from_secs(2), live.finish(db)).await;
+            let stopped = live.stop_meter().await;
+            if db.flush(now()).is_err() || !matches!(result, Ok(Ok(()))) || stopped.is_err() {
+                let _ = events.try_send(Event::Failure("内核流量记录未能完成最后一次核对".into()));
+            }
+        }
+    }
+
+    async fn sync(&mut self) {
         let record = self.catalog.app["enableTrafficLogger"] == true;
+        let rpc = self
+            .process
+            .as_ref()
+            .and_then(|p| p.api.rpc.clone())
+            .filter(|rpc| {
+                ["traffic.watch", "core.stats", "connection.watch"]
+                    .iter()
+                    .all(|m| rpc.supports(m))
+            });
+        let wanted = rpc.is_some() && (record || self.page == Some(Page::Connections));
+        if self
+            .live
+            .as_ref()
+            .is_some_and(|l| !wanted || l.record != record)
+        {
+            Self::finish_live(self.live.take(), self.usage.as_mut(), &self.events).await;
+        }
         if !record && let Some(mut db) = self.usage.take() {
             let _ = db.flush(now());
+        }
+        if wanted
+            && self.live.is_none()
+            && let Some(client) = rpc.clone()
+        {
+            let start = async {
+                let db = if record { Some(self.recorder()?) } else { None };
+                super::live::Live::start(client, db).await
+            }
+            .await;
+            match start {
+                Ok(live) => self.live = Some(live),
+                Err(e) => {
+                    let _ = self
+                        .events
+                        .try_send(Event::Failure(format!("内核订阅失败，已切回定时采样：{e}")));
+                }
+            }
+        }
+        if self.page == Some(Page::Connections)
+            && let Some(live) = &mut self.live
+        {
+            live.dirty = true;
         }
         if let Some(p) = &self.process {
             self.streams.sync(
@@ -434,6 +514,7 @@ impl Service {
                 self.page,
                 record,
                 self.catalog.app["traySpeed"] == true,
+                rpc.is_some() && (!wanted || self.live.is_some()),
             );
             self.logs.sync(
                 &p.api,
@@ -458,10 +539,35 @@ impl Service {
         Ok(self.usage.as_mut().unwrap())
     }
 
+    async fn record_error(&mut self, e: anyhow::Error) {
+        self.catalog.app["enableTrafficLogger"] = json!(false);
+        self.sync().await;
+        self.status().await;
+        self.emit(Event::Failure(format!("流量记录已暂停：{e}")))
+            .await;
+    }
+
     async fn sample(&mut self, sample: Sample) {
         let generation = self.streams.generation;
         let record = self.catalog.app["enableTrafficLogger"] == true;
         let (event, result) = match sample {
+            Sample::Totals(g, summary) if g == generation => {
+                self.portrait.sample(summary);
+                if self.page == Some(Page::Connections)
+                    && let Some(live) = &mut self.live
+                    && live.dirty
+                {
+                    let snapshot = live.snapshot(summary);
+                    if self
+                        .events
+                        .try_send(Event::Connections(Arc::new(snapshot)))
+                        .is_err()
+                    {
+                        live.dirty = true;
+                    }
+                }
+                (Some(Event::Summary(summary)), Ok(()))
+            }
             Sample::Snapshot(g, frame) if g == generation => {
                 // Only build the detailed rows for the visible connections page.
                 // Discard stale frames before doing any JSON or database work.
@@ -498,11 +604,7 @@ impl Service {
             other => (other.ui(generation), Ok(())),
         };
         if let Err(e) = result {
-            self.catalog.app["enableTrafficLogger"] = json!(false);
-            self.sync();
-            self.status().await;
-            self.emit(Event::Failure(format!("流量记录已暂停：{e}")))
-                .await;
+            self.record_error(e).await;
         }
         if let Some(event) = event {
             if self.page == Some(Page::Portrait) && matches!(event, Event::Summary(_)) {
@@ -593,7 +695,7 @@ impl Service {
         );
         self.preview_config(&cfg);
         self.dns_guarded = guarded;
-        self.sync();
+        self.sync().await;
         self.status().await;
         Ok(())
     }
@@ -602,6 +704,7 @@ impl Service {
     // out first, and a failed startup never installs it in self.process.
     async fn unexpected_exit(&mut self, last: &mut Option<tokio::time::Instant>) -> Result<()> {
         let restore_proxy = self.proxy.is_some();
+        self.live = None;
         self.process.take();
         let stopped = self.stop().await;
         self.status().await;
@@ -712,6 +815,7 @@ impl Service {
     async fn stop(&mut self) -> Result<()> {
         self.probes.cancel();
         let proxy = self.release().await;
+        Self::finish_live(self.live.take(), self.usage.as_mut(), &self.events).await;
         self.streams.stop();
         self.logs.stop();
         if let Some(task) = self.delay.take() {
@@ -767,7 +871,7 @@ impl Service {
         if page == Some(Page::Core) {
             self.status().await;
         }
-        self.sync();
+        self.sync().await;
         self.refresh().await
     }
 
@@ -1061,6 +1165,9 @@ impl Service {
                 self.progress(CoreProgress::Activating);
             }
             if restart {
+                Self::finish_live(self.live.take(), self.usage.as_mut(), &self.events).await;
+                self.usage = None;
+                self.record_from = now();
                 self.streams.stop();
                 self.logs.stop();
                 let process = self.process.take().unwrap();
@@ -1100,7 +1207,7 @@ impl Service {
                         if self.process.is_none() {
                             let _ = self.release().await;
                         }
-                        self.sync();
+                        self.sync().await;
                         self.status().await;
                         self.refresh_preview().await;
                         let message = if self.process.is_some() {
@@ -1161,7 +1268,7 @@ impl Service {
         if self.mcp.approval_invalid(self.revision) {
             self.mcp_cancel(false).await
         }
-        self.sync();
+        self.sync().await;
         self.status().await;
         Ok(())
     }

@@ -1,7 +1,10 @@
 pub mod api;
 pub mod events;
 mod github;
+mod live;
 mod logs;
+#[cfg(test)]
+mod loopback;
 mod mcp;
 pub mod portrait;
 pub mod probe;

@@ -1,5 +1,5 @@
 use super::{
-    api::{Api, Speed},
+    api::{Api, Speed, Summary},
     events::{Event, Page},
 };
 use anyhow::Result;
@@ -10,6 +10,7 @@ use tokio::{sync::mpsc, task::JoinHandle, time::sleep};
 pub enum Sample {
     Snapshot(u64, Bytes),
     Speed(u64, Speed),
+    Totals(u64, Summary),
 }
 
 #[derive(Default)]
@@ -23,6 +24,7 @@ pub struct Streams {
 struct Selection {
     interval: Option<u64>,
     speed: bool,
+    native: bool,
 }
 
 impl Selection {
@@ -35,6 +37,7 @@ impl Selection {
         Self {
             interval,
             speed: page.is_some() || tray,
+            native: false,
         }
     }
 }
@@ -55,13 +58,34 @@ impl Streams {
         page: Option<Page>,
         record: bool,
         tray: bool,
+        native: bool,
     ) {
-        let selection = Selection::for_view(page, record, tray);
+        let mut selection = Selection::for_view(page, record, tray);
+        selection.native = native;
+        if native {
+            selection.interval = page.map(|_| 1000);
+        }
         if self.selection.as_ref() == Some(&selection) {
             return;
         }
         self.stop();
         let mut paths = vec![];
+        if native {
+            let generation = self.generation;
+            if selection.speed {
+                let tx = tx.clone();
+                let rpc = api.rpc.clone().unwrap();
+                let stats = selection.interval.is_some();
+                self.tasks.push(tokio::spawn(async move {
+                    while !tx.is_closed() {
+                        let _ = traffic(&rpc, &tx, generation, stats).await;
+                        sleep(Duration::from_secs(1)).await;
+                    }
+                }));
+            }
+            self.selection = Some(selection);
+            return;
+        }
         if let Some(interval) = selection.interval {
             paths.push(format!("/connections?interval={interval}"))
         }
@@ -91,6 +115,44 @@ impl Streams {
 impl Drop for Streams {
     fn drop(&mut self) {
         self.stop()
+    }
+}
+
+async fn traffic(
+    rpc: &super::process::rpc::Rpc,
+    tx: &mpsc::Sender<Sample>,
+    generation: u64,
+    stats: bool,
+) -> Result<()> {
+    use serde_json::json;
+    let mut feed = rpc
+        .subscribe("traffic.watch", json!({"intervalMs":1000}))
+        .await?;
+    let mut v = feed.snapshot.take();
+    loop {
+        tx.send(Sample::Speed(
+            generation,
+            Speed {
+                up: v["up"].as_u64().unwrap_or_default(),
+                down: v["down"].as_u64().unwrap_or_default(),
+            },
+        ))
+        .await?;
+        if stats {
+            let detail = rpc.call("core.stats", json!({"view":"detail"})).await?;
+            let summary = Summary {
+                count: detail["connections"]["open"].as_u64().unwrap_or_default() as usize,
+                memory: detail["rss"].as_u64().unwrap_or_default(),
+                upload_total: v["totalUp"].as_u64().unwrap_or_default(),
+                download_total: v["totalDown"].as_u64().unwrap_or_default(),
+            };
+            tx.send(Sample::Totals(generation, summary)).await?;
+        }
+        v = feed
+            .next()
+            .await?
+            .pop()
+            .ok_or_else(|| anyhow::anyhow!("内核流量事件为空"))?;
     }
 }
 

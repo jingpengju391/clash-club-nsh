@@ -234,6 +234,7 @@ pub struct Recorder {
     generation: u64,
     previous: HashMap<String, (u64, u64, u64)>,
     pending: hashbrown::HashMap<Key, Totals, std::hash::RandomState>,
+    pub(super) detail: [u64; 2],
     last_cleanup: i64,
     last_flush: i64,
 }
@@ -252,6 +253,10 @@ impl Recorder {
                 PRIMARY KEY (resolution,bucket,source_ip,host,outbound,process)
             ) WITHOUT ROWID, STRICT;
             CREATE TABLE IF NOT EXISTS traffic_usage_batches(id TEXT PRIMARY KEY,created_at INTEGER NOT NULL) WITHOUT ROWID, STRICT;
+            CREATE TABLE IF NOT EXISTS concord_audit(
+                session TEXT PRIMARY KEY,batch INTEGER NOT NULL,updated INTEGER NOT NULL,
+                up INTEGER NOT NULL,down INTEGER NOT NULL
+            ) WITHOUT ROWID, STRICT;
             PRAGMA user_version=1;")?;
         insights::init(&mut db, now)?;
         Ok(Self {
@@ -260,20 +265,54 @@ impl Recorder {
             generation: 0,
             previous: HashMap::new(),
             pending: Default::default(),
+            detail: [0; 2],
             last_cleanup: 0,
             last_flush: now,
         })
     }
     pub fn record(&mut self, snapshot: &Connections, now: i64) -> Result<()> {
-        self.aggregate(snapshot.connections.iter().map(Reading::from), now)
+        self.aggregate(snapshot.connections.iter().map(Reading::from), now, true)
     }
     pub fn record_counters(&mut self, counters: &Counters<'_>, now: i64) -> Result<()> {
-        self.aggregate(counters.0.connections.iter().map(Reading::from), now)
+        self.aggregate(counters.0.connections.iter().map(Reading::from), now, true)
     }
+    // The ledger has coarser time buckets and no source IP. Keep it separate
+    // from detailed traffic, even when a lost acknowledgement replays a batch.
+    pub(super) fn audit(
+        &mut self,
+        session: &str,
+        id: u64,
+        bytes: [u64; 2],
+        now: i64,
+    ) -> Result<bool> {
+        self.flush(now)?;
+        Ok(self.db.execute(
+            "INSERT INTO concord_audit VALUES(?,?,?,?,?)
+            ON CONFLICT(session) DO UPDATE SET batch=excluded.batch,updated=excluded.updated,
+                up=up+excluded.up,down=down+excluded.down WHERE excluded.batch>batch",
+            params![session, id, now, bytes[0], bytes[1]],
+        )? == 1)
+    }
+
+    pub(super) fn changed<'a>(
+        &mut self,
+        rows: impl Iterator<Item = &'a Connection>,
+        closed: &[u64],
+        now: i64,
+        full: bool,
+    ) -> Result<()> {
+        self.aggregate(rows.map(Reading::from), now, full)?;
+        for id in closed {
+            self.previous.remove(&id.to_string());
+        }
+        Ok(())
+    }
+
     fn aggregate<'a>(
         &mut self,
         entries: impl Iterator<Item = Reading<'a>>,
         now: i64,
+        full: bool,
     ) -> Result<()> {
         self.generation += 1;
         for c in entries {
@@ -314,12 +353,16 @@ impl Recorder {
                     e.insert_with_key(key.owned(), Totals::default())
                 }
             };
+            self.detail[0] += up;
+            self.detail[1] += down;
             entry.up += up;
             entry.down += down;
             entry.count += 1;
         }
-        self.previous
-            .retain(|_, (_, _, generation)| *generation == self.generation);
+        if full {
+            self.previous
+                .retain(|_, (_, _, generation)| *generation == self.generation);
+        }
         if self.previous.capacity() > 4096 && self.previous.len() * 4 < self.previous.capacity() {
             self.previous.shrink_to_fit()
         }
@@ -359,6 +402,7 @@ impl Recorder {
         }
         if cleanup {
             insights::cleanup(&tx, now)?;
+            tx.execute("DELETE FROM concord_audit WHERE updated<?", [now - DAY])?;
             for (res, keep) in TIERS {
                 tx.execute(
                     "DELETE FROM traffic_usage WHERE resolution=? AND bucket<?",

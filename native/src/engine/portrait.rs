@@ -172,6 +172,22 @@ impl Logbook {
             download_total: u64,
         }
         if self.flight.is_some()
+            && let Some(rpc) = &api.rpc
+            && rpc.supports("traffic.watch")
+            && let Ok(Ok(feed)) = tokio::time::timeout(
+                Duration::from_millis(300),
+                rpc.subscribe("traffic.watch", serde_json::json!({})),
+            )
+            .await
+        {
+            self.sample(Summary {
+                upload_total: feed.snapshot["totalUp"].as_u64().unwrap_or_default(),
+                download_total: feed.snapshot["totalDown"].as_u64().unwrap_or_default(),
+                ..Default::default()
+            });
+            return;
+        }
+        if self.flight.is_some()
             && let Ok(Ok(totals)) = tokio::time::timeout(
                 Duration::from_millis(300),
                 api.get::<Totals>("/connections"),
