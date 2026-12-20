@@ -2672,6 +2672,39 @@ fn sunset_service_order_updates_the_fixed_dashboard_and_survives_reopening() -> 
     Ok(())
 }
 
+#[component]
+fn MeshPeersFixture() -> impl IntoElement {
+    let s = running_state();
+    let mut status = s.status.get_untracked().unwrap();
+    Arc::make_mut(&mut status.config).control["mesh"]["tailscale"]["enable"] = json!(true);
+    s.receive(Event::Ready(status));
+    s.page.set(Page::Core);
+    s.mesh.set(crate::engine::mesh::Status::parse(&json!({
+        "state":"running","peers":[{"name":"fixture","id":"device",
+            "addrs":["100.64.0.7"],"exitOption":true,"online":false}]
+    })));
+    crate::window(s)
+}
+
+#[test]
+fn mesh_unknown_presence_keeps_ping_and_exit_confirmation_available() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<MeshPeersFixture>(),
+        nsh_core::platform::Os::MacOs,
+        1120.,
+        900.,
+    );
+    app.wait_for("组网设备（1）")?;
+    app.press("组网设备（1）")?;
+    app.wait_for("探测延迟")?;
+    assert!(app.screen().enabled("探测延迟")?);
+    app.press("设为出口")?;
+    app.wait_for("切换组网出口")?;
+    app.press("label:返回 >> nth=0")?;
+    app.wait_for("探测延迟")?;
+    Ok(())
+}
+
 #[test]
 fn mesh_enabling_requires_local_confirmation() -> Result<(), String> {
     let mut app = fixture(1120., 900.);

@@ -309,6 +309,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mesh_unknown_presence_needs_a_live_probe_and_a_matching_exit() -> Result<()> {
+        use crate::engine::{
+            events::Event,
+            mesh::{Request, Status},
+        };
+        let (io, mut server) = tokio::io::duplex(8192);
+        let (rpc, task) = Rpc::connect(io);
+        let status = json!({"state":"running","peers":[
+            {"id":"a","addrs":["100.64.0.7"],"online":false,"exitOption":true}
+        ]});
+        let target = Status::parse(&status).peers[0].target.clone();
+        let mut replaced = status.clone();
+        replaced["peers"][0]["id"] = json!("b");
+        let service = async move {
+            let pong = json!({"path":"relay","latencyUs":2200});
+            for (method, reply) in [
+                ("mesh.status", status.clone()),
+                ("mesh.ping", pong.clone()),
+                ("mesh.status", status.clone()),
+                ("mesh.ping", Value::Null),
+                ("mesh.status", status.clone()),
+                ("mesh.ping", pong.clone()),
+                ("mesh.status", replaced),
+                ("mesh.status", status.clone()),
+                ("mesh.ping", pong),
+                ("mesh.status", status),
+                ("mesh.setExitNode", json!({})),
+            ] {
+                let req: Value = serde_json::from_slice(&read_frame(&mut server).await?)?;
+                assert_eq!(req["method"], method);
+                if method == "mesh.ping" {
+                    assert_eq!(req["params"]["addr"], "100.64.0.7");
+                } else if method == "mesh.setExitNode" {
+                    assert_eq!(req["params"]["exitNode"], "100.64.0.7");
+                }
+                let answer = if reply.is_null() {
+                    json!({"id":req["id"],"error":{"message":"timeout"}})
+                } else {
+                    json!({"id":req["id"],"result":reply})
+                };
+                write_frame(&mut server, &serde_json::to_vec(&answer)?).await?;
+            }
+            anyhow::Ok(())
+        };
+        let client = async {
+            assert!(matches!(Request::Ping(target.clone()).run(&rpc).await?,
+                Event::Notice(text) if text.contains("中继")));
+            let exit = Request::SetExit(Some(target));
+            assert!(exit.clone().run(&rpc).await.is_err());
+            assert!(exit.clone().run(&rpc).await.is_err());
+            exit.run(&rpc).await?;
+            anyhow::Ok(())
+        };
+        timeout(Duration::from_secs(2), async {
+            tokio::try_join!(service, client)
+        })
+        .await??;
+        task.await?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn only_unfinished_requests_send_cancel() -> Result<()> {
         let (io, mut peer) = tokio::io::duplex(4096);
         let (rpc, task) = Rpc::connect(io);

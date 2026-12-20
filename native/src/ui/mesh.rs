@@ -21,7 +21,7 @@ fn peer_row(s: State, peer: &Peer) -> View {
     } else if peer.online {
         "在线"
     } else {
-        "离线"
+        "未确认在线"
     };
     let mut line = row().flex_wrap().child(
         view()
@@ -30,22 +30,25 @@ fn peer_row(s: State, peer: &Peer) -> View {
             .child(label(name.clone()).truncate())
             .child(secondary(format!("{} · {status}", peer.addr()))),
     );
-    if peer.online {
-        line = line.child(button("探测延迟", move || {
-            s.send(action(Request::Ping(ping.clone())))
+    line = line.child(button("探测延迟", move || {
+        s.send(action(Request::Ping(ping.clone())))
+    }));
+    if peer.exit && !peer.selected {
+        let addr = peer.addr();
+        let check = if peer.online {
+            ""
+        } else {
+            "将先探测设备，无法连通时保留当前出口。"
+        };
+        line = line.child(button("设为出口", move || {
+            s.confirm(
+                "切换组网出口",
+                format!(
+                    "将当前 Tailscale 网络的出口切换到 {name}（{addr}）。{check}请只使用可信设备。"
+                ),
+                action(Request::SetExit(Some(target.clone()))),
+            )
         }));
-        if peer.exit && !peer.selected {
-            let addr = peer.addr();
-            line = line.child(button("设为出口", move || {
-                s.confirm(
-                    "切换组网出口",
-                    format!(
-                        "将当前 Tailscale 网络的出口切换到 {name}（{addr}）。请只使用可信设备。"
-                    ),
-                    action(Request::SetExit(Some(target.clone()))),
-                )
-            }));
-        }
     }
     line
 }

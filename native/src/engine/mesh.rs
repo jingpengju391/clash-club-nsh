@@ -66,7 +66,7 @@ fn label(value: &str) -> String {
 }
 
 impl Status {
-    pub(super) fn parse(v: &Value) -> Self {
+    pub(crate) fn parse(v: &Value) -> Self {
         let exit = string(v, "exitNode");
         let peers = array(v, "peers");
         Self {
@@ -99,16 +99,15 @@ impl Status {
             _ => "等待内核状态",
         }
     }
-    fn peer(&self, target: &Target, exit: bool) -> Result<IpAddr> {
+    fn peer(&self, target: &Target, exit: bool) -> Result<&Peer> {
         ensure!(self.state == "running", "组网尚未连接");
         let peer = self
             .peers
             .iter()
             .find(|p| p.target == *target)
             .context("设备或地址已变更，请刷新后重试")?;
-        ensure!(peer.online, "设备已离线");
         ensure!(!exit || peer.exit, "此设备不再提供出口");
-        Ok(peer.addr())
+        Ok(peer)
     }
 }
 
@@ -163,13 +162,34 @@ pub(crate) fn login_url(url: &str, control: &Value) -> Option<String> {
     allowed.then(|| url.to_string())
 }
 
+async fn current(rpc: &Rpc) -> Result<Value> {
+    rpc.call("mesh.status", json!({"network":"tailscale"}))
+        .await
+        .map_err(|_| anyhow::anyhow!("读取组网状态失败"))
+}
+
+async fn ping(rpc: &Rpc, addr: IpAddr) -> Result<(f64, &'static str)> {
+    let reply = rpc
+        .call(
+            "mesh.ping",
+            json!({"network":"tailscale","addr":addr,"timeoutMs":5000}),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("组网探测失败或超时"))?;
+    let latency = reply["latencyUs"].as_u64().context("内核没有返回延迟")? as f64 / 1000.;
+    let path = match string(&reply, "path") {
+        "direct" => "直连",
+        "relay" => "中继",
+        "peer" => "设备转发",
+        _ => "未知路径",
+    };
+    Ok((latency, path))
+}
+
 impl Request {
     pub(super) async fn run(self, rpc: &Rpc) -> Result<Event> {
         let network = json!({"network":"tailscale"});
-        let raw = rpc
-            .call("mesh.status", network.clone())
-            .await
-            .map_err(|_| anyhow::anyhow!("读取组网状态失败"))?;
+        let raw = current(rpc).await?;
         let status = Status::parse(&raw);
         let message = match self {
             Self::Refresh => return Ok(Event::Mesh(status)),
@@ -204,7 +224,16 @@ impl Request {
             Self::SetExit(peer) => {
                 ensure!(status.state == "running", "组网尚未连接");
                 let addr = match peer {
-                    Some(target) => status.peer(&target, true)?.to_string(),
+                    Some(target) => {
+                        let peer = status.peer(&target, true)?;
+                        // Controllers can omit online presence for reachable peers.
+                        // Recheck the exact peer and its routes after the round trip.
+                        if !peer.online {
+                            ping(rpc, peer.addr()).await?;
+                            Status::parse(&current(rpc).await?).peer(&target, true)?;
+                        }
+                        peer.addr().to_string()
+                    }
                     None => String::new(),
                 };
                 // Status reports a peer id, but the setter consumes an IP or a name.
@@ -217,22 +246,7 @@ impl Request {
                 "已提交出口变更，请核对当前出口"
             }
             Self::Ping(peer) => {
-                let addr = status.peer(&peer, false)?;
-                let reply = rpc
-                    .call(
-                        "mesh.ping",
-                        json!({"network":"tailscale","addr":addr,"timeoutMs":5000}),
-                    )
-                    .await
-                    .map_err(|_| anyhow::anyhow!("组网探测失败或超时"))?;
-                let latency =
-                    reply["latencyUs"].as_u64().context("内核没有返回延迟")? as f64 / 1000.;
-                let path = match string(&reply, "path") {
-                    "direct" => "直连",
-                    "relay" => "中继",
-                    "peer" => "设备转发",
-                    _ => "未知路径",
-                };
+                let (latency, path) = ping(rpc, status.peer(&peer, false)?.addr()).await?;
                 return Ok(Event::Notice(format!("组网延迟 {latency:.2} ms · {path}")));
             }
         };
@@ -281,7 +295,10 @@ mod tests {
         let status = Status::parse(&raw);
         let p = &status.peers[0];
         assert!(p.selected);
-        assert_eq!(status.peer(&p.target, true)?.to_string(), "100.64.0.2");
+        assert_eq!(
+            status.peer(&p.target, true)?.addr().to_string(),
+            "100.64.0.2"
+        );
         raw["peers"][0]["exitOption"] = json!(false);
         assert!(Status::parse(&raw).peer(&p.target, true).is_err());
         assert!(Status::parse(&raw).peer(&p.target, false).is_ok());
