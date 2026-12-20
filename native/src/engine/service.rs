@@ -797,6 +797,18 @@ impl Service {
     }
 
     async fn start(&mut self) -> Result<()> {
+        self.start_without_proxy().await?;
+        if self.catalog.app["sysProxy"]["enable"] == true {
+            let result = self
+                .enable_proxy(false)
+                .await
+                .context("内核已启动，但未能恢复系统代理");
+            self.respond(result).await;
+        }
+        Ok(())
+    }
+
+    async fn start_without_proxy(&mut self) -> Result<()> {
         self.start_core(false).await?;
         self.refresh_after_change("内核已启动").await;
         Ok(())
@@ -858,10 +870,10 @@ impl Service {
             );
             *last = Some(tokio::time::Instant::now());
         }
-        let mut recovery = self.start().await;
+        let mut recovery = self.start_without_proxy().await;
         if cfg!(target_os = "macos") && recovery.is_err() {
             tokio::time::sleep(Duration::from_millis(750)).await;
-            recovery = self.start().await;
+            recovery = self.start_without_proxy().await;
         }
         recovery.context("内核意外退出，自动重启失败")?;
         if restore_proxy {
@@ -937,7 +949,26 @@ impl Service {
             cleanup?;
             return Err(error);
         }
+        let saved = if interactive {
+            self.remember_proxy(true)
+        } else {
+            Ok(())
+        };
         self.status().await;
+        saved
+    }
+
+    // Only explicit switches change the preference. Shutdown releases the OS
+    // setting while keeping the user's choice for the next launch.
+    fn remember_proxy(&mut self, on: bool) -> Result<()> {
+        if self.catalog.app["sysProxy"]["enable"] == on {
+            return Ok(());
+        }
+        let mut app = self.catalog.app.clone();
+        app["sysProxy"]["enable"] = json!(on);
+        storage::atomic_write(&self.ws.root.join("config.yaml"), yaml(&app)?.as_bytes())
+            .context("系统代理已切换，但无法保存下次启动的偏好")?;
+        self.catalog.app = app;
         Ok(())
     }
 
@@ -1832,7 +1863,9 @@ impl Service {
             SystemProxy(true) => self.enable_proxy(true).await?,
             SystemProxy(false) => {
                 self.release().await?;
+                let saved = self.remember_proxy(false);
                 self.status().await;
+                saved?;
             }
             Tun(on) => self.set_tun(on).await?,
             Change(action) => {
@@ -2095,6 +2128,65 @@ fn merge_settings(to: &mut Value, patch: Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore = "requires prepared Concord sidecar, isolated system proxy"]
+    async fn loopback_proxy_choice_survives_app_restart() -> Result<()> {
+        use super::super::proxy::with_test_proxy;
+        let tmp = tempfile::tempdir()?;
+        let ws = Workspace::open(tmp.path().to_owned())?;
+        let before = Catalog::load(&ws)?;
+        let mut draft = before.draft();
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0))?
+            .local_addr()?
+            .port();
+        draft.catalog.control["mixed-port"] = json!(port);
+        draft.catalog.app["autoCheckUpdate"] = json!(false);
+        draft.catalog.app["autoStartCore"] = json!(true);
+        draft.add(
+            Kind::Profile,
+            json!({"name":"isolated"}),
+            "rules: ['MATCH,DIRECT']\n".into(),
+        )?;
+        draft.save_indices(&before)?;
+        ws.stage(&draft.changes)?.commit()?;
+        let (tx, _events) = mpsc::channel(256);
+        let (client, commands) = Client::capture();
+        let views = client.views.subscribe();
+        drop(client);
+        let open = |ws| Service::new(ws, storage::assets()?, tx.clone(), views.clone());
+        with_test_proxy(async {
+            let mut s = open(ws)?;
+            s.start().await?;
+            assert!(s.proxy.is_none());
+            s.handle(Action::SystemProxy(true)).await?;
+            assert!(s.proxy.is_some());
+            s.stop().await?;
+            assert!(s.proxy.is_none());
+            assert_eq!(Catalog::load(&s.ws)?.app["sysProxy"]["enable"], true);
+            drop(s);
+
+            let mut s = open(Workspace::open(tmp.path().to_owned())?)?;
+            s.run(commands).await;
+            assert!(s.listening() && s.proxy.is_some());
+            s.handle(Action::Restart).await?;
+            assert!(s.proxy.is_some());
+            s.stop().await?;
+            // The nested mock starts with a different app's proxy in place.
+            with_test_proxy(s.start()).await?;
+            assert!(s.listening() && s.proxy.is_none());
+            s.stop().await?;
+            s.start().await?;
+            assert!(s.proxy.is_some());
+            s.handle(Action::SystemProxy(false)).await?;
+            assert_eq!(Catalog::load(&s.ws)?.app["sysProxy"]["enable"], false);
+            s.handle(Action::Restart).await?;
+            assert!(s.listening() && s.proxy.is_none());
+            s.stop().await
+        })
+        .await
+    }
 
     #[tokio::test]
     #[ignore = "requires prepared Concord sidecar"]
