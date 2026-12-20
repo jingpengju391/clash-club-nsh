@@ -63,6 +63,14 @@ pub fn core(p: &Process, v: &Value, live: Option<&Live>, db: Option<&Recorder>) 
         lines.push(format!("DNS 主缓存 {used} / {limit}"));
     }
     if let Some(l) = live {
+        if !l.connected() {
+            lines.push("连接订阅中断，正在重试".into());
+        } else if l.interruptions > 0 {
+            lines.push(format!(
+                "连接订阅已恢复 {} 次，中断期间关闭的连接可能缺少明细",
+                l.interruptions
+            ));
+        }
         if !l.last_end.is_empty() {
             lines.push(l.last_end.clone());
         }
@@ -77,7 +85,14 @@ pub fn core(p: &Process, v: &Value, live: Option<&Live>, db: Option<&Recorder>) 
                 "内核账本    ↑ {} B    ↓ {} B",
                 l.ledger[0], l.ledger[1]
             ));
-            lines.push("账本每 5 秒核对，采样时刻不同会有暂时差额。".into());
+            lines.push(
+                if l.audit_pending {
+                    "账本核对失败，正在重试。连接明细仍在记录。"
+                } else {
+                    "账本每 5 秒核对，采样时刻不同会有暂时差额。"
+                }
+                .into(),
+            );
         }
     }
     lines

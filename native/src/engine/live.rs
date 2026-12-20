@@ -77,6 +77,8 @@ pub(super) struct Live {
     session: String,
     pub ledger: [u64; 2],
     pub last_end: String,
+    pub interruptions: u64,
+    pub audit_pending: bool,
     next_audit: Instant,
 }
 
@@ -92,6 +94,8 @@ impl Live {
             session: uuid::Uuid::new_v4().to_string(),
             ledger: [0; 2],
             last_end: String::new(),
+            interruptions: 0,
+            audit_pending: false,
             next_audit: Instant::now() + Duration::from_secs(5),
         };
         let result = async {
@@ -122,14 +126,21 @@ impl Live {
         Ok(())
     }
 
+    pub fn connected(&self) -> bool {
+        self.feed.is_some()
+    }
+
     pub async fn next(&mut self) -> Result<Vec<Value>> {
-        match &mut self.feed {
-            Some(feed) => feed.next().await,
-            None => {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                anyhow::bail!("等待同步连接")
-            }
+        let Some(feed) = &mut self.feed else {
+            // The service's persistent timer drives retries even if select cancels this future.
+            return std::future::pending().await;
+        };
+        let result = feed.next().await;
+        if result.is_err() {
+            self.feed = None;
+            self.interruptions += 1;
         }
+        result
     }
 
     pub fn apply(&mut self, value: Value, db: Option<&mut Recorder>, full: bool) -> Result<()> {
@@ -219,10 +230,23 @@ impl Live {
         Ok(true)
     }
 
-    pub async fn check(&mut self, db: &mut Recorder) -> Result<()> {
-        if self.record && Instant::now() >= self.next_audit {
+    pub async fn check(&mut self, mut db: Option<&mut Recorder>) -> Result<()> {
+        if !self.connected() {
+            let _ = self.resync(db.as_deref_mut()).await;
+        }
+        if self.record
+            && let Some(db) = db
+            && Instant::now() >= self.next_audit
+        {
             self.next_audit = Instant::now() + Duration::from_secs(5);
-            self.audit(db).await?;
+            // A delayed ledger or lost ack must not suspend source-IP accounting.
+            self.audit_pending = !matches!(
+                timeout(Duration::from_secs(2), self.audit(db)).await,
+                Ok(Ok(_))
+            );
+            if self.audit_pending {
+                db.flush(now())?;
+            }
         }
         Ok(())
     }

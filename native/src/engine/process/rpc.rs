@@ -221,6 +221,51 @@ async fn dispatch(
 mod tests {
     use super::*;
     #[tokio::test]
+    async fn interrupted_watch_retries_after_failed_resync() -> Result<()> {
+        use crate::engine::live::Live;
+        let (io, mut peer) = tokio::io::duplex(8192);
+        let (rpc, task) = Rpc::connect(io);
+        let server = async move {
+            for attempt in 1..=3 {
+                let mut req: Value = serde_json::from_slice(&read_frame(&mut peer).await?)?;
+                while req["method"] == "$/cancel" {
+                    req = serde_json::from_slice(&read_frame(&mut peer).await?)?;
+                }
+                assert_eq!(req["method"], "connection.watch");
+                let msg = if attempt == 2 {
+                    json!({"id":req["id"],"error":{"message":"busy"}})
+                } else {
+                    json!({"id":req["id"],"result":{"sub":attempt,"snapshot":{"connections":[]}}})
+                };
+                write_frame(&mut peer, &serde_json::to_vec(&msg)?).await?;
+                if attempt != 2 {
+                    let event = json!({"method":"$/event","params":{"sub":attempt,"seq":1,"resync":attempt==1,"data":[{"closed":[4]}]}});
+                    write_frame(&mut peer, &serde_json::to_vec(&event)?).await?;
+                }
+            }
+            read_frame(&mut peer).await?;
+            anyhow::Ok(())
+        };
+        let client = async {
+            let mut live = Live::start(rpc.clone(), None).await?;
+            assert!(live.next().await.is_err());
+            assert!(live.resync(None).await.is_err());
+            assert!(!live.connected());
+            live.check(None).await?;
+            assert!(live.connected());
+            assert_eq!(live.interruptions, 1);
+            assert_eq!(live.next().await?, vec![json!({"closed":[4]})]);
+            anyhow::Ok(())
+        };
+        timeout(Duration::from_secs(2), async {
+            tokio::try_join!(server, client)
+        })
+        .await??;
+        task.await?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn interleaved_events_credit_cancel_and_disconnect() -> Result<()> {
         let (io, mut peer) = tokio::io::duplex(8192);
         let (rpc, task) = Rpc::connect(io);

@@ -344,6 +344,16 @@ impl Service {
                     if self.listening() { self.portrait.save(&self.ws); }
                     self.scheduled();
                 },
+                _=audit.tick(),if self.live.is_some()=>{
+                    if let Some(live)=&self.live && live.routes.receiver_count()==0{
+                        live.routes.send_if_modified(|routes|{routes.clear();false});
+                        if self.page!=Some(Page::Connections) && !live.record{ self.live=None; }
+                    }
+                    if let Some(live)=&mut self.live
+                        && let Err(e)=live.check(self.usage.as_mut()).await{
+                            self.record_error(e).await;
+                        }
+                }
                 Some(sample)=self.sample_rx.recv()=>self.sample(sample).await,
                 batch=async{self.live.as_mut().unwrap().next().await},if self.live.is_some()=>{
                     let live=self.live.as_mut().unwrap();
@@ -356,18 +366,12 @@ impl Service {
                                 }
                             }
                         }
-                        Err(_)=>{let _=live.resync(self.usage.as_mut()).await;}
-                    }
-                }
-                _=audit.tick(),if self.live.is_some()=>{
-                    if let Some(live)=&self.live && live.routes.receiver_count()==0{
-                        live.routes.send_if_modified(|routes|{routes.clear();false});
-                        if self.page!=Some(Page::Connections) && !live.record{ self.live=None; }
-                    }
-                    if let (Some(live),Some(db))=(&mut self.live,&mut self.usage)
-                        && let Err(e)=live.check(db).await{
-                            self.record_error(e).await;
+                        Err(_)=>{
+                            if live.resync(self.usage.as_mut()).await.is_err() {
+                                let _ = self.events.try_send(Event::Failure("连接订阅中断，正在重试".into()));
+                            }
                         }
+                    }
                 }
                 logs=self.logs.next(), if self.page == Some(Page::Logs) => self.emit(logs).await,
             }
@@ -1808,6 +1812,65 @@ fn merge_settings(to: &mut Value, patch: Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires prepared Concord sidecar"]
+    async fn loopback_recording_survives_view_changes_and_resync() -> Result<()> {
+        use crate::engine::loopback::{pair, start};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let tmp = tempfile::tempdir()?;
+        let (core, port) = start(tmp.path(), json!({"rules":["MATCH,DIRECT"]})).await?;
+        let ws = Workspace::open(tmp.path().to_owned())?;
+        let (tx, mut events) = mpsc::channel(48);
+        let (client, _) = Client::capture();
+        let mut s = Service::new(ws, storage::assets()?, tx, client.views.subscribe())?;
+        s.process = Some(core);
+        s.catalog.app["enableTrafficLogger"] = json!(true);
+        s.view(Some(Page::Connections), false).await?;
+        let channel = s.live.as_ref().unwrap().routes.clone();
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let (mut a, mut b) = pair(port, &target).await?;
+            for i in 1..=3 {
+                s.view(None, false).await?;
+                a.write_all(&[1; 1024]).await?;
+                b.read_exact(&mut [0; 1024]).await?;
+                s.view(Some(Page::Connections), false).await?;
+                let live = s.live.as_mut().unwrap();
+                assert!(live.routes.same_channel(&channel));
+                // Reading the payload can precede publication of its running counter.
+                while s.usage.as_ref().unwrap().detail[0] < 1024 * i {
+                    for delta in live.next().await? {
+                        live.apply(delta, s.usage.as_mut(), false)?;
+                    }
+                }
+                live.resync(s.usage.as_mut()).await?;
+                assert_eq!(s.usage.as_ref().unwrap().detail, [1024 * i, 0]);
+            }
+            b.write_all(&[2; 512]).await?;
+            a.read_exact(&mut [0; 512]).await?;
+            drop((a, b));
+            let live = s.live.as_mut().unwrap();
+            while s.usage.as_ref().unwrap().detail[1] == 0 {
+                for delta in live.next().await? {
+                    live.apply(delta, s.usage.as_mut(), false)?;
+                }
+            }
+            anyhow::Ok(())
+        })
+        .await??;
+        s.stop().await?;
+        while let Ok(event) = events.try_recv() {
+            if let Event::Failure(reason) = event {
+                anyhow::bail!("{reason}")
+            }
+        }
+        let report = s
+            .recorder()?
+            .report(Range::Hour, Dimension::Source, now())?;
+        assert_eq!(report.rows, vec![("127.0.0.1".into(), 3072, 512)]);
+        Ok(())
+    }
 
     #[tokio::test]
     #[ignore = "requires prepared Concord sidecar"]
