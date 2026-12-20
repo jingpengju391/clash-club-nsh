@@ -328,6 +328,14 @@ fn merge_control(
         exclude_proxy_servers(profile, &mut exclude);
     }
     profile["tun"][EXCLUDE] = Value::from(exclude);
+    // Concord budgets the answer cache per resolver. Set the managed default
+    // only after merging so even an explicit 0 (core default) survives.
+    if control_dns
+        && profile["dns"]["enable"] == true
+        && profile["dns"].get("cache-max-size").is_none()
+    {
+        profile["dns"]["cache-max-size"] = json!(2048);
+    }
     if !control_dns && profile["dns"]["enable"] != true {
         profile["tun"]["dns-hijack"] = json!([])
     }
@@ -597,6 +605,43 @@ mod tests {
         );
         d.catalog.control["tun"] = json!(false);
         assert!(d.compile(&ws).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn default_dns_budget_only_applies_to_enabled_managed_dns() -> Result<()> {
+        let app = json!({"controlDns":true});
+        let mut control = json!({"dns":{"enable":true}});
+        let profile = json!({"dns":{"enable":true,"cache-algorithm":"arc"}});
+        for (managed, guard, enabled) in [
+            (false, false, true),
+            (true, true, true),
+            (true, false, false),
+        ] {
+            let mut cfg = profile.clone();
+            let patch = json!({"dns":{"enable":enabled}});
+            merge_control(
+                &mut cfg,
+                patch,
+                &json!({"controlDns":managed}),
+                false,
+                guard,
+            )?;
+            assert!(cfg["dns"].get("cache-max-size").is_none());
+        }
+        let mut cfg = profile.clone();
+        merge_control(&mut cfg, control.clone(), &app, false, false)?;
+        assert_eq!(cfg["dns"]["cache-max-size"], 2048);
+        assert_eq!(cfg["dns"]["cache-algorithm"], "arc");
+        for size in [0, 128, 8192] {
+            let mut cfg = profile.clone();
+            cfg["dns"]["cache-max-size"] = json!(size);
+            merge_control(&mut cfg, control.clone(), &app, false, false)?;
+            assert_eq!(cfg["dns"]["cache-max-size"], size);
+        }
+        control["dns"]["cache-max-size"] = json!(4096);
+        merge_control(&mut cfg, control, &app, false, false)?;
+        assert_eq!(cfg["dns"]["cache-max-size"], 4096);
         Ok(())
     }
 

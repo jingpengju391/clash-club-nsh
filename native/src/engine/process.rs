@@ -728,6 +728,45 @@ mod patch_tests {
 
     #[tokio::test]
     #[ignore = "requires prepared Concord sidecar"]
+    async fn loopback_managed_dns_budget_leaves_fake_ip_pool_unchanged() -> Result<()> {
+        let isolated = Inspector::isolated(core::binary(&crate::storage::assets()?)?).await?;
+        let ws = Workspace::open(isolated.dir.clone())?;
+        let mut draft = Catalog::load(&ws)?.draft();
+        draft.catalog.app["controlDns"] = json!(true);
+        for key in [
+            "nameserver",
+            "default-nameserver",
+            "proxy-server-nameserver",
+        ] {
+            draft.catalog.control["dns"][key] = json!(["127.0.0.1:1"]);
+        }
+        let mut pool = None;
+        for expected in [2048, 256] {
+            if pool.is_some() {
+                draft.catalog.control["dns"]["cache-max-size"] = json!(expected);
+            }
+            atomic_write(
+                &isolated.dir.join("config.yaml"),
+                &serde_json::to_vec(&draft.compile(&ws)?)?,
+            )?;
+            isolated.rpc.call("config.apply", json!({})).await?;
+            let stats = isolated
+                .rpc
+                .call("core.stats", json!({"view":"detail"}))
+                .await?;
+            let dns = &stats["dns"];
+            assert_eq!(dns["mainCache"]["limit"], expected);
+            let capacity = dns["fakeIpV4"]["limit"]
+                .as_u64()
+                .context("missing Fake-IP pool")?;
+            assert!(capacity > 0);
+            assert_eq!(capacity, *pool.get_or_insert(capacity));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires prepared Concord sidecar"]
     async fn loopback_tun_intent_round_trips_before_listeners_start() -> Result<()> {
         // A configured, never-started engine accepts TUN changes without opening a device.
         let isolated = Inspector::isolated(core::binary(&crate::storage::assets()?)?).await?;
