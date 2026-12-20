@@ -1,5 +1,5 @@
 use super::{
-    api::{Api, Connections, Proxies, Rule, Summary},
+    api::{Api, Connections, Proxies, ProxyWatch, Rule, Summary},
     events::{Action, Change, CoreProgress, Editor, Event, Page, Status},
     process::{CoreFiles, MixedPort, Process},
     proxy::Lease,
@@ -139,6 +139,7 @@ pub(super) struct Service {
     removal: Option<crate::config::Removal>,
     pub page: Option<Page>,
     show_routes: bool,
+    proxy_watch: Option<ProxyWatch>,
     probes: super::probe::Worker,
     views: watch::Receiver<Option<Page>>,
     current_ticket: Option<u64>,
@@ -224,6 +225,7 @@ impl Service {
             rule_preview: Arc::default(),
             page: Some(Page::Overview),
             show_routes: false,
+            proxy_watch: None,
             probes: Default::default(),
             views,
             current_ticket: None,
@@ -339,6 +341,14 @@ impl Service {
                         && let Err(e)=live.check(self.usage.as_mut()).await{
                             self.record_error(e).await;
                         }
+                }
+                batch=async{self.proxy_watch.as_mut().unwrap().feed.next().await},if self.proxy_watch.is_some()=>{
+                    let result=async {
+                        let rpc=self.process.as_ref().unwrap().api.rpc.as_ref().unwrap();
+                        self.proxy_watch.as_mut().unwrap().apply(rpc,batch?).await
+                    }.await;
+                    if result.is_ok(){self.publish_proxies().await;}
+                    else {self.refresh_after_change("代理组订阅已中断").await;}
                 }
                 Some(sample)=self.sample_rx.recv()=>self.sample(sample).await,
                 batch=async{self.live.as_mut().unwrap().next().await},if self.live.is_some()=>{
@@ -819,6 +829,7 @@ impl Service {
     }
 
     async fn stop(&mut self) -> Result<()> {
+        self.proxy_watch = None;
         self.probes.cancel();
         let proxy = self.release().await;
         Self::finish_live(self.live.take(), self.usage.as_mut(), &self.events).await;
@@ -922,7 +933,20 @@ impl Service {
         }
     }
 
+    async fn publish_proxies(&self) {
+        let Some(watch) = &self.proxy_watch else {
+            return;
+        };
+        let event = if self.page == Some(Page::Proxies) {
+            Event::Proxies(watch.current.clone())
+        } else {
+            Event::Routes(watch.current.routes(string(&self.catalog.control, "mode")))
+        };
+        self.emit(event).await;
+    }
+
     pub async fn refresh(&mut self) -> Result<()> {
+        self.proxy_watch = None;
         if self.page == Some(Page::Portrait) {
             self.insights().await;
         } else if self.page == Some(Page::Traffic) {
@@ -941,7 +965,18 @@ impl Service {
             Some(page @ (Page::Overview | Page::Proxies))
                 if self.show_routes || page == Page::Proxies =>
             {
-                self.emit(self.proxy_view(page).await?).await;
+                if (page == Page::Proxies || self.catalog.control["mode"] != "direct")
+                    && let Some(rpc) = api
+                        .rpc
+                        .as_ref()
+                        .filter(|r| r.supports("proxy.watch") && r.supports("proxy.states"))
+                    && let Ok(watch) = ProxyWatch::open(rpc).await
+                {
+                    self.proxy_watch = Some(watch);
+                    self.publish_proxies().await;
+                } else {
+                    self.emit(self.proxy_view(page).await?).await;
+                }
             }
             Some(Page::Rules) => self.emit(Event::Rules(Arc::new(api.rules().await?))).await,
             Some(Page::Providers) => {
@@ -1138,6 +1173,7 @@ impl Service {
                 Self::finish_live(self.live.take(), self.usage.as_mut(), &self.events).await;
                 self.usage = None;
                 self.record_from = now();
+                self.proxy_watch = None;
                 self.streams.stop();
                 self.logs.stop();
                 let process = self.process.take().unwrap();

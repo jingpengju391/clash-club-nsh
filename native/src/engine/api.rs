@@ -1,6 +1,8 @@
 //! Each request goes to the private socket of the process managed by this
 //! instance. No TCP controller, polling proxy or HTTP framework is required.
 mod preview;
+mod proxies;
+pub(super) use proxies::ProxyWatch;
 mod resources;
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::StreamExt;
@@ -112,7 +114,7 @@ pub struct Delay {
     pub delay: u32,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Clone)]
 pub struct Proxies {
     pub proxies: BTreeMap<String, Proxy>,
     #[serde(skip)]
@@ -490,28 +492,6 @@ impl Api {
             .context("无法读取内核版本")?
             .to_owned())
     }
-    pub async fn proxies(&self) -> Result<Proxies> {
-        self.get("/proxies").await
-    }
-    pub async fn select(&self, group: &str, name: &str) -> Result<()> {
-        self.request(
-            Method::PUT,
-            &format!("/proxies/{}", urlencoding::encode(group)),
-            Some(json!({"name":name})),
-        )
-        .await?;
-        Ok(())
-    }
-    pub async fn unfix(&self, group: &str) -> Result<()> {
-        self.request(
-            Method::DELETE,
-            &format!("/proxies/{}", urlencoding::encode(group)),
-            None,
-        )
-        .await?;
-        Ok(())
-    }
-
     pub async fn test_delay(&self, name: &str, url: &str, ms: u64) -> Result<u32> {
         let path = format!(
             "/proxies/{}/delay?url={}&timeout={}",
