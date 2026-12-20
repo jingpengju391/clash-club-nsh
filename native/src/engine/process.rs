@@ -183,20 +183,10 @@ impl Process {
         mixed: MixedPort,
     ) -> Result<()> {
         let previous = self.faults.clone();
-        match patch["tun"]["enable"].as_bool() {
-            Some(true) => {
-                self.rpc
-                    .call(
-                        "tun.start",
-                        json!({"source":{"kind":"device","name":cfg["tun"]["device"]}}),
-                    )
-                    .await
-                    .map_err(|_| anyhow::anyhow!("未能启用虚拟网卡，请检查权限和设备占用"))?;
-            }
-            Some(false) => {
-                self.rpc.call("tun.stop", json!({})).await?;
-            }
-            None => self.api.patch(patch.clone()).await?,
+        if let Some(enable) = patch["tun"]["enable"].as_bool() {
+            switch_tun(&self.rpc, enable, &cfg["tun"]["device"]).await?;
+        } else {
+            self.api.patch(patch.clone()).await?;
         }
         self.verify_runtime(cfg, mixed, Some(&patch)).await?;
         if patch.get("allowLan").is_some() || patch.get("bindAddress").is_some() {
@@ -523,6 +513,22 @@ impl Process {
     }
 }
 
+async fn switch_tun(rpc: &rpc::Rpc, enable: bool, device: &Value) -> Result<()> {
+    if enable {
+        rpc.call(
+            "tun.start",
+            json!({"source":{"kind":"device","name":device}}),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("未能启用虚拟网卡，请检查权限和设备占用"))?;
+    } else {
+        rpc.call("tun.stop", json!({}))
+            .await
+            .map_err(|_| anyhow::anyhow!("未能停用虚拟网卡，请检查内核状态"))?;
+    }
+    Ok(())
+}
+
 fn general_patch(mut previous: Value, next: &Value) -> Option<Value> {
     // Only a pure switch may reuse the configured device. Smart mode may
     // also change exclusions, which must go through full validation and apply.
@@ -576,6 +582,54 @@ fn general_patch(mut previous: Value, next: &Value) -> Option<Value> {
 #[cfg(test)]
 mod patch_tests {
     use super::*;
+    #[tokio::test]
+    async fn tun_switch_sends_only_the_named_device_and_hides_driver_errors() -> Result<()> {
+        let (io, mut peer) = tokio::io::duplex(4096);
+        let (rpc, task) = rpc::Rpc::connect(io);
+        let host = async {
+            for success in [true, false] {
+                for on in [true, false] {
+                    let result = switch_tun(&rpc, on, &json!("fixture-tun")).await;
+                    if success {
+                        result?;
+                    } else {
+                        let message = result.unwrap_err().to_string();
+                        assert!(message.contains("虚拟网卡") && !message.contains("private"));
+                    }
+                }
+            }
+            anyhow::Ok(())
+        };
+        let driver = async move {
+            for success in [true, false] {
+                for (method, params) in [
+                    (
+                        "tun.start",
+                        json!({"source":{"kind":"device","name":"fixture-tun"}}),
+                    ),
+                    ("tun.stop", json!({})),
+                ] {
+                    let req: Value =
+                        serde_json::from_slice(&concord::read_frame(&mut peer).await?)?;
+                    assert_eq!(req["method"], method);
+                    assert_eq!(req["params"], params);
+                    let mut reply = json!({"id":req["id"],"result":{}});
+                    if !success {
+                        reply = json!({"id":req["id"],"error":{"code":-1,"message":"private driver info"}});
+                    }
+                    concord::write_frame(&mut peer, &serde_json::to_vec(&reply)?).await?;
+                }
+            }
+            anyhow::Ok(())
+        };
+        timeout(Duration::from_secs(2), async {
+            tokio::try_join!(host, driver)
+        })
+        .await??;
+        timeout(Duration::from_secs(2), task).await??;
+        Ok(())
+    }
+
     #[test]
     fn tun_fast_path_requires_the_same_device_and_routes() {
         let old = json!({"tun":{"enable":false,"device":"utun","route-exclude-address":[]}});
