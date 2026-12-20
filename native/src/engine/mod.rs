@@ -15,5 +15,6 @@ pub mod profiles;
 mod proxy;
 pub mod service;
 mod streams;
+pub mod tools;
 pub mod update;
 pub mod usage;

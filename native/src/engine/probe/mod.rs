@@ -1,6 +1,7 @@
 //! Read-only dashboard probes. Only fixed public HTTPS destinations, through
 //! the running core's HTTP listener. Never retry via the OS default route.
 mod parse;
+mod selected;
 use super::{
     api::{Api, Connections},
     events::Event,
@@ -8,6 +9,7 @@ use super::{
 use futures_util::{StreamExt, stream};
 use hyper_util::client::legacy::connect::HttpInfo;
 use reqwest::{Client, Proxy, redirect::Policy};
+pub(super) use selected::selected;
 use std::{
     collections::VecDeque,
     net::{IpAddr, SocketAddr},

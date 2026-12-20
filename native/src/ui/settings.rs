@@ -348,8 +348,8 @@ fn core(s: State) -> View {
                 move || s.running(),
                 move || {
                     section("节点诊断").child(
-                        row()
-                            .child(field("节点名称", "运行配置中的节点名称", node, false).flex_1())
+                        row().flex_wrap()
+                            .child(field("节点或代理组", "运行配置中的名称", node, false).flex_1().min_w(px(148.)))
                             .child(
                                 button("查看定义", move || {
                                     s.confirm(
@@ -363,7 +363,15 @@ fn core(s: State) -> View {
                                     )
                                 })
                                 .disabled(move || node.with(|n| n.trim().is_empty())),
-                            ),
+                            )
+                            .children([false,true].map(move|services|{
+                                let label=if services{"检查服务"}else{"探测出口 IP"};
+                                button(label,move||{
+                                    let proxy=node.get_untracked().trim().to_owned();
+                                    let target=if services{"内核内置的 13 项外部服务"}else{"外部 IP 查询服务"};
+                                    s.confirm(label,format!("将通过「{proxy}」访问{target}。结果仅代表指定出口，概览页仍按实际分流探测。"),Action::Tool(crate::engine::tools::Tool::Probe{proxy,services}));
+                                }).disabled(move||node.with(|n|n.trim().is_empty()))
+                            })),
                     )
                 },
             ))

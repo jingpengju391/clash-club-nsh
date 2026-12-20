@@ -159,6 +159,7 @@ pub(super) struct Service {
     report: (Range, Dimension),
     delay: Option<JoinHandle<()>>,
     geo: Option<GeoJob>,
+    tool: Option<super::tools::Job>,
     app_update: Updater,
     updating: HashSet<String>,
     retry_at: HashMap<String, i64>,
@@ -250,6 +251,7 @@ impl Service {
             report: Default::default(),
             delay: None,
             geo: None,
+            tool: None,
             updating: HashSet::new(),
             retry_at: HashMap::new(),
             download_tx,
@@ -304,7 +306,7 @@ impl Service {
                     let busy=!action.quiet();
                     if busy{self.emit(Event::Busy(true)).await}
                     let restart = matches!(action, Action::InstallAppUpdate(_));
-                    let deferred = matches!(action,Action::Fetch(..) | Action::RefreshItem(..) | Action::UpdateGeo);
+                    let deferred = matches!(action,Action::Fetch(..) | Action::RefreshItem(..) | Action::UpdateGeo | Action::Tool(_));
                     self.current_ticket = ticket;
                     let result=self.handle_request(action,ticket).await;
                     self.current_ticket = None;
@@ -326,6 +328,23 @@ impl Service {
                     let job = self.geo.take().unwrap();
                     let result = result.context("地理数据更新任务中断").and_then(|r|r);
                     if result.is_ok() { self.emit(Event::Notice("地理数据已更新".into())).await; }
+                    self.complete(job.ticket,result).await;
+                }
+                result=async{(&mut self.tool.as_mut().unwrap().task).await},if self.tool.is_some()=>{
+                    let job=self.tool.take().unwrap();
+                    let result=result.context("内核工具任务中断").and_then(|r|r);
+                    let result=match result {
+                        Ok(_) if job.selection.is_some_and(|seq| self.process.as_ref().is_none_or(|p| p.selection_seq!=seq))=>{
+                            Err(anyhow::anyhow!("探测期间已切换代理，请重新探测"))
+                        }
+                        Ok(event)=>{
+                            if job.origin==self.page || !matches!(event,Event::Detail(..)) {
+                                self.emit(event).await;
+                            }
+                            Ok(())
+                        }
+                        Err(e)=>Err(e)
+                    };
                     self.complete(job.ticket,result).await;
                 }
                 Some(job)=self.download_rx.recv()=>{
@@ -910,7 +929,20 @@ impl Service {
         }
     }
 
+    async fn cancel_tool(&mut self) {
+        if let Some(job) = self.tool.take() {
+            let ticket = job.ticket;
+            drop(job);
+            self.complete(
+                ticket,
+                Err(anyhow::anyhow!("内核配置已切换，已停止等待工具结果")),
+            )
+            .await;
+        }
+    }
+
     async fn stop(&mut self) -> Result<()> {
+        self.cancel_tool().await;
         let job = self.geo.take();
         self.cancel_geo(job).await;
         self.proxy_watch = None;
@@ -1335,6 +1367,7 @@ impl Service {
             // Stage on disk before interrupting a working connection. A full
             // disk or invalid candidate must leave the existing client alone.
             self.process.as_mut().unwrap().save_selections().await?;
+            self.cancel_tool().await;
             let tx = self.ws.stage(&draft.changes)?;
             if patch
                 .as_ref()
@@ -1677,6 +1710,19 @@ impl Service {
             }
             Profile(request) => self.profile_request(request).await?,
             Maintain(action) => self.maintain(action).await?,
+            Tool(request) => {
+                ensure!(self.tool.is_none(), "请等待上一次内核工具操作完成");
+                let p = self.process.as_ref().context("请先启动内核")?;
+                let api = p.api.clone();
+                let selection =
+                    matches!(request, super::tools::Tool::Probe { .. }).then_some(p.selection_seq);
+                self.tool = Some(super::tools::Job {
+                    origin: self.page,
+                    ticket,
+                    selection,
+                    task: tokio::spawn(request.run(api)),
+                });
+            }
             Check => {
                 ensure!(self.catalog.has_profile(), "请先添加并选中订阅，再检查配置");
                 let cfg = self.catalog.draft().compile(&self.ws)?;

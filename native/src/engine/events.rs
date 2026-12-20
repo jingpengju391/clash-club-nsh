@@ -152,6 +152,7 @@ pub enum Action {
     Restore,
     DnsQuery(String, String),
     Maintain(super::maintenance::Maintenance),
+    Tool(super::tools::Tool),
 }
 
 impl Action {
