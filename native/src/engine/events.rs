@@ -129,6 +129,7 @@ pub enum Action {
     ForgetRemoval(u64),
     View(Option<Page>),
     ViewRoutes,
+    ProxyStates(Vec<String>),
     Arrival(u32, String),
     Probe(super::probe::Request),
     Refresh,
@@ -162,6 +163,7 @@ impl Action {
             self,
             Self::View(_)
                 | Self::ViewRoutes
+                | Self::ProxyStates(_)
                 | Self::Arrival(..)
                 | Self::Probe(_)
                 | Self::Usage(_, _)

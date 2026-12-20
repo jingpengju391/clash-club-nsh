@@ -1842,6 +1842,15 @@ impl Service {
             }
             View(page) => self.view(page, false).await?,
             ViewRoutes => self.view(Some(Page::Overview), true).await?,
+            ProxyStates(names) => {
+                if self.page == Some(Page::Proxies)
+                    && *self.views.borrow() == Some(Page::Proxies)
+                    && let Some(watch) = &mut self.proxy_watch
+                    && watch.load(names).await?
+                {
+                    self.publish_proxies().await;
+                }
+            }
             Arrival(pid, code) => {
                 if self.portrait.arrive(pid, code) {
                     self.portrait.save(&self.ws);

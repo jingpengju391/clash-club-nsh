@@ -35,6 +35,24 @@ struct State {
     history: Vec<Delay>,
 }
 
+impl States {
+    async fn read(rpc: &Rpc, params: Value) -> Result<Self> {
+        Ok(serde_json::from_value(
+            rpc.call("proxy.states", params).await?,
+        )?)
+    }
+
+    fn apply(self, groups: &mut Proxies) {
+        for state in self.proxies {
+            if let Some(p) = groups.proxies.get_mut(&state.name) {
+                p.udp = state.udp;
+                p.alive = Some(state.alive);
+                p.history = state.history;
+            }
+        }
+    }
+}
+
 impl Proxies {
     fn merge(&mut self, value: Value, mut changed: Option<&mut Vec<String>>) -> Result<()> {
         let delta: Changes = serde_json::from_value(value)?;
@@ -58,20 +76,7 @@ impl Proxies {
         if let Some((_, names)) = self.route_choices(mode)
             && !names.is_empty()
         {
-            let params = json!({"names":names});
-            self.states(rpc, params).await?;
-        }
-        Ok(())
-    }
-
-    async fn states(&mut self, rpc: &Rpc, params: Value) -> Result<()> {
-        let states: States = serde_json::from_value(rpc.call("proxy.states", params).await?)?;
-        for state in states.proxies {
-            if let Some(p) = self.proxies.get_mut(&state.name) {
-                p.udp = state.udp;
-                p.alive = Some(state.alive);
-                p.history = state.history;
-            }
+            States::read(rpc, json!({"names":names})).await?.apply(self);
         }
         Ok(())
     }
@@ -103,19 +108,44 @@ impl ProxyWatch {
         let mut feed = rpc.subscribe("proxy.watch", json!({})).await?;
         let mut current = Proxies::default();
         current.merge(feed.snapshot.take(), None)?;
-        if let Some(mode) = route_mode {
-            current.route_states(rpc, mode).await?;
-        } else {
-            current.states(rpc, json!({})).await?;
-        }
-        Ok(Self {
+        let mut watch = Self {
             rpc: rpc.clone(),
             route_mode: route_mode.map(str::to_owned),
             feed,
             delays,
             awaiting: HashMap::new(),
             current: Arc::new(current),
-        })
+        };
+        if let Some(mode) = route_mode {
+            Arc::make_mut(&mut watch.current)
+                .route_states(rpc, mode)
+                .await?;
+        } else if let Some(first) = watch.current.groups().first() {
+            // The desktop expands the first visible group by default. Fill its
+            // cards before sharing the topology with the UI.
+            watch.load(watch.current.proxies[first].all.clone()).await?;
+        }
+        Ok(watch)
+    }
+
+    pub async fn load(&mut self, mut names: Vec<String>) -> Result<bool> {
+        names.retain(|n| {
+            self.current
+                .proxies
+                .get(n)
+                .is_some_and(|p| p.alive.is_none())
+        });
+        if names.is_empty() {
+            return Ok(false);
+        }
+        names.sort_unstable();
+        names.dedup();
+        let states = States::read(&self.rpc, json!({"names":names})).await?;
+        if states.proxies.is_empty() {
+            return Ok(false);
+        }
+        states.apply(Arc::make_mut(&mut self.current));
+        Ok(true)
     }
 
     // A successful select acknowledges the intent immediately. An unchanged
@@ -217,10 +247,9 @@ impl ProxyWatch {
                 self.awaiting.remove(group);
             }
         }
+        // The grid requests fresh details for changed nodes only if shown.
         if let Some(mode) = &self.route_mode {
             current.route_states(&self.rpc, mode).await?;
-        } else if !changed.is_empty() {
-            current.states(&self.rpc, json!({"names":changed})).await?;
         }
         Ok(None)
     }
@@ -291,11 +320,7 @@ impl Api {
         if names.is_empty() {
             return Ok(HashMap::new());
         }
-        let states: States = serde_json::from_value(
-            self.ipc()?
-                .call("proxy.states", json!({"names":names}))
-                .await?,
-        )?;
+        let states = States::read(self.ipc()?, json!({"names":names})).await?;
         Ok(states
             .proxies
             .into_iter()
@@ -317,7 +342,9 @@ impl Api {
 
     pub async fn proxies(&self) -> Result<Proxies> {
         let mut groups = self.topology().await?;
-        groups.states(self.ipc()?, json!({})).await?;
+        States::read(self.ipc()?, json!({}))
+            .await?
+            .apply(&mut groups);
         Ok(groups)
     }
 
@@ -517,6 +544,17 @@ mod tests {
             watch.current.visible_groups(true),
             reference.visible_groups(true)
         );
+        assert!(watch.current.proxies["DIRECT"].alive.is_some());
+        assert!(watch.current.proxies["Auto"].alive.is_none());
+        let first = watch.current.clone();
+        assert!(!watch.load(vec!["DIRECT".into(), "missing".into()]).await?);
+        assert!(!watch.load(vec![]).await?);
+        assert!(Arc::ptr_eq(&watch.current, &first));
+        assert!(watch.load(vec!["Auto".into(), "Auto".into()]).await?);
+        assert!(watch.current.proxies["Auto"].alive.is_some());
+        assert!(watch.current.proxies["GLOBAL"].alive.is_none());
+        let names = reference.proxies.keys().cloned().collect();
+        assert!(watch.load(names).await?);
         for (key, old) in &reference.proxies {
             let new = &watch.current.proxies[key];
             assert_eq!(

@@ -885,6 +885,26 @@ pub(super) fn page(s: State) -> View {
                 let live = computed(move || s.running() && !s.groups.with(|g| g.is_preview()));
                 let layout = Layout::new(s);
                 let rows = layout.rows;
+                effect(move || {
+                    if !live.get() || !s.viewing(Page::Proxies) || s.client.with(|c| c.is_none()) {
+                        return;
+                    }
+                    let model = s.groups.get();
+                    let names = rows.with(|lines| {
+                        let mut missing = BTreeSet::new();
+                        for line in lines {
+                            if let Line::Cards(_, nodes) = line {
+                                missing.extend(nodes.iter().filter(|n| {
+                                    model.proxies.get(*n).is_some_and(|p| p.alive.is_none())
+                                }));
+                            }
+                        }
+                        missing.into_iter().cloned().collect::<Vec<_>>()
+                    });
+                    if !names.is_empty() {
+                        s.send(Action::ProxyStates(names));
+                    }
+                });
                 let count = computed(move || {
                     rows.with(|items| {
                         items

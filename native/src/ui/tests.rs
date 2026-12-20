@@ -99,6 +99,7 @@ fn running_state() -> State {
                     Proxy {
                         kind: "AnyTLS".into(),
                         udp: true,
+                        alive: Some(ms > 0),
                         history: vec![Delay { delay: ms }],
                         ..Default::default()
                     },
@@ -1223,6 +1224,68 @@ fn ready_update_waits_for_confirmation_and_can_be_dismissed() -> Result<(), Stri
     app.wait_until("请求退出应用", Duration::from_secs(1), |screen| {
         screen.sent(&exit)
     })?;
+    Ok(())
+}
+
+#[component]
+fn LazyProxyFixture() -> impl IntoElement {
+    let s = running_state();
+    let (client, mut actions) = crate::engine::service::Client::capture();
+    s.client.replace(Some(client));
+    on_key("f5", move |_| {
+        s.expanded.set(Some(["A".to_string()].into()));
+        let groups = serde_json::from_value(json!({"proxies":{
+            "A":{"all":["cached"]}, "B":{"all":["cached","new"]},
+            "C":{"all":["match","other"]}, "D":{"all":["match"]},
+            "Hidden":{"hidden":true,"all":["match-private"]},
+            "cached":{"alive":true},"new":{},"match":{},"other":{},"match-private":{}
+        }}))
+        .unwrap();
+        s.receive(Event::Proxies(Arc::new(groups)));
+    });
+    on_key("f6", move |_| s.filter.set("match".into()));
+    on_key("f7", move |_| s.show_hidden.set(true));
+    let handle = spawn(async move {
+        let mut batch = 0;
+        while let Some((action, ticket)) = actions.recv().await {
+            if let Action::ProxyStates(names) = action {
+                assert!(ticket.is_none());
+                batch += 1;
+                let mut groups = s.groups.get_untracked();
+                for name in &names {
+                    let p = Arc::make_mut(&mut groups).proxies.get_mut(name).unwrap();
+                    assert!(p.alive.replace(true).is_none());
+                    p.history.push(Delay { delay: 84 });
+                }
+                s.receive(Event::Proxies(groups));
+                s.receive(Event::Notice(format!("读取 {batch} {}", names.join(","))));
+            }
+        }
+    });
+    cleanup(move || handle.cancel());
+    crate::window(s)
+}
+
+#[test]
+fn proxy_grid_queries_only_new_cards_on_expand_search_and_reveal() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<LazyProxyFixture>(),
+        nsh_core::platform::Os::MacOs,
+        1120.,
+        740.,
+    );
+    app.wait_for("代理组与节点")?;
+    app.press_key("F5")?;
+    app.wait_for("label:展开 B")?;
+    app.press("label:展开 B")?;
+    app.wait_for("读取 1 new")?;
+    app.wait_for("84")?;
+    app.press("label:折叠 B")?;
+    app.press("label:展开 B")?;
+    app.press_key("F6")?;
+    app.wait_for("读取 2 match")?;
+    app.press_key("F7")?;
+    app.wait_for("读取 3 match-private")?;
     Ok(())
 }
 
