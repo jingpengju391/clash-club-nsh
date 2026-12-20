@@ -1,6 +1,8 @@
 //! Owned core process, private IPC and runtime configuration checks.
 pub mod concord;
 mod diagnostic;
+mod monitor;
+pub(crate) use monitor::Signal;
 pub mod rpc;
 use super::api::Api;
 #[cfg(target_os = "macos")]
@@ -194,6 +196,8 @@ impl CoreFiles {
 
 pub struct Process {
     child: Child,
+    monitor: monitor::Monitor,
+    pub(super) selection_seq: u64,
     rpc: concord::ConcordRpc,
     #[cfg(target_os = "macos")]
     output: Option<CoreOutput>,
@@ -253,6 +257,7 @@ impl Process {
     }
 
     async fn apply_files(&mut self) -> Result<()> {
+        self.monitor.listen(&self.rpc).await?;
         let result = self
             .rpc
             .call("config.apply", self.files.apply_params()?)
@@ -272,11 +277,9 @@ impl Process {
 
     async fn refresh_faults(&mut self) -> Result<()> {
         if self.rpc.supports("engine.state") {
-            let state = self
-                .rpc
-                .subscribe("engine.state", json!({}))
-                .await?
-                .snapshot;
+            let mut feed = self.rpc.subscribe("engine.state", json!({})).await?;
+            let state = feed.snapshot.take();
+            self.monitor.state = Some(feed);
             ensure!(state["state"] == "running", "内核尚未运行");
             let faults = crate::config::array(&state, "faults");
             #[cfg(target_os = "macos")]
@@ -322,6 +325,7 @@ impl Process {
             self.refresh_faults().await?;
         }
         let current = self.rpc.call("config.general", json!({})).await?;
+        self.selection_seq = current["seq"].as_u64().unwrap_or_default();
         if let Some(fields) = patch.and_then(Value::as_object) {
             for (key, value) in fields {
                 ensure!(current[key] == *value, "内核未应用 {key}");
@@ -397,12 +401,14 @@ impl Process {
     }
 
     pub async fn start(files: CoreFiles) -> Result<Self> {
-        Self::spawn(
+        let mut core = Self::spawn(
             files,
             #[cfg(target_os = "macos")]
             None,
         )
-        .await
+        .await?;
+        core.refresh_faults().await?;
+        Ok(core)
     }
 
     async fn spawn(
@@ -431,6 +437,9 @@ impl Process {
             json!({ "home": dunce::simplified(&files.dir) }),
         )
         .await?;
+        // File providers may finish before config.apply replies.
+        let mut monitor = monitor::Monitor::default();
+        monitor.listen(&rpc).await?;
         let mut params = files.apply_params()?;
         params["host"] = json!({"externalController":addr.to_string(),"secret":secret});
         let warnings = super::diagnostics::warnings(&rpc.call("config.apply", params).await?);
@@ -439,6 +448,8 @@ impl Process {
         api.rpc = Some(rpc.client.clone());
         let mut core = Self {
             child,
+            monitor,
+            selection_seq: 0,
             rpc,
             #[cfg(target_os = "macos")]
             output,
@@ -475,15 +486,6 @@ impl Process {
 
     pub fn id(&self) -> Option<u32> {
         self.child.id()
-    }
-
-    pub async fn wait(&mut self) -> Result<std::process::ExitStatus> {
-        let status = self.child.wait().await?;
-        #[cfg(target_os = "macos")]
-        if let Some(log) = &self.output {
-            log.exit(status).await;
-        }
-        Ok(status)
     }
 
     pub async fn stop(mut self) -> Result<()> {

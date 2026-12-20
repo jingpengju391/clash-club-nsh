@@ -1,7 +1,7 @@
 use super::{
     api::{Api, Connections, Proxies, ProxyWatch, Rule, Summary},
     events::{Action, Change, CoreProgress, Editor, Event, Page, Status},
-    process::{CoreFiles, MixedPort, Process},
+    process::{CoreFiles, MixedPort, Process, Signal},
     proxy::Lease,
     streams::{Sample, Streams},
     update::{State as UpdateState, Updater},
@@ -312,11 +312,9 @@ impl Service {
                     }
                     if busy{self.emit(Event::Busy(false)).await}
                 }
-                _=async{self.process.as_mut().unwrap().wait().await},if self.process.is_some()=>{
-                    self.emit(Event::Busy(true)).await;
-                    let result = self.unexpected_exit(&mut last_recovery).await;
+                signal=async{self.process.as_mut().unwrap().next_signal().await},if self.process.is_some()=>{
+                    let result = self.core_signal(signal, &mut last_recovery).await;
                     self.respond(result).await;
-                    self.emit(Event::Busy(false)).await;
                 }
                 Some(job)=self.download_rx.recv()=>{
                     let ticket=job.ticket;
@@ -369,6 +367,64 @@ impl Service {
                 logs=self.logs.next(), if self.page == Some(Page::Logs) => self.emit(logs).await,
             }
         }
+    }
+
+    async fn core_signal(
+        &mut self,
+        signal: Signal,
+        last: &mut Option<tokio::time::Instant>,
+    ) -> Result<()> {
+        let process = self.process.as_mut().context("内核已停止")?;
+        match signal {
+            Signal::Exit => {
+                self.emit(Event::Busy(true)).await;
+                let result = self.unexpected_exit(last).await;
+                self.emit(Event::Busy(false)).await;
+                return result;
+            }
+            Signal::Health(state) => {
+                if state["state"] != "running" {
+                    process.mixed_ready = false;
+                    self.status().await;
+                    anyhow::bail!("内核监听已停止，请检查内核状态");
+                }
+                if array(&state, "faults") != process.faults {
+                    let result = process
+                        .verify(&self.catalog.control, MixedPort::Optional)
+                        .await;
+                    self.status().await;
+                    result?;
+                }
+            }
+            Signal::Resync => {
+                process.resync(&self.catalog.control).await?;
+                self.status().await;
+                self.refresh_after_change("已重新同步内核状态").await;
+            }
+            Signal::Events(batch) => {
+                let changed = batch
+                    .selections
+                    .iter()
+                    .any(|(seq, _, _)| *seq > process.selection_seq);
+                if changed {
+                    process.save_selections().await?;
+                    process.selection_seq = batch
+                        .selections
+                        .iter()
+                        .map(|(seq, _, _)| *seq)
+                        .max()
+                        .unwrap();
+                }
+                if self.page == Some(Page::Providers) && !batch.providers.is_empty() {
+                    self.refresh_after_change("外部资源已变更").await;
+                    let failures = batch.providers.values().filter(|failed| **failed).count();
+                    ensure!(failures == 0, "{failures} 个外部资源更新失败");
+                } else if changed && self.proxy_watch.is_some() {
+                    self.refresh_after_change("选点已变更").await;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub async fn emit(&self, event: Event) {
@@ -1592,7 +1648,9 @@ impl Service {
             SelectProxy(group, name) => {
                 let selection = self.api()?.select(&group, &name).await?;
                 // Pinning the current automatic choice changes intent even without a route change.
-                self.process.as_mut().unwrap().save_selections().await?;
+                let process = self.process.as_mut().unwrap();
+                process.save_selections().await?;
+                process.selection_seq = selection.seq;
                 if selection.changed
                     && let Err(error) = self.close_previous(&group).await
                 {
@@ -1604,8 +1662,10 @@ impl Service {
                 self.refresh_after_change("已切换节点").await;
             }
             Unfix(group) => {
-                self.api()?.unfix(&group).await?;
-                self.process.as_mut().unwrap().save_selections().await?;
+                let selection = self.api()?.unfix(&group).await?;
+                let process = self.process.as_mut().unwrap();
+                process.save_selections().await?;
+                process.selection_seq = selection.seq;
                 self.refresh_after_change("已取消固定节点").await;
             }
             Delay(names) => self.delay(names)?,
@@ -1772,6 +1832,59 @@ fn merge_settings(to: &mut Value, patch: Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires prepared Concord sidecar"]
+    async fn loopback_provider_view_follows_initial_load_and_updates() -> Result<()> {
+        use crate::engine::loopback::start;
+        let tmp = tempfile::tempdir()?;
+        let file = tmp.path().join("work/nodes.yaml");
+        std::fs::create_dir_all(file.parent().unwrap())?;
+        std::fs::write(
+            &file,
+            "proxies: [{name: a, type: http, server: 127.0.0.1, port: 1}]",
+        )?;
+        let (core, _) = start(
+            tmp.path(),
+            json!({
+                "proxy-providers":{"P":{"type":"file","path":"./nodes.yaml"}},
+                "proxy-groups":[{"name":"A","type":"select","use":["P"]}],
+                "rules":["MATCH,DIRECT"]
+            }),
+        )
+        .await?;
+        let ws = Workspace::open(tmp.path().to_owned())?;
+        let (tx, mut events) = mpsc::channel(48);
+        let (client, _) = Client::capture();
+        let mut s = Service::new(ws, storage::assets()?, tx, client.views.subscribe())?;
+        s.process = Some(core);
+        s.page = Some(Page::Providers);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for expected in [1, 2] {
+                if expected == 2 {
+                    std::fs::write(
+                        &file,
+                        concat!(
+                            "proxies: [{name: a, type: http, server: 127.0.0.1, port: 1},",
+                            "{name: b, type: http, server: 127.0.0.1, port: 2}]"
+                        ),
+                    )?;
+                    s.api()?.refresh_provider("proxies", "P").await?;
+                }
+                loop {
+                    let signal = s.process.as_mut().unwrap().next_signal().await;
+                    s.core_signal(signal, &mut None).await?;
+                    if let Ok(Event::Providers(rows)) = events.try_recv() {
+                        assert_eq!(rows.iter().find(|p| p.name == "P").unwrap().count, expected);
+                        break;
+                    }
+                }
+            }
+            anyhow::Ok(())
+        })
+        .await??;
+        s.stop().await
+    }
 
     #[tokio::test]
     #[ignore = "requires prepared Concord sidecar"]

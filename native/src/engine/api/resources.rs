@@ -205,7 +205,7 @@ mod tests {
             "proxies: [{name: trial, type: http, server: 127.0.0.1, port: 1}]",
         )?;
         std::fs::write(&rules, "payload: ['test.invalid']")?;
-        let (core, _) = start(
+        let (mut core, _) = start(
             dir.path(),
             json!({
                 "proxy-providers":{"same":{"type":"file","path":"./nodes.yaml"}},
@@ -214,6 +214,20 @@ mod tests {
                 "rules":["RULE-SET,same,DIRECT","MATCH,DIRECT"]
             }),
         )
+        .await?;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let mut pending = std::collections::HashSet::from(["proxyProvider", "ruleProvider"]);
+            while !pending.is_empty() {
+                if let crate::engine::process::Signal::Events(changes) = core.next_signal().await {
+                    for ((kind, name), failed) in changes.providers {
+                        assert!(!failed);
+                        if name == "same" {
+                            pending.remove(kind.as_str());
+                        }
+                    }
+                }
+            }
+        })
         .await?;
         let api = &core.api;
         let reference: serde_json::Value = api.get("/providers/proxies").await?;
