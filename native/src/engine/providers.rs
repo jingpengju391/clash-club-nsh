@@ -156,13 +156,7 @@ impl Undo {
             && info["type"] == "rule"
             && (info["format"] == "yaml" || data.trim_start().starts_with("payload:"))
         {
-            let cfg = crate::config::parse(&data)?;
-            ensure!(
-                cfg["payload"]
-                    .as_array()
-                    .is_some_and(|entries| entries.iter().all(Value::is_string)),
-                "规则集需要 payload 字符串列表"
-            );
+            super::rules::check_yaml(&data)?;
         }
         storage::atomic_write(&undo.pending, original.as_bytes())?;
         Ok((undo, data))

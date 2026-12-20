@@ -1712,19 +1712,24 @@ impl Service {
             Maintain(action) => self.maintain(action).await?,
             Tool(request) => {
                 ensure!(self.tool.is_none(), "请等待上一次内核工具操作完成");
-                let p = self.process.as_ref().context("请先启动内核")?;
-                let api = p.api.clone();
-                let selection =
-                    matches!(request, super::tools::Tool::Probe { .. }).then_some(p.selection_seq);
+                let selection = self
+                    .process
+                    .as_ref()
+                    .filter(|_| matches!(request, super::tools::Tool::Probe { .. }))
+                    .map(|p| p.selection_seq);
+                let session = super::tools::Session {
+                    running: self
+                        .process
+                        .as_ref()
+                        .map(|p| (p.api.clone(), p.files.clone())),
+                    assets: self.assets.clone(),
+                    current: self.catalog.current().to_owned(),
+                };
                 self.tool = Some(super::tools::Job {
                     origin: self.page,
                     ticket,
                     selection,
-                    task: tokio::spawn(request.run(
-                        api,
-                        p.files.clone(),
-                        self.catalog.current().to_owned(),
-                    )),
+                    task: tokio::spawn(request.run(session)),
                 });
             }
             Check => {

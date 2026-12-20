@@ -1449,6 +1449,9 @@ fn native_lists_filter_pause_and_clear() -> Result<(), String> {
     app.press("label:路由规则")?;
     app.wait_for("offline.invalid")?;
     app.wait_for("已关闭")?;
+    app.press("规则集工具")?;
+    app.wait_for("MRS 导出文本")?;
+    app.press("返回")?;
     app.press("外部资源")?;
     app.wait_for("LocalProvider")?;
     app.wait_for("更新")?;

@@ -13,6 +13,7 @@ pub(crate) struct Inspector {
     pub dir: PathBuf,
     // The child's kill_on_drop also covers timeouts and cancelled requests.
     _owner: Option<(ConcordRpc, Child)>,
+    _scratch: Option<tempfile::TempDir>,
 }
 
 impl CoreFiles {
@@ -26,6 +27,7 @@ impl CoreFiles {
                 rpc: process.rpc.client.clone(),
                 dir,
                 _owner: None,
+                _scratch: None,
             });
         }
         let (child, rpc) = ConcordRpc::spawn(&self.binary, &dir, false).await?;
@@ -35,6 +37,7 @@ impl CoreFiles {
             rpc: rpc.client.clone(),
             dir,
             _owner: Some((rpc, child)),
+            _scratch: None,
         })
     }
 
@@ -73,6 +76,27 @@ fn summarize(mut items: Vec<String>) -> String {
 }
 
 impl Inspector {
+    /// Some operations write fixed paths under home even when only inspecting.
+    /// Give them a separate process with no runtime configuration or listeners.
+    pub(crate) async fn isolated(binary: PathBuf) -> Result<Self> {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("concord-tool-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let scratch = builder.tempdir()?;
+        let files = CoreFiles {
+            binary,
+            dir: scratch.path().to_owned(),
+            selections: None,
+        };
+        let mut inspector = files.inspector(None).await?;
+        inspector._scratch = Some(scratch);
+        Ok(inspector)
+    }
+
     pub fn input(&self, bytes: &[u8]) -> Result<TempPath> {
         let mut pending = tempfile::Builder::new()
             .prefix("check-")

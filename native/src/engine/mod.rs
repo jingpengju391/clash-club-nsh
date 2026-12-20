@@ -14,6 +14,7 @@ pub mod process;
 pub mod profiles;
 pub mod providers;
 mod proxy;
+pub mod rules;
 pub mod service;
 mod streams;
 pub mod tools;

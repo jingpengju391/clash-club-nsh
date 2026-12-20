@@ -461,6 +461,34 @@ pub(super) fn logs(s: State) -> View {
     })
 }
 
+pub(super) fn rule_tools(s: State) -> View {
+    use crate::engine::rules::Request;
+    let run = move |request| {
+        s.close();
+        s.send(Action::Tool(Tool::Rules(request)))
+    };
+    let inspect = move || {
+        library::pick(s, "检查规则集", false, move |input| {
+            run(Request::Inspect(input))
+        })
+    };
+    let compile = move || {
+        library::pick(s, "选择文本规则集", false, move |input| {
+            library::save_as(s, "rules.mrs", move |out| run(Request::Compile(input, out)))
+        })
+    };
+    let dump = move || {
+        library::pick(s, "选择 MRS 文件", false, move |input| {
+            library::save_as(s, "rules.txt", move |out| run(Request::Dump(input, out)))
+        })
+    };
+    forms::content(s,"规则集工具",button("核对运行规则",move ||run(Request::Compare)).disabled(move ||!s.running()),
+        card().child(heading("本地文件"))
+        .child(secondary("检查类型和格式、将单一类型的规则编译为 MRS，或导出 MRS 条目。文件在临时目录处理，输出仅保存到新文件。"))
+        .child(row().child(button("检查文件",inspect)).child(button("编译为 MRS",compile)).child(button("MRS 导出文本",dump)))
+    )
+}
+
 pub(super) fn rules(s: State) -> View {
     let ids = computed(move || {
         let q = s.filter.get().trim().to_lowercase();
@@ -481,18 +509,22 @@ pub(super) fn rules(s: State) -> View {
         .flex_1()
         .gap_3()
         .child(
-            toolbar(s, "搜索规则、内容或目标").child(button("编辑规则覆写", move || {
-                if let Some(c) = s.config() {
-                    s.send(Action::Read(Document::Rules(
-                        if c.current().is_empty() {
-                            "default"
-                        } else {
-                            c.current()
-                        }
-                        .into(),
-                    )))
-                }
-            })),
+            toolbar(s, "搜索规则、内容或目标")
+                .child(button("规则集工具", move || {
+                    s.panel.set(Some(Panel::RuleTools))
+                }))
+                .child(button("编辑规则覆写", move || {
+                    if let Some(c) = s.config() {
+                        s.send(Action::Read(Document::Rules(
+                            if c.current().is_empty() {
+                                "default"
+                            } else {
+                                c.current()
+                            }
+                            .into(),
+                        )))
+                    }
+                })),
         )
         .child(only_running(s, move || {
             table()

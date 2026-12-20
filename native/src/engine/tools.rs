@@ -6,11 +6,13 @@ use super::{
     events::{Event, Page},
     process::CoreFiles,
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
+use std::path::PathBuf;
 use tokio::task::JoinHandle;
 
 #[derive(Clone)]
 pub enum Tool {
+    Rules(super::rules::Request),
     Probe {
         proxy: String,
         services: bool,
@@ -21,15 +23,32 @@ pub enum Tool {
     },
 }
 
+pub(super) struct Session {
+    pub running: Option<(Api, CoreFiles)>,
+    pub assets: PathBuf,
+    pub current: String,
+}
+impl Session {
+    pub fn live(&self) -> Result<&(Api, CoreFiles)> {
+        self.running.as_ref().context("请先启动内核")
+    }
+
+    pub async fn isolated(&self) -> Result<super::process::Inspector> {
+        super::process::Inspector::isolated(crate::config::core::binary(&self.assets)?).await
+    }
+}
+
 impl Tool {
-    pub(super) async fn run(self, api: Api, files: CoreFiles, current: String) -> Result<Event> {
+    pub(super) async fn run(self, session: Session) -> Result<Event> {
         match self {
+            Self::Rules(request) => request.run(&session).await,
             Self::Provider { profile, request } => {
-                anyhow::ensure!(profile == current, "订阅已切换，请重新选择集合");
-                request.run(&api, files.dir, profile).await
+                anyhow::ensure!(profile == session.current, "订阅已切换，请重新选择集合");
+                let (api, files) = session.live()?;
+                request.run(api, files.dir.clone(), profile).await
             }
             Self::Probe { proxy, services } => {
-                super::probe::selected(api.ipc()?, proxy, services).await
+                super::probe::selected(session.live()?.0.ipc()?, proxy, services).await
             }
         }
     }
