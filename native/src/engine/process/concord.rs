@@ -24,7 +24,7 @@ const NONCE_LEN: usize = 16;
 const PROOF_LEN: usize = 32;
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-const RPC_TIMEOUT: Duration = Duration::from_secs(30);
+use super::rpc::Rpc;
 
 #[cfg(unix)]
 type LocalStream = tokio::net::UnixStream;
@@ -156,9 +156,8 @@ pub async fn initiate_handshake<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 pub struct ConcordRpc {
-    stream: IpcStream,
-    next_id: u64,
-    methods: Vec<String>,
+    pub(super) client: Rpc,
+    task: tokio::task::JoinHandle<()>,
     #[cfg(unix)]
     _socket_dir: tempfile::TempDir,
 }
@@ -255,22 +254,18 @@ impl ConcordRpc {
 
         respond_handshake(&mut stream, token.as_bytes()).await?;
 
+        let (client, task) = Rpc::connect(stream);
         let mut rpc = Self {
-            stream,
-            next_id: 1,
-            methods: Vec::new(),
+            client,
+            task,
             #[cfg(unix)]
             _socket_dir: socket_dir,
         };
         let hello = rpc.hello().await?;
         if let Some(methods) = hello.get("methods") {
-            rpc.methods = serde_json::from_value(methods.clone())?;
+            rpc.client.methods = serde_json::from_value::<Vec<String>>(methods.clone())?.into();
         }
         Ok((child, rpc))
-    }
-
-    pub fn supports(&self, method: &str) -> bool {
-        self.methods.iter().any(|m| m == method)
     }
 
     pub async fn hello(&mut self) -> Result<Value> {
@@ -287,36 +282,17 @@ impl ConcordRpc {
         )
         .await
     }
+}
 
-    pub async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
-        let id = self.next_id;
-        self.next_id += 1;
-        let req = serde_json::to_vec(&json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params,
-        }))?;
-        timeout(RPC_TIMEOUT, async {
-            write_frame(&mut self.stream, &req).await?;
-            loop {
-                let raw = read_frame(&mut self.stream).await?;
-                let msg: Value =
-                    serde_json::from_slice(&raw).context("无法解析 Concord RPC 响应")?;
-                if msg.get("id").and_then(Value::as_u64) != Some(id) {
-                    continue;
-                }
-                if let Some(err) = msg.get("error") {
-                    let message = err
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("Concord RPC 错误");
-                    bail!("{message}");
-                }
-                return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
-            }
-        })
-        .await
-        .context("等待 Concord 响应超时")?
+impl std::ops::Deref for ConcordRpc {
+    type Target = Rpc;
+    fn deref(&self) -> &Rpc {
+        &self.client
+    }
+}
+
+impl Drop for ConcordRpc {
+    fn drop(&mut self) {
+        self.task.abort();
     }
 }

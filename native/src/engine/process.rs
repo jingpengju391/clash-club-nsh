@@ -1,6 +1,7 @@
 //! Owned core process, private IPC and runtime configuration checks.
 pub mod concord;
 mod diagnostic;
+pub mod rpc;
 use super::api::Api;
 #[cfg(target_os = "macos")]
 use super::logs::CoreOutput;
@@ -349,7 +350,7 @@ impl Process {
         if let Some(rpc) = &mut self.rpc
             && rpc.supports("engine.state")
         {
-            let state = rpc.hello().await?["engine"].take();
+            let state = rpc.subscribe("engine.state", json!({})).await?.snapshot;
             ensure!(state["state"] == "running", "内核尚未运行");
             let faults = crate::config::array(&state, "faults");
             #[cfg(target_os = "macos")]
@@ -485,7 +486,7 @@ impl Process {
             drop(listener);
             let secret = uuid::Uuid::new_v4().simple().to_string();
             #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-            let (mut child, mut rpc) =
+            let (mut child, rpc) =
                 concord::ConcordRpc::spawn(&files.binary, &files.dir, capture_output).await?;
             #[cfg(target_os = "macos")]
             if let Some(log) = &output {
@@ -501,7 +502,9 @@ impl Process {
             params["host"] = json!({"externalController":addr.to_string(),"secret":secret});
             rpc.call("config.apply", params).await?;
             rpc.call("engine.start", json!({})).await?;
-            (child, Some(rpc), Api::tcp(addr, secret))
+            let mut api = Api::tcp(addr, secret);
+            api.rpc = Some(rpc.client.clone());
+            (child, Some(rpc), api)
         } else {
             #[cfg(unix)]
             let path = {

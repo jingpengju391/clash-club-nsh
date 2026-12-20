@@ -85,6 +85,7 @@ enum Endpoint {
 #[derive(Clone, Debug)]
 pub struct Api {
     endpoint: Endpoint,
+    pub(super) rpc: Option<super::process::rpc::Rpc>,
 }
 
 #[derive(Default, Deserialize, Clone)]
@@ -390,12 +391,14 @@ pub struct Speed {
 impl Api {
     pub fn new(path: PathBuf) -> Self {
         Self {
+            rpc: None,
             endpoint: Endpoint::Socket(path),
         }
     }
 
     pub fn tcp(addr: SocketAddr, secret: impl Into<String>) -> Self {
         Self {
+            rpc: None,
             endpoint: Endpoint::Tcp {
                 addr,
                 secret: secret.into(),

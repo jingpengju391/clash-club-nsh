@@ -1,0 +1,272 @@
+//! A single reader routes replies and stream batches. Registration happens before
+//! writing the request, and the first event may immediately follow its reply.
+use super::concord::{read_frame, write_frame};
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    sync::{mpsc, oneshot},
+    task::JoinHandle,
+    time::timeout,
+};
+
+const CREDIT: usize = 8;
+type Events = mpsc::Sender<Value>;
+struct Pending {
+    response: oneshot::Sender<Value>,
+    events: Option<Events>,
+}
+
+enum Message {
+    Request(u64, Value, Pending),
+    Credit(u64),
+    Cancel(u64),
+}
+
+#[derive(Debug, Clone)]
+pub struct Rpc {
+    out: mpsc::Sender<Message>,
+    next: Arc<AtomicU64>,
+    pub(super) methods: Arc<[String]>,
+}
+
+struct Cancel {
+    out: mpsc::Sender<Message>,
+    id: u64,
+}
+
+impl Drop for Cancel {
+    fn drop(&mut self) {
+        if self.id != 0
+            && let Err(mpsc::error::TrySendError::Full(msg)) =
+                self.out.try_send(Message::Cancel(self.id))
+        {
+            let out = self.out.clone();
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                runtime.spawn(async move {
+                    let _ = out.send(msg).await;
+                });
+            }
+        }
+    }
+}
+
+pub struct Subscription {
+    _cancel: Cancel,
+    sub: u64,
+    seq: u64,
+    pub snapshot: Value,
+    events: mpsc::Receiver<Value>,
+}
+
+impl Subscription {
+    pub async fn next(&mut self) -> Result<Vec<Value>> {
+        let mut event = self.events.recv().await.context("内核订阅中断")?;
+        self.seq += 1;
+        ensure!(
+            event["seq"] == self.seq
+                && event["resync"] != true
+                && event["dropped"].as_u64().unwrap_or(0) == 0,
+            "内核订阅需要重新同步"
+        );
+        let Value::Array(rows) = event["data"].take() else {
+            anyhow::bail!("内核事件格式错误")
+        };
+        self._cancel
+            .out
+            .try_send(Message::Credit(self.sub))
+            .context("内核订阅队列已满")?;
+        Ok(rows)
+    }
+}
+
+impl Rpc {
+    pub(super) fn connect(
+        io: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    ) -> (Self, JoinHandle<()>) {
+        let (out, rx) = mpsc::channel(128);
+        let task = tokio::spawn(async move {
+            let _ = dispatch(io, rx).await;
+        });
+        (
+            Self {
+                out,
+                next: Arc::new(AtomicU64::new(1)),
+                methods: Arc::default(),
+            },
+            task,
+        )
+    }
+
+    pub fn supports(&self, method: &str) -> bool {
+        self.methods.iter().any(|m| m == method)
+    }
+
+    async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        events: Option<Events>,
+    ) -> Result<(Value, Cancel)> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (response, reply) = oneshot::channel();
+        let req = json!({"jsonrpc":"2.0","method":method,"id":id,"params":params});
+        timeout(Duration::from_secs(30), async {
+            self.out
+                .send(Message::Request(id, req, Pending { response, events }))
+                .await
+                .context("内核已断开")?;
+            let cancel = Cancel {
+                out: self.out.clone(),
+                id,
+            };
+            let mut msg = reply.await.context("内核已断开")?;
+            if let Some(error) = msg.get("error") {
+                anyhow::bail!("{}", error["message"].as_str().unwrap_or("内核请求失败"))
+            }
+            Ok((msg["result"].take(), cancel))
+        })
+        .await
+        .context("等待 Concord 响应超时")?
+    }
+
+    pub async fn call(&self, method: &str, params: Value) -> Result<Value> {
+        let (result, mut cancel) = self.request(method, params, None).await?;
+        cancel.id = 0;
+        Ok(result)
+    }
+
+    pub async fn subscribe(&self, method: &str, mut params: Value) -> Result<Subscription> {
+        let (tx, events) = mpsc::channel(CREDIT);
+        params["credit"] = json!(CREDIT);
+        let (mut result, cancel) = self.request(method, params, Some(tx)).await?;
+        let sub = result["sub"].as_u64().context("内核订阅号无效")?;
+        Ok(Subscription {
+            _cancel: cancel,
+            sub,
+            seq: 0,
+            snapshot: result["snapshot"].take(),
+            events,
+        })
+    }
+}
+
+async fn dispatch(
+    io: impl AsyncRead + AsyncWrite + Unpin,
+    mut incoming: mpsc::Receiver<Message>,
+) -> Result<()> {
+    let (mut read, mut write) = tokio::io::split(io);
+    let (frames, mut rx) = mpsc::channel::<Vec<u8>>(128);
+    let writer = async {
+        while let Some(frame) = rx.recv().await {
+            write_frame(&mut write, &frame).await?;
+        }
+        Ok(())
+    };
+    let router = async {
+        let mut pending = HashMap::<u64, Pending>::new();
+        let mut subs = HashMap::<u64, (u64, Events)>::new();
+        loop {
+            // Never cancel a partial length-prefixed read when another request arrives.
+            let mut read_one = std::pin::pin!(read_frame(&mut read));
+            let raw = loop {
+                tokio::select! {
+                    frame=&mut read_one=>break frame?,
+                    cmd=incoming.recv()=>{
+                        let Some(cmd)=cmd else{return Ok(())};
+                        let message=match cmd {
+                            Message::Request(id,value,waiter)=>{pending.insert(id,waiter);value}
+                            Message::Cancel(id)=>{
+                                pending.remove(&id);
+                                subs.retain(|_,(request,_)|*request!=id);
+                                json!({"jsonrpc":"2.0","method":"$/cancel","params":{"id":id}})
+                            }
+                            Message::Credit(sub)=>json!({"jsonrpc":"2.0","method":"$/credit","params":{"sub":sub,"n":1}}),
+                        };
+                        frames.send(serde_json::to_vec(&message)?).await?;
+                    }
+                }
+            };
+            let mut msg: Value = serde_json::from_slice(&raw)?;
+            if let Some(id) = msg["id"].as_u64()
+                && let Some(p) = pending.remove(&id)
+            {
+                if let Some(events) = p.events
+                    && let Some(sub) = msg["result"]["sub"].as_u64()
+                {
+                    subs.insert(sub, (id, events));
+                }
+                let _ = p.response.send(msg);
+            } else if msg["method"] == "$/event"
+                && let Some(sub) = msg["params"]["sub"].as_u64()
+                && let Some((_, tx)) = subs.get(&sub)
+                && tx.try_send(msg["params"].take()).is_err()
+            {
+                subs.remove(&sub);
+            }
+        }
+    };
+    tokio::select! {result=writer=>result,result=router=>result}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn interleaved_events_credit_cancel_and_disconnect() -> Result<()> {
+        let (io, mut peer) = tokio::io::duplex(8192);
+        let (rpc, task) = Rpc::connect(io);
+        let server = async move {
+            let mut ids = HashMap::new();
+            for _ in 0..2 {
+                let req: Value = serde_json::from_slice(&read_frame(&mut peer).await?)?;
+                ids.insert(
+                    req["method"].as_str().unwrap().to_owned(),
+                    req["id"].clone(),
+                );
+            }
+            for msg in [
+                json!({"id":ids["watch"],"result":{"sub":91,"snapshot":7}}),
+                json!({"method":"$/event","params":{"sub":91,"seq":1,"data":[12]}}),
+                json!({"id":ids["call"],"result":42}),
+                json!({"method":"$/event","params":{"sub":91,"seq":3,"data":[]}}),
+            ] {
+                write_frame(&mut peer, &serde_json::to_vec(&msg)?).await?;
+            }
+            let credit: Value = serde_json::from_slice(&read_frame(&mut peer).await?)?;
+            assert_eq!(credit["params"], json!({"sub":91,"n":1}));
+            let cancel: Value = serde_json::from_slice(&read_frame(&mut peer).await?)?;
+            assert_eq!(cancel["method"], "$/cancel");
+            assert_eq!(cancel["params"]["id"], ids["watch"]);
+            read_frame(&mut peer).await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        let client = async {
+            let (mut feed, result) = tokio::try_join!(
+                rpc.subscribe("watch", json!({})),
+                rpc.call("call", json!({}))
+            )?;
+            assert_eq!(result, 42);
+            assert_eq!(feed.snapshot, 7);
+            assert_eq!(feed.next().await?, vec![json!(12)]);
+            assert!(feed.next().await.is_err());
+            drop(feed);
+            assert!(rpc.call("lost", json!({})).await.is_err());
+            Ok::<_, anyhow::Error>(())
+        };
+        timeout(Duration::from_secs(2), async {
+            tokio::try_join!(server, client)
+        })
+        .await??;
+        task.await?;
+        Ok(())
+    }
+}
