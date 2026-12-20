@@ -2222,11 +2222,11 @@ impl Service {
     fn delay_settings(&self) -> (String, u64) {
         let url = self.catalog.app["delayTestUrl"]
             .as_str()
-            .unwrap_or("https://www.gstatic.com/generate_204")
+            .unwrap_or(DEFAULT_DELAY_TEST_URL)
             .to_owned();
         let ms = self.catalog.app["delayTestTimeout"]
             .as_u64()
-            .unwrap_or(5000);
+            .unwrap_or(DEFAULT_DELAY_TEST_TIMEOUT);
         (url, ms)
     }
 
@@ -2261,6 +2261,8 @@ impl Service {
     }
 }
 
+const DEFAULT_DELAY_TEST_URL: &str = "https://www.gstatic.com/generate_204";
+const DEFAULT_DELAY_TEST_TIMEOUT: u64 = 8000;
 const DELAY_CONCURRENCY: usize = 32;
 
 async fn run_delays(
@@ -2306,6 +2308,16 @@ fn merge_settings(to: &mut Value, patch: Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delay_defaults_match_flclash() {
+        assert_eq!(
+            DEFAULT_DELAY_TEST_URL,
+            "https://www.gstatic.com/generate_204"
+        );
+        assert_eq!(DEFAULT_DELAY_TEST_TIMEOUT, 8000);
+        assert_eq!(DELAY_CONCURRENCY, 32);
+    }
 
     #[cfg(target_os = "macos")]
     #[tokio::test]

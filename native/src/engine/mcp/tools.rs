@@ -224,7 +224,7 @@ impl Service {
                 let url = c.app["delayTestUrl"]
                     .as_str()
                     .unwrap_or("https://www.gstatic.com/generate_204");
-                let ms = c.app["delayTestTimeout"].as_u64().unwrap_or(5000);
+                let ms = c.app["delayTestTimeout"].as_u64().unwrap_or(8000);
                 let delay = self
                     .live()?
                     .test_delay(proxy, url, ms)
