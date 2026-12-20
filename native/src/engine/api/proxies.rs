@@ -140,7 +140,14 @@ impl ProxyWatch {
         }
         names.sort_unstable();
         names.dedup();
-        let states = States::read(&self.rpc, json!({"names":names})).await?;
+        // At near-full coverage the list of names costs more than the few
+        // extra records. Limit this shortcut to one extra per 16 requested.
+        let params = if self.current.proxies.len() - names.len() <= names.len() / 16 {
+            json!({})
+        } else {
+            json!({"names":names})
+        };
+        let states = States::read(&self.rpc, params).await?;
         if states.proxies.is_empty() {
             return Ok(false);
         }
@@ -515,6 +522,34 @@ mod tests {
                 .delays(vec![json!({"type":"delay","name":"DIRECT","value":6})])
                 .is_empty()
         );
+        core.stop().await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires bundled Concord"]
+    async fn loopback_proxy_grid_avoids_sending_nearly_every_name() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let nodes: Vec<_> = (0..256)
+            .map(|i| {
+                json!({
+                    "name":format!("n{i:04}"),"type":"http","server":"127.0.0.1","port":1
+                })
+            })
+            .collect();
+        let names: Vec<_> = nodes.iter().map(|n| &n["name"]).collect();
+        let (core, _) = start(
+            dir.path(),
+            json!({
+                "proxies":nodes,
+                "proxy-groups":[{"name":"All","type":"select","proxies":names}],
+                "rules":["MATCH,REJECT"]
+            }),
+        )
+        .await?;
+        let mut watch = ProxyWatch::open(core.api.ipc()?, None).await?;
+        assert!(watch.current.proxies.values().all(|p| p.alive.is_some()));
+        assert!(!watch.load(vec!["GLOBAL".into(), "n0001".into()]).await?);
+        drop(watch);
         core.stop().await
     }
 
