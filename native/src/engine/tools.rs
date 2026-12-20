@@ -13,6 +13,7 @@ use tokio::task::JoinHandle;
 #[derive(Clone)]
 pub enum Tool {
     Mesh(super::mesh::Request),
+    Mitm(super::mitm::Request),
     Rules(super::rules::Request),
     Probe {
         proxy: String,
@@ -43,6 +44,7 @@ impl Tool {
     pub(super) async fn run(self, session: Session) -> Result<Event> {
         match self {
             Self::Mesh(request) => request.run(session.live()?.0.ipc()?).await,
+            Self::Mitm(request) => request.run(&session).await,
             Self::Rules(request) => request.run(&session).await,
             Self::Provider { profile, request } => {
                 anyhow::ensure!(profile == session.current, "订阅已切换，请重新选择集合");

@@ -8,6 +8,7 @@ mod library;
 mod local;
 mod mcp;
 mod mesh;
+mod mitm;
 mod overview;
 mod portrait;
 mod proxies;

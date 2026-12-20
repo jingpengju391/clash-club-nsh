@@ -216,6 +216,7 @@ pub enum Event {
     Detail(String, String),
     Mesh(super::mesh::Status),
     MeshLogin(String),
+    MitmModules(Arc<super::mitm::Modules>),
     DnsActivity(super::diagnostics::DnsBatch),
     Connections(Arc<Connections>),
     Speed(Speed),

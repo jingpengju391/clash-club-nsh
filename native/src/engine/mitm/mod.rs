@@ -1,0 +1,41 @@
+//! Desktop-only Concord diagnostics. Only summaries cross the service boundary.
+//! Never pass raw IPC errors, module contents, resource URLs or script output to
+//! notifications, logs, the MCP server or themes.
+use super::{events::Event, process::rpc::Rpc, tools::Session};
+use crate::{
+    config::{self, array, string},
+    storage,
+};
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::{path::PathBuf, sync::Arc};
+
+mod modules;
+
+#[derive(Clone)]
+pub enum Request {
+    Validate(PathBuf),
+    ReadModule(PathBuf),
+    Modules,
+    Fetch(modules::Target),
+}
+
+pub use modules::Modules;
+
+async fn call(rpc: &Rpc, method: &str, params: Value, failure: &'static str) -> Result<Value> {
+    ensure!(rpc.supports(method), "此内核缺少所需的 HTTP 诊断接口");
+    rpc.call(method, params)
+        .await
+        .map_err(|_| anyhow::anyhow!(failure))
+}
+
+impl Request {
+    pub(super) async fn run(self, session: &Session) -> Result<Event> {
+        match self {
+            Self::Validate(path) => modules::inspect(session, path, false).await,
+            Self::ReadModule(path) => modules::inspect(session, path, true).await,
+            Self::Modules => modules::status(session.live()?.0.ipc()?, None).await,
+            Self::Fetch(target) => modules::status(session.live()?.0.ipc()?, Some(target)).await,
+        }
+    }
+}

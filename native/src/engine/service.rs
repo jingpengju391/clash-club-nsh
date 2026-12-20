@@ -339,7 +339,7 @@ impl Service {
                             Err(anyhow::anyhow!("探测期间已切换代理，请重新探测"))
                         }
                         Ok(event)=>{
-                            if job.origin==self.page || !matches!(event,Event::Detail(..) | Event::Mesh(_) | Event::MeshLogin(_)) {
+                            if job.origin==self.page || !matches!(event,Event::Detail(..) | Event::Mesh(_) | Event::MeshLogin(_) | Event::MitmModules(_)) {
                                 self.emit(event).await;
                             }
                             Ok(())

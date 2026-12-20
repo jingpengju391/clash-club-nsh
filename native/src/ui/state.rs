@@ -63,6 +63,7 @@ pub(crate) struct State {
     pub summary: Signal<Summary>,
     pub diagnostics: Signal<Vec<String>>,
     pub mesh: Signal<crate::engine::mesh::Status>,
+    pub modules: Signal<Option<Arc<crate::engine::mitm::Modules>>>,
     pub preflight: Signal<String>,
     pub preview_serial: Signal<u64>,
     pub profile_preview: Signal<String>,
@@ -130,6 +131,7 @@ impl State {
             summary: signal(Summary::default()),
             diagnostics: signal(vec![]),
             mesh: signal(Default::default()),
+            modules: signal(None),
             preflight: signal(String::new()),
             preview_serial: signal(0),
             profile_preview: signal(String::new()),
@@ -252,6 +254,7 @@ impl State {
     pub fn discard_page_data(self) {
         self.paused.set(false);
         self.mesh.set(Default::default());
+        self.modules.set(None);
         self.dns_activity.set(DnsIndex::default());
         self.diagnostics.set(vec![]);
         match self.page.get_untracked() {
@@ -423,7 +426,7 @@ impl State {
         );
         self.panel.set(Some(Panel::WireGuard));
     }
-    fn viewing(self, page: Page) -> bool {
+    pub(super) fn viewing(self, page: Page) -> bool {
         self.page.get_untracked() == page
             && self.open.get_untracked()
             && !self.minimized.get_untracked()
@@ -537,6 +540,9 @@ impl State {
                         self.groups.set(Arc::default());
                     }
                 }
+                if profile_changed || pid_changed || status.pid.is_none() {
+                    self.modules.set(None);
+                }
                 if profile_changed {
                     self.dns_activity.set(DnsIndex::default());
                     self.preflight.set(String::new());
@@ -585,6 +591,11 @@ impl State {
                 }
             }
             Event::Detail(title, text) => self.panel.set(Some(Panel::Detail(title, text))),
+            Event::MitmModules(modules) => {
+                if self.viewing(Page::Core) && self.running() {
+                    self.modules.set(Some(modules));
+                }
+            }
             Event::Mesh(status) => {
                 if self.viewing(Page::Core) && self.running() {
                     self.mesh.set(status);
