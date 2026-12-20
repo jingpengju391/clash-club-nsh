@@ -359,7 +359,11 @@ impl Service {
                         Err(_)=>{let _=live.resync(self.usage.as_mut()).await;}
                     }
                 }
-                _=audit.tick(),if self.live.as_ref().is_some_and(|l|l.record)=>{
+                _=audit.tick(),if self.live.is_some()=>{
+                    if let Some(live)=&self.live && live.routes.receiver_count()==0{
+                        live.routes.send_if_modified(|routes|{routes.clear();false});
+                        if self.page!=Some(Page::Connections) && !live.record{ self.live=None; }
+                    }
                     if let (Some(live),Some(db))=(&mut self.live,&mut self.usage)
                         && let Err(e)=live.check(db).await{
                             self.record_error(e).await;
@@ -473,7 +477,14 @@ impl Service {
                     .iter()
                     .all(|m| rpc.supports(m))
             });
-        let wanted = rpc.is_some() && (record || self.page == Some(Page::Connections));
+        let wanted = rpc.is_some()
+            && (record
+                || self.page == Some(Page::Connections)
+                || (self.show_routes
+                    && self
+                        .live
+                        .as_ref()
+                        .is_some_and(|live| live.routes.receiver_count() > 0)));
         if self
             .live
             .as_ref()
@@ -1533,7 +1544,23 @@ impl Service {
                         && self.revision == request.revision)
                         .then(|| (process.api.clone(), port))
                 });
-                self.probes.start(request, runtime, self.events.clone());
+                if self.live.is_none()
+                    && let Some(rpc) = runtime
+                        .as_ref()
+                        .and_then(|(api, _)| api.rpc.clone())
+                        .filter(|r| r.supports("connection.watch"))
+                    && self.catalog.app["enableTrafficLogger"] != true
+                {
+                    self.live = super::live::Live::start(rpc, None).await.ok();
+                }
+                let routes = self.live.as_ref().map(|live| {
+                    if live.routes.receiver_count() == 0 {
+                        live.routes.send_replace(Default::default());
+                    }
+                    live.routes.subscribe()
+                });
+                self.probes
+                    .start(request, runtime, self.events.clone(), routes);
             }
             Refresh => self.refresh().await?,
             BrowseLocal(id, section) => {

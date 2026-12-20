@@ -3,14 +3,24 @@ use anyhow::Result;
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-#[test]
-fn route_must_belong_to_this_socket_and_service() {
+#[tokio::test]
+async fn route_must_belong_to_this_socket_and_service() {
     let snapshot: Connections = serde_json::from_value(json!({"connections":[
         {"metadata":{"host":"example.org","sourceIP":"127.0.0.1","sourcePort":"54321"},"chains":["wrong host"]},
         {"metadata":{"host":"example.com","sourceIP":"127.0.0.1","sourcePort":"40000"},"chains":["wrong client"]},
         {"metadata":{"host":"example.com","sourceIP":"::ffff:127.0.0.1","sourcePort":"54321","destinationIP":"192.0.2.10"},"chains":["Tokyo","Smart","Default"]}
     ]})).unwrap();
     let addr = "127.0.0.1:54321".parse().unwrap();
+    let mut routes = Routes::default();
+    for c in &snapshot.connections {
+        routes.observe(c);
+    }
+    let (tx, rx) = watch::channel(routes);
+    assert_eq!(
+        Routes::lookup(rx, addr, "EXAMPLE.com").await.as_deref(),
+        Some("Tokyo")
+    );
+    drop(tx);
     assert_eq!(
         node(&snapshot, addr, "EXAMPLE.com").as_deref(),
         Some("Tokyo")
@@ -35,13 +45,13 @@ async fn probes_only_use_the_core_and_cancel_stale_batches() -> Result<()> {
         revision: 1,
     };
     let mut worker = Worker::default();
-    worker.start(request(10), Some((api, port)), events.clone());
+    worker.start(request(10), Some((api, port)), events.clone(), None);
     let (socket, _) = timeout(Duration::from_secs(5), listener.accept()).await??;
     let mut peer = BufReader::new(socket);
     let mut line = String::new();
     peer.read_line(&mut line).await?;
     assert_eq!(line, "CONNECT chat.openai.com:443 HTTP/1.1\r\n");
-    worker.start(request(11), None, events);
+    worker.start(request(11), None, events, None);
     let _ = peer
         .write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n")
         .await;
@@ -76,12 +86,13 @@ async fn expanding_the_dashboard_shares_four_probe_slots() -> Result<()> {
         batch(&Target::SERVICES[..4]),
         runtime.clone(),
         events.clone(),
+        None,
     );
     let mut sockets = vec![];
     for _ in 0..4 {
         sockets.push(timeout(Duration::from_secs(5), listener.accept()).await??.0);
     }
-    worker.start(batch(&Target::SERVICES[4..]), runtime, events);
+    worker.start(batch(&Target::SERVICES[4..]), runtime, events, None);
     assert!(
         timeout(Duration::from_millis(120), listener.accept())
             .await
@@ -130,6 +141,7 @@ async fn isolated_service_routes() -> Result<()> {
         },
         Some((core.api.clone(), port)),
         events,
+        None,
     );
     let mut matched = 0;
     for _ in 0..count {

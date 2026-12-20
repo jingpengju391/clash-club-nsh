@@ -8,8 +8,16 @@ use super::{
 use futures_util::{StreamExt, stream};
 use hyper_util::client::legacy::connect::HttpInfo;
 use reqwest::{Client, Proxy, redirect::Policy};
-use std::{net::IpAddr, time::Duration};
-use tokio::{sync::mpsc, task::JoinSet, time::timeout};
+use std::{
+    collections::VecDeque,
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinSet,
+    time::timeout,
+};
 
 #[derive(
     Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize, serde::Deserialize,
@@ -150,10 +158,61 @@ pub struct Request {
     pub revision: u64,
 }
 
+// Preserve the mixed listener's process and inbound rules. The built-in
+// probes dial as INNER, which can select a different route for the same host.
+#[derive(Default)]
+pub(super) struct Routes(VecDeque<(SocketAddr, String, String)>);
+type Lookup = watch::Receiver<Routes>;
+impl Routes {
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+    pub fn observe(&mut self, c: &super::api::Connection) -> bool {
+        let m = &c.metadata;
+        let Some(ip) = m
+            .source_ip
+            .parse::<IpAddr>()
+            .ok()
+            .map(|v| v.to_canonical())
+            .filter(IpAddr::is_loopback)
+        else {
+            return false;
+        };
+        let Ok(port) = m.source_port.parse::<u16>() else {
+            return false;
+        };
+        let Some(node) = c.chains.first().filter(|n| !n.is_empty()) else {
+            return false;
+        };
+        if m.host.is_empty() {
+            return false;
+        }
+        if self.0.len() == 64 {
+            self.0.pop_front();
+        }
+        self.0
+            .push_back((SocketAddr::new(ip, port), m.host.clone(), node.clone()));
+        true
+    }
+    async fn lookup(mut rx: Lookup, source: SocketAddr, host: &str) -> Option<String> {
+        loop {
+            if let Some((_, _, node)) = rx
+                .borrow_and_update()
+                .0
+                .iter()
+                .rev()
+                .find(|(addr, h, _)| *addr == source && h.eq_ignore_ascii_case(host))
+            {
+                return Some(node.clone());
+            }
+            rx.changed().await.ok()?;
+        }
+    }
+}
 #[derive(Default)]
 pub(super) struct Worker {
     id: u64,
-    queue: Option<mpsc::UnboundedSender<Target>>,
+    queue: Option<mpsc::UnboundedSender<(Target, Option<Lookup>)>>,
     tasks: JoinSet<()>,
 }
 
@@ -168,6 +227,7 @@ impl Worker {
         request: Request,
         runtime: Option<(Api, u16)>,
         events: mpsc::Sender<Event>,
+        routes: Option<Lookup>,
     ) {
         let Request { id, targets, .. } = request;
         // Expanding the sheet while the first cards are still loading adds
@@ -178,7 +238,7 @@ impl Worker {
             && !tx.is_closed()
         {
             for target in targets {
-                let _ = tx.send(target);
+                let _ = tx.send((target, routes.clone()));
             }
             return;
         }
@@ -187,7 +247,7 @@ impl Worker {
         while self.tasks.try_join_next().is_some() {}
         let (tx, mut rx) = mpsc::unbounded_channel();
         for target in targets {
-            let _ = tx.send(target);
+            let _ = tx.send((target, routes.clone()));
         }
         self.queue = runtime.is_some().then_some(tx);
         self.tasks.spawn(async move {
@@ -203,11 +263,11 @@ impl Worker {
                 None
             };
             let mut results = stream::poll_fn(move |cx| rx.poll_recv(cx))
-                .map(|target| {
+                .map(|(target, lookup)| {
                     let ctx = ctx.as_ref();
                     async move {
                         let report = match ctx {
-                            Some((client, api)) => check(client, api, target).await,
+                            Some((client, api)) => check(client, api, target, lookup).await,
                             None => Report::default(),
                         };
                         (target, report)
@@ -275,6 +335,7 @@ async fn request(
     api: &Api,
     target: Target,
     url: &'static str,
+    lookup: Option<Lookup>,
 ) -> reqwest::Result<Report> {
     let mut response = client.get(url).send().await?;
     let status = response.status().as_u16();
@@ -285,6 +346,9 @@ async fn request(
     let outbound = if let Some(source) = source.filter(|addr| addr.ip().is_loopback()) {
         let host = response.url().host_str().unwrap_or_default().to_owned();
         timeout(Duration::from_millis(450), async {
+            if let Some(rx) = lookup {
+                return Routes::lookup(rx, source, &host).await;
+            }
             // The private controller may return thousands of connections. Do
             // not deserialize that list on the single network-switch thread.
             let bytes = api
@@ -361,15 +425,18 @@ async fn lookup_exit<F: Future<Output = Report>>(query: impl Fn(&'static str) ->
     result
 }
 
-async fn check(client: &Client, api: &Api, target: Target) -> Report {
-    let query = |url| async move {
-        match request(client, api, target, url).await {
-            Ok(report) => report,
-            Err(e) if e.is_timeout() => Report {
-                support: Support::Timeout,
-                ..Report::default()
-            },
-            Err(_) => Report::default(),
+async fn check(client: &Client, api: &Api, target: Target, lookup: Option<Lookup>) -> Report {
+    let query = |url| {
+        let lookup = lookup.clone();
+        async move {
+            match request(client, api, target, url, lookup).await {
+                Ok(report) => report,
+                Err(e) if e.is_timeout() => Report {
+                    support: Support::Timeout,
+                    ..Report::default()
+                },
+                Err(_) => Report::default(),
+            }
         }
     };
     if target == Target::Exit {

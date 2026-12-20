@@ -71,6 +71,7 @@ pub(super) struct Live {
     rpc: Rpc,
     feed: Option<Subscription>,
     rows: BTreeMap<u64, Connection>,
+    pub routes: tokio::sync::watch::Sender<super::probe::Routes>,
     pub record: bool,
     pub dirty: bool,
     session: String,
@@ -85,6 +86,7 @@ impl Live {
             rpc,
             feed: None,
             rows: BTreeMap::new(),
+            routes: tokio::sync::watch::Sender::default(),
             record: db.is_some(),
             dirty: true,
             session: uuid::Uuid::new_v4().to_string(),
@@ -138,6 +140,9 @@ impl Live {
         let mut changed = HashSet::new();
         for opened in delta.opened {
             let (id, row) = connection(&opened)?;
+            if self.routes.receiver_count() > 0 {
+                self.routes.send_if_modified(|routes| routes.observe(&row));
+            }
             changed.insert(id);
             self.rows.insert(id, row);
         }
