@@ -453,16 +453,6 @@ fn core(s: State) -> View {
     )
 }
 
-pub(super) fn toggle_tun(s: State) {
-    let next = !s.tun();
-    if next && !s.has_profile() {
-        s.goto(Page::Profiles);
-        s.show();
-        return;
-    }
-    s.send(Action::Tun(next))
-}
-
 fn join(v: &Value, key: &str) -> String {
     array(v, key)
         .iter()
@@ -479,7 +469,7 @@ fn tun(s: State) -> View {
     let exclude = signal(join(cfg, "route-exclude-address"));
     scrolled(stack()
         .child(section("TUN")
-            .child(setting("虚拟网卡","需要内核具备配置虚拟网卡和系统路由的权限",toggle("虚拟网卡",move||s.switch_on(Page::Tun),move||toggle_tun(s)).disabled(move || s.feedback.switch_pending(Page::Tun))))
+            .child(setting("虚拟网卡","需要内核具备配置虚拟网卡和系统路由的权限",network_toggle(s, Page::Tun, "虚拟网卡")))
             .child(setting("拥塞控制","跟随配置时沿用订阅或内核默认值",row().flex_wrap().children(["","cubic","reno","bbr"].map(|cc|chip(if cc.is_empty(){"跟随配置"}else{cc},
                 move||s.config().is_some_and(|c|string(&c.control["tun"],"congestion-controller")==cc),
                 move||s.change(Change::Set(json!({"tun":{"congestion-controller":(!cc.is_empty()).then_some(cc)}}))))))))
@@ -522,12 +512,7 @@ fn proxy(s: State) -> View {
             setting(
                 "代理开关",
                 "关闭后可更改代理方式和配置。",
-                toggle(
-                    "系统代理",
-                    move || s.switch_on(Page::Proxy),
-                    move || s.toggle_proxy(),
-                )
-                .disabled(move || s.feedback.switch_pending(Page::Proxy)),
+                network_toggle(s, Page::Proxy, "系统代理"),
             )
         } else if !s.config().is_some_and(|c| c.has_profile()) {
             setting(
@@ -545,12 +530,7 @@ fn proxy(s: State) -> View {
             setting(
                 "代理开关",
                 "退出应用时自动关闭。",
-                toggle(
-                    "系统代理",
-                    move || s.switch_on(Page::Proxy),
-                    move || s.toggle_proxy(),
-                )
-                .disabled(move || s.feedback.switch_pending(Page::Proxy)),
+                network_toggle(s, Page::Proxy, "系统代理"),
             )
         }
     });

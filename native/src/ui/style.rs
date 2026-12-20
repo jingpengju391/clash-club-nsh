@@ -388,6 +388,25 @@ pub fn toggle(
     enabled: impl Fn() -> bool + Copy + 'static,
     click: impl Fn() + 'static,
 ) -> View {
+    toggle_with_progress(title, enabled, click, || "")
+}
+
+pub fn network_toggle(s: super::State, page: super::Page, title: &'static str) -> View {
+    toggle_with_progress(
+        title,
+        move || s.switch_on(page),
+        move || s.toggle_switch(page),
+        move || s.feedback.switch_progress(page),
+    )
+    .disabled(move || s.feedback.switches_locked())
+}
+
+fn toggle_with_progress(
+    title: &'static str,
+    enabled: impl Fn() -> bool + Copy + 'static,
+    click: impl Fn() + 'static,
+    progress: impl Fn() -> &'static str + 'static,
+) -> View {
     control(title, click)
         .role(AccessibilityRole::Switch)
         .accessibility_state(move || switch_state(enabled()))
@@ -397,9 +416,13 @@ pub fn toggle(
         .min_h(px(32.))
         .px(px(4.))
         .child(
-            secondary(move || if enabled() { "已开启" } else { "已关闭" })
-                .transition_colors()
-                .text_color(move || if enabled() { good() } else { muted() }),
+            secondary(move || match progress() {
+                "" if enabled() => "已开启",
+                "" => "已关闭",
+                text => text,
+            })
+            .transition_colors()
+            .text_color(move || if enabled() { good() } else { muted() }),
         )
         .child(switch_track(
             enabled,

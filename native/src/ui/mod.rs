@@ -157,16 +157,16 @@ pub(crate) fn tray(s: State) {
         entries.push(
             MenuItem::new("系统代理")
                 .checked(proxy)
-                .disabled(s.feedback.switch_pending(Page::Proxy))
-                .on_select(move || s.toggle_proxy()),
+                .disabled(s.feedback.switches_locked())
+                .on_select(move || s.toggle_switch(Page::Proxy)),
         );
         entries.push(
             MenuItem::new("虚拟网卡")
                 .checked(tun)
-                .disabled(s.feedback.switch_pending(Page::Tun))
+                .disabled(s.feedback.switches_locked())
                 .on_select(move || {
                     s.show();
-                    settings::toggle_tun(s)
+                    s.toggle_switch(Page::Tun)
                 }),
         );
         if running {

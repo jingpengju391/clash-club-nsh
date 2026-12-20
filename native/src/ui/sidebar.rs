@@ -34,17 +34,15 @@ fn toggle(s: State, page: Page, title: &'static str) -> View {
         _ => "",
     };
     let active = move || match page {
-        Proxy => s.switch_on(Page::Proxy),
-        Tun => s.switch_on(Page::Tun),
+        Proxy | Tun => s.switch_on(page),
         _ => s.config().is_some_and(|c| c.app[key] == true),
     };
     let toggle = move || match page {
-        Proxy => s.toggle_proxy(),
-        Tun => settings::toggle_tun(s),
+        Proxy | Tun => s.toggle_switch(page),
         _ => s.change(Change::Settings(json!({key:!active()}))),
     };
     control(format!("{title}开关"), toggle)
-        .disabled(move || matches!(page, Proxy | Tun) && s.feedback.switch_pending(page))
+        .disabled(move || matches!(page, Proxy | Tun) && s.feedback.switches_locked())
         .role(AccessibilityRole::Switch)
         .accessibility_state(move || switch_state(active()))
         .w(px(43.))

@@ -238,22 +238,12 @@ pub(super) fn controls(s: State) -> View {
                 .child(setting(
                     "系统代理",
                     "使用混合端口",
-                    toggle(
-                        "切换系统代理",
-                        move || s.switch_on(Page::Proxy),
-                        move || s.toggle_proxy(),
-                    )
-                    .disabled(move || s.feedback.switch_pending(Page::Proxy)),
+                    network_toggle(s, Page::Proxy, "切换系统代理"),
                 ))
                 .child(setting(
                     "虚拟网卡",
                     "TUN · 接管系统路由",
-                    toggle(
-                        "切换虚拟网卡",
-                        move || s.switch_on(Page::Tun),
-                        move || super::settings::toggle_tun(s),
-                    )
-                    .disabled(move || s.feedback.switch_pending(Page::Tun)),
+                    network_toggle(s, Page::Tun, "切换虚拟网卡"),
                 )),
         )
         .child(

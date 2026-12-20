@@ -366,24 +366,16 @@ pub(super) fn slot(s: State, name: Slot, options: Option<&ServiceLayout>) -> Vie
         Slot::Switches => view()
             .gap(px(6.))
             .child(
-                row().child(label("系统代理")).child(spacer()).child(
-                    toggle(
-                        "切换系统代理",
-                        move || s.switch_on(Page::Proxy),
-                        move || s.toggle_proxy(),
-                    )
-                    .disabled(move || s.feedback.switch_pending(Page::Proxy)),
-                ),
+                row()
+                    .child(label("系统代理"))
+                    .child(spacer())
+                    .child(network_toggle(s, Page::Proxy, "切换系统代理")),
             )
             .child(
-                row().child(label("虚拟网卡")).child(spacer()).child(
-                    toggle(
-                        "切换虚拟网卡",
-                        move || s.switch_on(Page::Tun),
-                        move || settings::toggle_tun(s),
-                    )
-                    .disabled(move || s.feedback.switch_pending(Page::Tun)),
-                ),
+                row()
+                    .child(label("虚拟网卡"))
+                    .child(spacer())
+                    .child(network_toggle(s, Page::Tun, "切换虚拟网卡")),
             ),
         Slot::Status => sidebar::status_bar(s),
         Slot::Title => {

@@ -365,18 +365,6 @@ impl State {
             .and_then(|n| u16::try_from(n).ok())
             .filter(|port| *port != 0)
     }
-    pub fn toggle_proxy(self) {
-        if !self.system_proxy() && (!self.has_profile() || self.mixed_port().is_none()) {
-            self.goto(if self.has_profile() {
-                Page::Proxy
-            } else {
-                Page::Profiles
-            });
-            self.show();
-            return;
-        }
-        self.send(Action::SystemProxy(!self.system_proxy()))
-    }
     pub fn start_stop(self) {
         if !self.running() && !self.config().is_some_and(|c| c.has_profile()) {
             self.goto(Page::Profiles);

@@ -925,6 +925,19 @@ fn theme_pages_preferences_and_order_persist_and_preview_is_reversible() -> Resu
 #[component]
 fn SwitchFixture() -> impl IntoElement {
     let s = sunset_state();
+    capture_switches(s);
+    crate::window(s)
+}
+
+#[component]
+fn SidebarSwitchFixture() -> impl IntoElement {
+    let s = running_state();
+    s.goto(Page::Proxy);
+    capture_switches(s);
+    crate::window(s)
+}
+
+fn capture_switches(s: State) {
     let (client, commands) = crate::engine::service::Client::capture();
     s.client.replace(Some(client));
     let commands = stored(commands);
@@ -944,8 +957,20 @@ fn SwitchFixture() -> impl IntoElement {
         match action {
             Action::SystemProxy(on) => st.system_proxy = on,
             Action::Tun(on) => Arc::make_mut(&mut st.config).control["tun"]["enable"] = json!(on),
+            Action::Reload => {}
             _ => panic!("unexpected action"),
         }
+        commands.with(|rx| {
+            while let Ok((action, _)) = rx.try_recv() {
+                assert!(
+                    matches!(
+                        action,
+                        Action::View(_) | Action::ViewRoutes | Action::Probe(_)
+                    ),
+                    "only one network action may run"
+                );
+            }
+        });
         if success {
             s.receive(Event::Ready(st));
             s.receive(Event::Completed(id, Ok(())));
@@ -953,14 +978,21 @@ fn SwitchFixture() -> impl IntoElement {
             s.receive(Event::Completed(id, Err("模拟失败".into())));
         }
     };
+    on_key("f4", move |_| s.receive(Event::Busy(true)));
     on_key("f5", move |_| finish(true));
     on_key("f6", move |_| finish(false));
-    on_key("f7", move |_| {
-        s.toggle_proxy();
-        settings::toggle_tun(s);
-        s.start_stop();
+    on_key("f7", move |_| s.start_stop());
+    on_key("f8", move |_| s.send(Action::Reload));
+    on_key("f9", move |_| {
+        s.toggle_switch(Page::Proxy);
+        s.toggle_switch(Page::Tun);
     });
-    crate::window(s)
+    on_key("f10", move |_| {
+        s.receive(Event::Exited);
+        assert!(!s.feedback.core_pending());
+        assert_eq!(s.switch_on(Page::Proxy), s.system_proxy());
+        assert_eq!(s.switch_on(Page::Tun), s.tun());
+    });
 }
 
 #[test]
@@ -981,6 +1013,7 @@ fn network_switches_queue_independently_in_click_order() -> Result<(), String> {
         (proxy, tun, "关闭代理", "关闭网卡", "f5"),
     ] {
         app.press(first)?;
+        app.press_key("f4")?;
         let expected = if title == "关闭代理" {
             nsh_core::Checked::False
         } else {
@@ -990,7 +1023,7 @@ fn network_switches_queue_independently_in_click_order() -> Result<(), String> {
             app.screen().accessibility_state(first)?.checked,
             Some(expected)
         );
-        assert!(!app.screen().enabled(first)? && app.screen().enabled(second)?);
+        assert!(app.screen().enabled(first)? && app.screen().enabled(second)?);
         app.press(second)?;
         assert_eq!(
             app.screen().accessibility_state(second)?.checked,
@@ -998,11 +1031,11 @@ fn network_switches_queue_independently_in_click_order() -> Result<(), String> {
         );
         app.wait_for("排队中")?;
         for switch in [first, second] {
-            assert!(!app.screen().enabled(switch)?);
+            assert!(app.screen().enabled(switch)?);
             assert_eq!(app.screen().view_style(switch)?.unwrap().opacity, 1.);
         }
         app.wait_for(title)?;
-        app.press_key("f7")?; // Other entry points cannot enqueue duplicates or a stop.
+        app.press_key("f7")?; // Core shutdown must not interrupt a switch.
         app.press_key(finish)?;
         app.wait_for(next)?;
         if finish == "f6" {
@@ -1015,10 +1048,158 @@ fn network_switches_queue_independently_in_click_order() -> Result<(), String> {
                 Some(nsh_core::Checked::True)
             );
         }
-        assert!(app.screen().enabled(first)? && !app.screen().enabled(second)?);
+        assert!(app.screen().enabled(first)? && app.screen().enabled(second)?);
         app.press_key(finish)?;
         app.wait_for("运行中")?;
         assert!(app.screen().enabled(first)? && app.screen().enabled(second)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn network_switches_share_pending_state_with_sidebar_and_clear_on_exit() -> Result<(), String> {
+    use nsh_core::Checked;
+    let mut app = fixture_on(
+        Root::of::<SidebarSwitchFixture>(),
+        nsh_core::platform::Os::MacOs,
+        1120.,
+        740.,
+    );
+    let sidebar = "label:系统代理开关";
+    let settings = "label:系统代理 >> nth=1";
+    app.wait_for("代理开关")?;
+    app.press(sidebar)?;
+    app.press_key("f4")?;
+    app.wait_for("开启中")?;
+    for switch in [sidebar, settings] {
+        assert!(app.screen().enabled(switch)?);
+        assert_eq!(
+            app.screen().accessibility_state(switch)?.checked,
+            Some(Checked::True)
+        );
+    }
+    app.press(settings)?;
+    app.wait_for("排队中")?;
+    assert_eq!(
+        app.screen().accessibility_state(sidebar)?.checked,
+        Some(Checked::False)
+    );
+    app.press_key("f5")?;
+    app.wait_for("关闭中")?;
+    app.press("label:虚拟网卡开关")?;
+    assert_eq!(
+        app.screen()
+            .accessibility_state("label:虚拟网卡开关")?
+            .checked,
+        Some(Checked::True)
+    );
+    app.press_key("f10")?;
+    app.wait_for("无法打开工作目录")?;
+    Ok(())
+}
+
+#[test]
+fn network_switches_coalesce_reversals_and_recover_from_failure() -> Result<(), String> {
+    use nsh_core::Checked;
+    let mut app = fixture_on(
+        Root::of::<SwitchFixture>(),
+        nsh_core::platform::Os::MacOs,
+        892.,
+        600.,
+    );
+    for (switch, start, stop) in [
+        ("label:切换系统代理", "开启代理", "关闭代理"),
+        ("label:切换虚拟网卡", "开启网卡", "关闭网卡"),
+    ] {
+        app.wait_for(switch)?;
+        for expected in [Checked::True, Checked::False, Checked::True, Checked::False] {
+            app.press(switch)?;
+            assert_eq!(
+                app.screen().accessibility_state(switch)?.checked,
+                Some(expected)
+            );
+            assert!(app.screen().enabled(switch)?);
+            assert_eq!(app.screen().view_style(switch)?.unwrap().opacity, 1.);
+        }
+        app.wait_for(start)?;
+        app.wait_for("排队中")?;
+        app.press_key("f5")?;
+        app.wait_for(stop)?;
+        assert_eq!(
+            app.screen().accessibility_state(switch)?.checked,
+            Some(Checked::False)
+        );
+        app.press_key("f6")?;
+        app.wait_for("模拟失败")?;
+        assert_eq!(
+            app.screen().accessibility_state(switch)?.checked,
+            Some(Checked::True)
+        );
+
+        // The original close fails. The final request to stay on needs no retry.
+        app.press(switch)?;
+        app.press(switch)?;
+        app.press_key("f6")?;
+        app.wait_for("运行中")?;
+        assert!(!app.shows("排队中"));
+        assert_eq!(
+            app.screen().accessibility_state(switch)?.checked,
+            Some(Checked::True)
+        );
+        app.press(switch)?;
+        app.press_key("f5")?;
+        app.wait_for("运行中")?;
+        assert_eq!(
+            app.screen().accessibility_state(switch)?.checked,
+            Some(Checked::False)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn network_switches_cancel_queued_work_and_respect_core_exclusion() -> Result<(), String> {
+    use nsh_core::Checked;
+    let mut app = fixture_on(
+        Root::of::<SwitchFixture>(),
+        nsh_core::platform::Os::MacOs,
+        892.,
+        600.,
+    );
+    let proxy = "label:切换系统代理";
+    let tun = "label:切换虚拟网卡";
+    app.wait_for(proxy)?;
+    app.press_key("f8")?;
+    app.wait_for("重载配置")?;
+    assert!(!app.screen().enabled(proxy)? && !app.screen().enabled(tun)?);
+    app.press_key("f9")?;
+    app.press_key("f5")?;
+    app.wait_for("运行中")?;
+    app.press(proxy)?;
+    app.press(tun)?;
+    app.press_key("f9")?; // Reverse both from another entry point before any reply.
+    for switch in [proxy, tun] {
+        assert!(app.screen().enabled(switch)?);
+        assert_eq!(
+            app.screen().accessibility_state(switch)?.checked,
+            Some(Checked::False)
+        );
+    }
+    app.press_key("f5")?;
+    app.wait_for("关闭代理")?;
+    app.press(tun)?;
+    app.press(proxy)?;
+    app.press_key("f5")?;
+    app.wait_for("开启网卡")?;
+    app.press_key("f5")?;
+    app.wait_for("开启代理")?;
+    app.press_key("f5")?;
+    app.wait_for("运行中")?;
+    for switch in [proxy, tun] {
+        assert_eq!(
+            app.screen().accessibility_state(switch)?.checked,
+            Some(Checked::True)
+        );
     }
     Ok(())
 }

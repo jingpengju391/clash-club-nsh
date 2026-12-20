@@ -106,6 +106,7 @@ impl Intent {
 pub(super) struct Feedback {
     serial: Stored<u64>,
     pending: Signal<Vec<(u64, Intent)>>,
+    queued_switches: Signal<VecDeque<(Page, bool)>>,
     phase: Signal<Option<(u64, CoreProgress)>>,
     pub submitting: Signal<Option<u64>>,
     pub form_notice: Signal<Option<(bool, String)>>,
@@ -120,6 +121,7 @@ impl Feedback {
         Self {
             serial: stored(0),
             pending: signal(Vec::new()),
+            queued_switches: signal(VecDeque::new()),
             phase: signal(None),
             submitting: signal(None),
             form_notice: signal(None),
@@ -139,6 +141,7 @@ impl Feedback {
 
     pub fn reset(self) {
         self.pending.set(Vec::new());
+        self.queued_switches.set(VecDeque::new());
         self.phase.set(None);
         self.submitting.set(None);
         self.form_notice.set(None);
@@ -154,7 +157,7 @@ impl Feedback {
                 (Load(_), Load(_)) => false, // changing views must still reach the backend
                 (Proxy(group, _), Proxy(g, _)) => group == g,
                 (Rule(i, _), Rule(j, _)) => i == j,
-                (Core(a, ..), Core(b, ..)) => *a == Page::Core || *b == Page::Core || a == b,
+                (Core(..), Core(..)) => true,
                 (Profile(_), Profile(_)) | (Mode(_), Mode(_)) | (Remove(_), Remove(_)) => true,
                 _ => current == next,
             })
@@ -186,34 +189,30 @@ impl Feedback {
             .with(|error| error.as_ref().is_some_and(|(p, _)| *p == page))
     }
 
-    pub fn switch_pending(self, target: Page) -> bool {
-        self.has(|i| matches!(i, Intent::Core(page, ..) if *page == target || *page == Page::Core))
+    pub fn switches_locked(self) -> bool {
+        self.has(|i| matches!(i, Intent::Core(Page::Core, ..)))
     }
 
-    fn switch_target(self, page: Page) -> Option<bool> {
+    fn active_switch(self, page: Page) -> Option<bool> {
         self.find(|i| match i {
             Intent::Core(p, _, _, target) if *p == page => *target,
             _ => None,
         })
     }
 
+    fn queued_switch(self, page: Page) -> Option<bool> {
+        self.queued_switches
+            .with(|q| q.iter().find(|(p, _)| *p == page).map(|(_, on)| *on))
+    }
+
     pub fn switch_progress(self, page: Page) -> &'static str {
-        let Some(on) = self.switch_target(page) else {
-            return "";
-        };
-        if self.pending.with(|v| {
-            v.iter()
-                .find_map(|(_, intent)| match intent {
-                    Intent::Core(p, ..) => Some(*p != page),
-                    _ => None,
-                })
-                .unwrap_or_default()
-        }) {
-            "排队中"
-        } else if on {
-            "开启中"
-        } else {
-            "关闭中"
+        if self.queued_switch(page).is_some() {
+            return "排队中";
+        }
+        match self.active_switch(page) {
+            Some(true) => "开启中",
+            Some(false) => "关闭中",
+            None => "",
         }
     }
 
@@ -273,16 +272,73 @@ impl Feedback {
 }
 
 impl State {
-    // Only the switch thumb follows the request. Actions and configuration
-    // continue to read the last status confirmed by the engine.
+    fn confirmed_switch(self, page: Page) -> bool {
+        match page {
+            Page::Proxy => self.system_proxy(),
+            Page::Tun => self.tun(),
+            _ => false,
+        }
+    }
+
     pub fn switch_on(self, page: Page) -> bool {
         self.feedback
-            .switch_target(page)
-            .unwrap_or_else(|| match page {
-                Page::Proxy => self.system_proxy(),
-                Page::Tun => self.tun(),
-                _ => false,
-            })
+            .queued_switch(page)
+            .or_else(|| self.feedback.active_switch(page))
+            .unwrap_or_else(|| self.confirmed_switch(page))
+    }
+
+    pub fn toggle_switch(self, page: Page) {
+        self.request_switch(page, !self.switch_on(page));
+    }
+
+    fn request_switch(self, page: Page, on: bool) {
+        let f = self.feedback;
+        if f.switches_locked() || self.quitting.get_untracked() {
+            return;
+        }
+        if on && !self.has_profile() {
+            self.goto(Page::Profiles);
+            self.show();
+            return;
+        }
+        if on && page == Page::Proxy && self.mixed_port().is_none() {
+            self.goto(Page::Proxy);
+            self.show();
+            return;
+        }
+        if f.core_pending() {
+            // Leave the in-flight transaction alone. Keep at most one change
+            // per switch, in click order, until the engine confirms its state.
+            let base = f
+                .active_switch(page)
+                .unwrap_or_else(|| self.confirmed_switch(page));
+            f.queued_switches.update(|q| {
+                q.retain(|(p, _)| *p != page);
+                if on != base {
+                    q.push_back((page, on));
+                }
+            });
+            return;
+        }
+        self.send(match page {
+            Page::Proxy => Action::SystemProxy(on),
+            Page::Tun => Action::Tun(on),
+            _ => return,
+        });
+    }
+
+    fn advance_switches(self) {
+        let f = self.feedback;
+        while !f.core_pending()
+            && let Some((page, on)) = f.queued_switches.with_untracked(|q| q.front().copied())
+        {
+            f.queued_switches.update(|q| {
+                q.pop_front();
+            });
+            if self.confirmed_switch(page) != on {
+                self.request_switch(page, on);
+            }
+        }
     }
 
     pub(super) fn completed(self, id: u64, result: Result<(), String>) {
@@ -296,6 +352,9 @@ impl State {
         let Some(intent) = done else { return };
         if f.phase.get_untracked().is_some_and(|(key, _)| key == id) {
             f.phase.set(None);
+        }
+        if matches!(intent, Intent::Core(_, _, _, Some(_))) {
+            self.advance_switches();
         }
         let from_form = f.submitting.get_untracked() == Some(id);
         if from_form {

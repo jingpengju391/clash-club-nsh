@@ -177,16 +177,11 @@ pub(super) fn engine(s: State, show_node: bool) -> View {
     })
 }
 
-fn switch(
-    s: State,
-    page: Page,
-    title: &'static str,
-    path: &'static str,
-    click: impl Fn() + 'static,
-) -> View {
+fn switch(s: State, page: Page, title: &'static str, path: &'static str) -> View {
     let enabled = move || s.switch_on(page);
-    control(format!("切换{title}"), click)
+    control(format!("切换{title}"), move || s.toggle_switch(page))
         .role(AccessibilityRole::Switch)
+        .disabled(move || s.feedback.switches_locked())
         .disabled_style(|v| v.opacity(1.))
         .accessibility_state(move || switch_state(enabled()))
         .flex_row()
@@ -215,26 +210,13 @@ pub(super) fn network(s: State) -> View {
     view()
         .pr(px(12.))
         .gap(px(3.))
-        .child(
-            switch(
-                s,
-                Page::Proxy,
-                "系统代理",
-                "M3 4h18v13H3zM7 21h10",
-                move || s.toggle_proxy(),
-            )
-            .disabled(move || s.feedback.switch_pending(Page::Proxy)),
-        )
-        .child(
-            switch(
-                s,
-                Page::Tun,
-                "虚拟网卡",
-                "M2 5h20v13h-5l-1 3H8l-1-3H2zM6 10h1m4 0h1m4 0h1",
-                move || settings::toggle_tun(s),
-            )
-            .disabled(move || s.feedback.switch_pending(Page::Tun)),
-        )
+        .child(switch(s, Page::Proxy, "系统代理", "M3 4h18v13H3zM7 21h10"))
+        .child(switch(
+            s,
+            Page::Tun,
+            "虚拟网卡",
+            "M2 5h20v13h-5l-1 3H8l-1-3H2zM6 10h1m4 0h1m4 0h1",
+        ))
 }
 
 pub(super) fn counter(s: State, key: Counter) -> View {
