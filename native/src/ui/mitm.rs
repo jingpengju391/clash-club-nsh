@@ -55,6 +55,34 @@ fn modules(s: State, offset: Signal<usize>) -> View {
     body
 }
 
+fn certificates(s: State) -> View {
+    use crate::engine::mitm::Certificate;
+    let request = move |op| action(Request::Certificate(op));
+    let create = button("创建本机 CA", move || {
+        let note = "证书和私钥将保存在当前内核工作目录，已有文件会阻止创建。不会修改系统信任。";
+        s.confirm("创建本机 CA", note, request(Certificate::Create))
+    });
+    let export = button("导出公开 CA", move || {
+        library::save_as(s, "concord-ca.crt", move |path| {
+            if s.viewing(Page::Core) && s.running() {
+                s.send(request(Certificate::Export(path)))
+            }
+        })
+    });
+    let check = button("本机签发自检", move || {
+        let note = "将用已有 CA 为 localhost 签发测试证书，仅显示指纹，不发送网络请求。";
+        s.confirm("本机签发自检", note, request(Certificate::TestLocalhost))
+    });
+    row()
+        .flex_wrap()
+        .child(button("查看 CA 信息", move || {
+            s.send(request(Certificate::Info))
+        }))
+        .child(create)
+        .child(export)
+        .child(check)
+}
+
 pub(super) fn settings(s: State) -> View {
     let offset = signal(0usize);
     let pick = move |module| {
@@ -93,4 +121,5 @@ pub(super) fn settings(s: State) -> View {
                 )),
         )
         .child(dynamic_view(move || modules(s, offset)))
+        .child(when(move || s.running(), move || certificates(s)))
 }

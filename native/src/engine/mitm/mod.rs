@@ -10,16 +10,19 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 
+mod certificate;
 mod modules;
 
 #[derive(Clone)]
 pub enum Request {
+    Certificate(Certificate),
     Validate(PathBuf),
     ReadModule(PathBuf),
     Modules,
     Fetch(modules::Target),
 }
 
+pub use certificate::Certificate;
 pub use modules::Modules;
 
 async fn call(rpc: &Rpc, method: &str, params: Value, failure: &'static str) -> Result<Value> {
@@ -32,6 +35,7 @@ async fn call(rpc: &Rpc, method: &str, params: Value, failure: &'static str) -> 
 impl Request {
     pub(super) async fn run(self, session: &Session) -> Result<Event> {
         match self {
+            Self::Certificate(request) => request.run(session).await,
             Self::Validate(path) => modules::inspect(session, path, false).await,
             Self::ReadModule(path) => modules::inspect(session, path, true).await,
             Self::Modules => modules::status(session.live()?.0.ipc()?, None).await,

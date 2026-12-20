@@ -2621,3 +2621,19 @@ fn mesh_enabling_requires_local_confirmation() -> Result<(), String> {
     app.wait_for("刷新组网状态")?;
     Ok(())
 }
+
+#[test]
+fn https_diagnostic_actions_require_confirmation() -> Result<(), String> {
+    let mut app = fixture(1120., 1000.);
+    app.wait_for("停止内核")?;
+    app.press("label:内核设置 >> nth=0")?;
+    app.wait_for("检查 MITM 配置")?;
+    for action in ["创建本机 CA", "本机签发自检"] {
+        app.scroll("label:启用组网 >> nth=0", px(150.))?;
+        app.press(action)?;
+        app.wait_for("label:返回 >> nth=0")?;
+        app.press("label:返回 >> nth=0")?;
+    }
+    app.wait_for("查看模块状态")?;
+    Ok(())
+}
