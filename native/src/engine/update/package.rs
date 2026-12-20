@@ -104,6 +104,7 @@ fn installation(exe: &Path, data: &Path) -> Result<Installation> {
         &["files", "sidecar"],
     )?;
     entries(&resources.join("sidecar"), &[SMART], &[])?;
+    // Older installations may still contain Model.bin and geoip.dat.
     entries(
         &resources.join("files"),
         &[

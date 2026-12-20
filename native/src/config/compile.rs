@@ -376,8 +376,7 @@ impl Draft {
         if let Some(text) = self.file(ws, &c.path(&Document::Rules(rule.to_owned()))?)? {
             apply_rules(&mut profile, &parse(&text)?)?;
         }
-        let use_smart =
-            c.core() == super::core::Core::Smart.id() && c.app["enableSmartOverride"] != false;
+        let use_smart = c.app["enableSmartOverride"] != false;
         if use_smart {
             smart(&mut profile)?
         }

@@ -1,8 +1,6 @@
 //! Only built-in Concord is bundled. A channel never resolves to a stale
 //! build-time sidecar or to an arbitrary path taken from a profile or backup.
-use super::Catalog;
 use anyhow::{Result, bail};
-use serde_json::json;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,13 +52,4 @@ fn executable(path: &Path) -> bool {
         }
     }
     meta.is_file() && meta.len() != 0
-}
-
-impl Catalog {
-    pub(crate) fn fallback_core(&mut self, _root: &Path) -> Result<Option<Core>> {
-        if self.app["core"] != Core::Smart.id() {
-            self.app["core"] = json!(Core::Smart.id());
-        }
-        Ok(None)
-    }
 }

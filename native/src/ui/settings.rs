@@ -172,20 +172,12 @@ fn core(s: State) -> View {
             .child(
                 section("Concord")
                     .child(cores::choices(s))
-                    .child(when(
-                        move || {
-                            s.config()
-                                .is_some_and(|c| c.core() == crate::config::core::Core::Smart.id())
-                        },
-                        move || {
-                            view().gap_2().child(flag(
-                                s,
-                                "Smart 自动覆写",
-                                "自动转换测速和负载均衡组",
-                                "enableSmartOverride",
-                                true,
-                            ))
-                        },
+                    .child(flag(
+                        s,
+                        "Smart 自动覆写",
+                        "自动转换测速和负载均衡组",
+                        "enableSmartOverride",
+                        true,
                     ))
                     .child(edit_control(s)),
             )

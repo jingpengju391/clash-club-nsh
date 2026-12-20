@@ -119,16 +119,8 @@ async function sidecars(dir, arch) {
 function resources(dir) {
   const files = join(dir, 'files')
   mkdirSync(files, { recursive: true })
-  for (const name of [
-    'country.mmdb',
-    'geoip.metadb',
-    'geosite.dat',
-    'geoip.dat',
-    'ASN.mmdb',
-    'Model.bin'
-  ]) {
+  for (const name of ['country.mmdb', 'geoip.metadb', 'geosite.dat', 'geoip.dat', 'ASN.mmdb']) {
     const src = join(root, 'extra', 'files', name)
-    if (name === 'Model.bin' && !existsSync(src)) continue
     copy(src, join(files, name))
   }
   copy(join(root, 'LICENSE'), join(dir, 'LICENSE'))

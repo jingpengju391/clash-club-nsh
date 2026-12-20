@@ -48,7 +48,6 @@ impl CoreFiles {
             "geosite.dat",
             "geoip.dat",
             "ASN.mmdb",
-            "Model.bin",
         ] {
             let target = child(&dir, filename)?;
             let path = assets.join("files").join(filename);

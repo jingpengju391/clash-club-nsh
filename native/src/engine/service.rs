@@ -210,19 +210,7 @@ impl Service {
         events: mpsc::Sender<Event>,
         views: watch::Receiver<Option<Page>>,
     ) -> Result<Self> {
-        let mut catalog = Catalog::load(&ws)?;
-        if let Some(old) = catalog.fallback_core(&ws.root)? {
-            // Keep the fallback stable after an optional download. Only an
-            // explicit switch may activate the newly installed executable.
-            storage::atomic_write(
-                &storage::child(&ws.root, "config.yaml")?,
-                yaml(&catalog.app)?.as_bytes(),
-            )?;
-            let _ = events.try_send(Event::Notice(format!(
-                "{}未安装，已改用内置 Smart。可在「内核设置」中重新安装。",
-                old.label()
-            )));
-        }
+        let catalog = Catalog::load(&ws)?;
         let (sample_tx, sample_rx) = mpsc::channel(6);
         let (download_tx, download_rx) = mpsc::channel(2);
         Ok(Self {
@@ -655,7 +643,7 @@ impl Service {
     ) -> Result<(CoreFiles, String)> {
         let files = CoreFiles::locate(&self.ws, &self.assets, catalog)?;
         #[cfg(target_os = "macos")]
-        if cfg["tun"]["enable"] == true && catalog.core() == Core::Smart.id() {
+        if cfg["tun"]["enable"] == true {
             ensure!(
                 CoreFiles::authorized(&files.binary),
                 "内置 Smart 缺少虚拟网卡权限，请使用 macOS PKG 安装 Clash Club 后重试"
@@ -698,10 +686,7 @@ impl Service {
         // proxy-only configuration has passed validation and can be committed.
         let standby = proxy_only && cfg["tun"]["enable"] == true;
         #[cfg(target_os = "macos")]
-        let standby = standby
-            || (cfg["tun"]["enable"] == true
-                && self.catalog.core() == Core::Smart.id()
-                && !self.smart_authorized());
+        let standby = standby || (cfg["tun"]["enable"] == true && !self.smart_authorized());
         if standby {
             isolate(&mut cfg);
         }
@@ -1122,10 +1107,6 @@ impl Service {
         reload: bool,
         activate: bool,
     ) -> Result<()> {
-        if draft.catalog.core() != self.catalog.core() {
-            let core = Core::from_id(draft.catalog.core())?;
-            core.binary(&self.ws.root, &self.assets)?;
-        }
         draft.save_indices(&self.catalog)?;
         let runtime_only = activate && draft.changes.is_empty();
         let binding = self.mcp.prepare(&draft.catalog).await?;
@@ -1699,13 +1680,8 @@ impl Service {
         Ok(())
     }
 
-    async fn restore(&mut self, mut draft: Draft) -> Result<()> {
+    async fn restore(&mut self, draft: Draft) -> Result<()> {
         ensure!(self.updating.is_empty(), "请等待订阅下载完成");
-        let fallback = draft.catalog.fallback_core(&self.ws.root)?;
-        if fallback.is_some() {
-            // apply() serializes the corrected selection relative to this machine.
-            draft.changes.remove("config.yaml");
-        }
         draft.compile(&self.ws)?;
         let saved = backup::export(&self.ws, &self.catalog)?;
         storage::atomic_write(
@@ -1718,15 +1694,8 @@ impl Service {
         )?;
         self.apply(draft, false).await?;
         self.emit(Event::Saved).await;
-        let notice = if let Some(old) = fallback {
-            format!(
-                "已导入，{}未安装，已改用内置 Smart。原配置保存在 backups 目录",
-                old.label()
-            )
-        } else {
-            "已导入，原配置保存在 backups 目录".into()
-        };
-        self.emit(Event::Notice(notice)).await;
+        self.emit(Event::Notice("已导入，原配置保存在 backups 目录".into()))
+            .await;
         Ok(())
     }
 
