@@ -15,6 +15,7 @@ enum Setting {
 
 pub struct Lease {
     setting: Setting,
+    #[cfg(any(not(target_os = "macos"), test))]
     previous: Setting,
     server: Option<JoinHandle<()>>,
 }
@@ -99,9 +100,16 @@ fn can_replace(current: &Setting, interactive: bool) -> Result<()> {
 impl Lease {
     pub(super) async fn preflight(c: &Catalog, interactive: bool) -> Result<()> {
         mixed_port(c)?;
+        #[cfg(not(target_os = "macos"))]
         can_replace(&platform::current().await?, interactive)?;
         #[cfg(target_os = "macos")]
-        platform::check_helper().await?;
+        {
+            #[cfg(test)]
+            if TEST_PROXY.try_with(|_| ()).is_ok() {
+                return Ok(());
+            }
+            super::network::ensure_service(interactive).await?;
+        }
         Ok(())
     }
 
@@ -113,12 +121,14 @@ impl Lease {
             let (url, server) = serve_pac(pac_script(c, port)).await?;
             Self {
                 setting: Setting::Pac(url),
+                #[cfg(any(not(target_os = "macos"), test))]
                 previous,
                 server: Some(server),
             }
         } else {
             Self {
                 setting: Setting::Manual(port),
+                #[cfg(any(not(target_os = "macos"), test))]
                 previous,
                 server: None,
             }
@@ -126,46 +136,55 @@ impl Lease {
         Ok(lease)
     }
 
-    pub async fn apply(&self, c: &Catalog) -> Result<()> {
+    pub fn apply(&self, c: &Catalog) -> impl Future<Output = Result<()>> + '_ {
         let bypass = array(&c.app["sysProxy"], "bypass")
             .iter()
-            .filter_map(|s| s.as_str())
+            .filter_map(|s| s.as_str().map(str::to_owned))
             .collect::<Vec<_>>();
-        let default = [
-            "localhost",
-            "127.0.0.1",
-            "192.168.0.0/16",
-            "10.0.0.0/8",
-            "172.16.0.0/12",
-            "*.local",
-            "<local>",
-        ];
-        // Manual and PAC are separate OS flags. Clear the old mode only
-        // when switching modes, after verifying the new listener.
-        if matches!(
-            (&self.previous, &self.setting),
-            (Setting::Pac(_), Setting::Manual(_)) | (Setting::Manual(_), Setting::Pac(_))
-        ) {
-            platform::set(&Setting::Off, &[]).await?;
+        async move {
+            let bypass: Vec<_> = bypass.iter().map(String::as_str).collect();
+            let default = [
+                "localhost",
+                "127.0.0.1",
+                "192.168.0.0/16",
+                "10.0.0.0/8",
+                "172.16.0.0/12",
+                "*.local",
+                "<local>",
+            ];
+            // Manual and PAC are separate OS flags. Clear the old mode only
+            // when switching modes, after verifying the new listener.
+            #[cfg(not(target_os = "macos"))]
+            if matches!(
+                (&self.previous, &self.setting),
+                (Setting::Pac(_), Setting::Manual(_)) | (Setting::Manual(_), Setting::Pac(_))
+            ) {
+                platform::set(&Setting::Off, &[]).await?;
+            }
+            let bypass: &[&str] = if bypass.is_empty() { &default } else { &bypass };
+            let mut timing = super::timing::Timing::start();
+            platform::set(&self.setting, bypass).await?;
+            timing.mark("proxy.apply");
+            #[cfg(target_os = "macos")]
+            platform::verify_state(&self.setting, true).await?;
+            #[cfg(not(target_os = "macos"))]
+            ensure!(
+                platform::current().await? == self.setting,
+                "系统未应用代理设置"
+            );
+            timing.mark("proxy.confirm");
+            Ok(())
         }
-        let bypass: &[&str] = if bypass.is_empty() { &default } else { &bypass };
-        let mut timing = super::timing::Timing::start();
-        platform::set(&self.setting, bypass).await?;
-        timing.mark("proxy.apply");
-        #[cfg(target_os = "macos")]
-        platform::verify_state(&self.setting, true).await?;
-        #[cfg(not(target_os = "macos"))]
-        ensure!(
-            platform::current().await? == self.setting,
-            "系统未应用代理设置"
-        );
-        timing.mark("proxy.confirm");
-        Ok(())
     }
 
     pub async fn release(&self) -> Result<()> {
         let mut timing = super::timing::Timing::start();
-        if platform::current().await? == self.setting {
+        // The daemon restores each owned field, even if the active interface changed.
+        #[cfg(any(not(target_os = "macos"), test))]
+        if platform::current().await? != self.setting {
+            return Ok(());
+        }
+        {
             platform::set(&Setting::Off, &[]).await?;
             timing.mark("proxy.release");
             #[cfg(target_os = "macos")]
@@ -176,10 +195,12 @@ impl Lease {
     }
 
     pub async fn rollback(&self) -> Result<()> {
+        #[cfg(any(not(target_os = "macos"), test))]
         if self.previous == self.setting {
             return Ok(());
         }
         self.release().await?;
+        #[cfg(any(not(target_os = "macos"), test))]
         if self.previous != Setting::Off && platform::current().await? == Setting::Off {
             platform::set(&self.previous, &[]).await?;
         }
@@ -200,12 +221,6 @@ pub(super) async fn with_test_proxy<F: Future>(test: F) -> F::Output {
 #[cfg(target_os = "macos")]
 mod platform {
     use super::*;
-    use crate::engine::api::Api;
-    use hyper::Method;
-    use serde_json::json;
-
-    const HELPER: &str = "/tmp/mihomo-party-helper.sock";
-
     // configd updates the effective proxy after accepting the new preferences.
     pub(super) async fn verify_state(ours: &Setting, enable: bool) -> Result<()> {
         for wait in [0, 25, 50, 100, 150, 250, 400] {
@@ -219,50 +234,19 @@ mod platform {
         anyhow::bail!("系统未应用代理设置，请检查 macOS 网络设置")
     }
 
-    pub(super) async fn check_helper() -> Result<()> {
-        #[cfg(test)]
-        if TEST_PROXY.try_with(|_| ()).is_ok() {
-            return Ok(());
+    pub(super) fn parse(value: &serde_json::Value) -> Setting {
+        match value["op"].as_str() {
+            Some("off") => Setting::Off,
+            Some("manual") => value["port"]
+                .as_u64()
+                .and_then(|p| u16::try_from(p).ok())
+                .filter(|p| *p != 0)
+                .map_or(Setting::Other, Setting::Manual),
+            Some("pac") => value["url"]
+                .as_str()
+                .map_or(Setting::Other, |s| Setting::Pac(s.to_owned())),
+            _ => Setting::Other,
         }
-        timeout(
-            Duration::from_secs(2),
-            tokio::net::UnixStream::connect(HELPER),
-        )
-        .await
-        .context("连接系统代理助手超时")?
-        .context("无法连接系统代理助手，请使用 macOS PKG 重新安装 Clash Club")?;
-        Ok(())
-    }
-
-    pub(super) fn parse(raw: &str) -> Setting {
-        let fields: std::collections::HashMap<_, _> = raw
-            .lines()
-            .filter_map(|l| l.trim().split_once(" : "))
-            .collect();
-        let get = |key: &str| fields.get(key).copied().unwrap_or("");
-        let mut status = Setting::Off;
-        if get("ProxyAutoDiscoveryEnable") == "1" {
-            return Setting::Other;
-        }
-        if get("ProxyAutoConfigEnable") == "1" {
-            status = Setting::Pac(get("ProxyAutoConfigURLString").into())
-        }
-        for scheme in ["HTTP", "HTTPS", "SOCKS"] {
-            if get(&format!("{scheme}Enable")) != "1" {
-                continue;
-            }
-            if get(&format!("{scheme}Proxy")) != "127.0.0.1" {
-                return Setting::Other;
-            }
-            let Ok(p) = get(&format!("{scheme}Port")).parse() else {
-                return Setting::Other;
-            };
-            if status != Setting::Off && status != Setting::Manual(p) {
-                return Setting::Other;
-            }
-            status = Setting::Manual(p);
-        }
-        status
     }
 
     pub(super) async fn current() -> Result<Setting> {
@@ -270,12 +254,7 @@ mod platform {
         if let Ok(current) = TEST_PROXY.try_with(|v| v.borrow().clone()) {
             return Ok(current);
         }
-        let out = tokio::process::Command::new("/usr/sbin/scutil")
-            .arg("--proxy")
-            .output()
-            .await?;
-        ensure!(out.status.success(), "无法读取系统代理状态");
-        Ok(parse(&String::from_utf8_lossy(&out.stdout)))
+        Ok(parse(&crate::engine::network::current().await?))
     }
 
     #[cfg(test)]
@@ -288,60 +267,14 @@ mod platform {
 
     #[cfg(not(test))]
     pub(super) async fn set(to: &Setting, bypass: &[&str]) -> Result<()> {
-        let api = Api::new(HELPER.into());
-        set_with_helper(&api, to, bypass).await
-    }
-
-    async fn set_with_helper(api: &Api, to: &Setting, bypass: &[&str]) -> Result<()> {
-        let (method, path, body) = match to {
-            Setting::Manual(p) => (
-                Method::POST,
-                "/global",
-                Some(json!({"host":"127.0.0.1","port":p.to_string(),"bypass":bypass.join(",")})),
-            ),
-            Setting::Pac(url) => (Method::POST, "/pac", Some(json!({"url":url}))),
-            Setting::Off => (Method::GET, "/off", None),
+        use serde_json::json;
+        let request = match to {
+            Setting::Manual(p) => json!({"op":"manual","port":p,"bypass":bypass}),
+            Setting::Pac(url) => json!({"op":"pac","url":url}),
+            Setting::Off => json!({"op":"off"}),
             Setting::Other => anyhow::bail!("不能更改其他系统代理"),
         };
-        // Helper updates network services one by one. A shorter outer timeout
-        // starts rollback while the original request is still changing macOS.
-        if let Err(error) = api.request(method, path, body).await {
-            if error.is::<tokio::time::error::Elapsed>() {
-                anyhow::bail!("系统代理助手响应超时，请检查 macOS 网络设置中的代理状态");
-            }
-            return Err(error.context("系统代理设置失败，请检查系统代理助手是否已启动"));
-        }
-        Ok(())
-    }
-
-    #[cfg(test)]
-    #[tokio::test]
-    async fn waits_for_helper_to_finish_updating_network_services() -> Result<()> {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-        use tokio::net::UnixListener;
-
-        let dir = tempfile::tempdir_in("/tmp")?;
-        let socket = dir.path().join("helper.sock");
-        let listener = UnixListener::bind(&socket)?;
-        let api = Api::new(socket);
-        let server = async {
-            let (mut stream, _) = listener.accept().await?;
-            let mut lines = BufReader::new(&mut stream).lines();
-            assert_eq!(
-                lines.next_line().await?.as_deref(),
-                Some("GET /off HTTP/1.1")
-            );
-            while lines
-                .next_line()
-                .await?
-                .is_some_and(|line| !line.is_empty())
-            {}
-            tokio::time::sleep(Duration::from_millis(3200)).await;
-            stream.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").await?;
-            Ok::<_, anyhow::Error>(())
-        };
-        tokio::try_join!(set_with_helper(&api, &Setting::Off, &[]), server)?;
-        Ok(())
+        crate::engine::network::apply(request).await
     }
 }
 
@@ -466,15 +399,17 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn detects_local_and_unmanaged_proxy_settings() {
+        use serde_json::json;
         assert_eq!(
-            platform::parse("HTTPEnable : 1\n HTTPProxy : 127.0.0.1\n HTTPPort : 7890"),
+            platform::parse(&json!({"op":"manual","port":7890})),
             Setting::Manual(7890)
         );
         assert_eq!(
-            platform::parse("HTTPEnable : 1\nHTTPProxy : remote"),
+            platform::parse(&json!({"op":"manual","port":65536})),
             Setting::Other
         );
-        assert_eq!(platform::parse("HTTPEnable : 0"), Setting::Off);
+        assert_eq!(platform::parse(&json!({"op":"other"})), Setting::Other);
+        assert_eq!(platform::parse(&json!({"op":"off"})), Setting::Off);
     }
     #[test]
     fn only_an_explicit_switch_can_replace_an_existing_local_proxy() {
