@@ -299,7 +299,6 @@ impl State {
                 self.feedback.cleared.replace(VecDeque::new());
                 self.feedback.can_restore_logs.set(false);
             }
-            Page::Profiles => self.preview.reset(),
             Page::Proxies => self.groups.set(Arc::default()),
             Page::Providers => self.providers.set(Arc::default()),
             Page::Traffic => self.report.set(Arc::default()),
@@ -740,6 +739,7 @@ impl State {
                 if self.preview.serial.get_untracked() == serial {
                     self.preview.nodes.set(Arc::new(nodes));
                     self.preview.partial.set(partial);
+                    self.preview.loaded.set(true);
                     self.preview.finish(None);
                 }
             }

@@ -159,6 +159,7 @@ impl Feedback {
                 (Rule(i, _), Rule(j, _)) => i == j,
                 (Core(..), Core(..)) => true,
                 (Profile(_), Profile(_)) | (Mode(_), Mode(_)) | (Remove(_), Remove(_)) => true,
+                (Test, Test) => false, // a new test cancels and replaces the previous batch
                 _ => current == next,
             })
         })

@@ -613,12 +613,12 @@ fn header(layout: Layout, name: String, live: bool) -> View {
             muted(),
             move || layout.locate(&locate),
         ))
-        .child(
-            icon_button(format!("组测速 {test}"), TEST_ICON, muted(), move || {
-                layout.test(&test)
-            })
-            .disabled(move || s.testing.get()),
-        )
+        .child(icon_button(
+            format!("组测速 {test}"),
+            TEST_ICON,
+            muted(),
+            move || layout.test(&test),
+        ))
 }
 
 fn node(
@@ -796,7 +796,6 @@ fn node(
         control(format!("测速 {group} · {name}"), move || {
             s.send(Action::Delay(vec![name.clone()]));
         })
-        .disabled(move || s.testing.get())
         .absolute()
         .bottom(px(if simple {
             6.

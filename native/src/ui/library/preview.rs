@@ -5,11 +5,16 @@ use std::{collections::HashMap, sync::Arc};
 #[derive(Clone, Copy)]
 pub(in crate::ui) struct Preview {
     pub id: Signal<String>,
+    /// Revision of the profile currently loaded into the preview cache.
+    /// Keeping it separate from the request serial lets us reuse completed
+    /// results when the user leaves and returns to the page.
+    pub revision: Signal<Option<u64>>,
     pub serial: Signal<u64>,
     pub nodes: Signal<Arc<Vec<ProfileNode>>>,
     pub partial: Signal<bool>,
     pub error: Signal<Option<String>>,
     pub loading: Signal<bool>,
+    pub loaded: Signal<bool>,
     pub progress: Signal<state::DelayProgress>,
     pub delays: Signal<HashMap<String, u32>>,
 }
@@ -18,11 +23,13 @@ impl Preview {
     pub fn new() -> Self {
         Self {
             id: signal(String::new()),
+            revision: signal(None),
             serial: signal(0),
             nodes: signal(Arc::default()),
             partial: signal(false),
             error: signal(None),
             loading: signal(false),
+            loaded: signal(false),
             progress: signal(state::DelayProgress::default()),
             delays: signal(HashMap::new()),
         }
@@ -34,6 +41,7 @@ impl Preview {
         self.partial.set(false);
         self.error.set(None);
         self.loading.set(false);
+        self.loaded.set(false);
         self.progress.set(state::DelayProgress::default());
         self.delays.set(HashMap::new());
     }
@@ -60,6 +68,7 @@ impl Preview {
     pub fn finish(self, error: Option<String>) {
         self.progress.set(state::DelayProgress::default());
         self.loading.set(false);
+        self.loaded.set(error.is_none());
         self.error.set(error);
     }
 }
@@ -86,7 +95,6 @@ fn node(s: State, n: ProfileNode) -> View {
             control(format!("订阅测速 {}", n.name), move || {
                 p.request(s, vec![test.clone()])
             })
-            .disabled(move || p.progress.with(|v| !v.pending.is_empty()))
             .w(px(76.))
             .h(px(30.))
             .flex_row()
@@ -144,16 +152,23 @@ pub(super) fn panel(s: State) -> View {
         if !s.visible() || s.page.get() != Page::Profiles {
             return;
         }
-        if let Some((id, _, _)) = selection.get() {
+        if let Some((id, _, revision)) = selection.get() {
+            let cached = p.loaded.get_untracked()
+                && p.id.get_untracked() == id
+                && p.revision.get_untracked() == revision;
             if p.id.get_untracked() != id {
                 p.id.set(id);
             }
-            p.request(s, vec![]);
+            if p.revision.get_untracked() != revision {
+                p.revision.set(revision);
+            }
+            if !cached {
+                p.request(s, vec![]);
+            }
         } else {
             p.reset();
         }
     });
-    let testing = computed(move || p.progress.with(|v| !v.pending.is_empty()));
     let order = computed(move || {
         p.nodes.with(|nodes| {
             let mut indices: Vec<_> = (0..nodes.len()).collect();
@@ -196,7 +211,7 @@ pub(super) fn panel(s: State) -> View {
                                 .with_untracked(|v| v.iter().map(|n| n.name.clone()).collect()),
                         )
                     })
-                    .disabled(move || testing.get() || p.nodes.with(|v| v.is_empty())),
+                    .disabled(move || p.nodes.with(|v| v.is_empty())),
                 ),
         )
         .child(when(
