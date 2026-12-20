@@ -261,7 +261,7 @@ async fn lifecycle() -> Result<()> {
         }
         loop {
             match timeout(Duration::from_secs(5), rx.recv()).await? {
-                Some(Event::Routes(Some(group))) => {
+                Some(Event::Routes(Some(group), _)) => {
                     assert_eq!(group.current, current);
                     assert_eq!(group.choices.len(), 3);
                     assert_eq!(group.choices[0].1, Some(12));

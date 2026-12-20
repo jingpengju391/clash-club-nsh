@@ -138,7 +138,9 @@ pub(super) fn bind(s: State) {
     effect(move || {
         let (palette, radius) = s.themes.current(Palette::for_plugin);
         if !s.needs_routes() {
+            s.route_selection.set(None);
             s.routes.set(None);
+            s.probes.update(|v| v.pause());
         }
         nsh_core::element::set_tokens(palette.tokens(radius));
     });

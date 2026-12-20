@@ -21,5 +21,6 @@ static inline NSString *ClubRequirement(NSString *identifier) {
     return [NSString stringWithFormat:@"anchor apple generic and identifier \"%@\" and certificate leaf[subject.OU] = \"%@\"", identifier, team];
 }
 
+bool ClubNetworkPathChanged(void);
 char *ClubNetworkRequest(const char *json, int *outFD);
 void ClubNetworkSetDisconnectHandler(void (*handler)(void));

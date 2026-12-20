@@ -7,6 +7,7 @@ use std::{
 };
 
 unsafe extern "C" {
+    fn ClubNetworkPathChanged() -> bool;
     fn ClubNetworkStatus(install: bool, interactive: bool) -> c_int;
     fn ClubProxyRead() -> *mut c_char;
     #[cfg(not(test))]
@@ -16,6 +17,11 @@ unsafe extern "C" {
 }
 
 static LOST: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn path_changed() -> bool {
+    // SAFETY: the process-wide monitor returns an atomic flag by value.
+    unsafe { ClubNetworkPathChanged() }
+}
 
 pub(super) fn disconnected() -> bool {
     LOST.swap(false, Ordering::AcqRel)

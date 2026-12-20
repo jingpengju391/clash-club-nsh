@@ -341,10 +341,10 @@ impl Api {
         Ok(groups)
     }
 
-    pub(crate) async fn routes(&self, mode: &str) -> Result<Option<super::RouteGroup>> {
+    pub(crate) async fn routes(&self, mode: &str) -> Result<Proxies> {
         let mut groups = self.topology().await?;
         groups.route_states(self.ipc()?, mode).await?;
-        Ok(groups.routes(mode))
+        Ok(groups)
     }
 
     pub async fn proxies(&self) -> Result<Proxies> {

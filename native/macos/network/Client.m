@@ -1,5 +1,25 @@
 #import "Network.h"
 #include <stdatomic.h>
+#import <Network/Network.h>
+
+// Keep observing while the dashboard is hidden, without running any probes.
+bool ClubNetworkPathChanged(void) {
+    static nw_path_monitor_t monitor;
+    static dispatch_once_t once;
+    static atomic_bool changed;
+    dispatch_once(&once, ^{
+        monitor = nw_path_monitor_create();
+        nw_path_monitor_set_queue(monitor, dispatch_queue_create(CLUB_NETWORK ".path", NULL));
+        __block bool initialized = false;
+        nw_path_monitor_set_update_handler(monitor, ^(nw_path_t path) {
+            (void)path;
+            if (initialized) atomic_store(&changed, true);
+            initialized = true;
+        });
+        nw_path_monitor_start(monitor);
+    });
+    return atomic_exchange(&changed, false);
+}
 
 static xpc_connection_t channel;
 static _Atomic(void (*)(void)) onDisconnect;

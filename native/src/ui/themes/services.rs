@@ -82,16 +82,32 @@ fn service_icon(target: Target) -> Svg {
 #[derive(Default, PartialEq, Clone)]
 pub(in crate::ui) struct Results {
     id: u64,
-    selection: Option<u64>,
-    started: Option<Instant>,
+    selection: u64,
+    retry_at: BTreeMap<Target, Instant>,
     pending: BTreeSet<Target>,
     reports: BTreeMap<Target, Report>,
 }
 
 impl Results {
-    fn due(&self) -> bool {
-        self.started
-            .is_none_or(|t| t.elapsed() >= Duration::from_secs(300))
+    fn plan(
+        &self,
+        targets: &mut Vec<Target>,
+        selection: u64,
+        refresh: bool,
+        now: Instant,
+    ) -> Option<Self> {
+        if refresh || self.selection != selection {
+            return Some(Self {
+                selection,
+                ..Default::default()
+            });
+        }
+        targets.retain(|t| {
+            !self.pending.contains(t)
+                && (!self.reports.contains_key(t)
+                    || self.retry_at.get(t).is_some_and(|at| now >= *at))
+        });
+        (!targets.is_empty() || self.id == 0).then(|| self.clone())
     }
 
     pub(super) fn exit_node(&self) -> Option<String> {
@@ -144,6 +160,14 @@ impl Results {
         } else {
             None
         };
+        if matches!(report.support, Support::Failed | Support::Timeout)
+            || (target == Target::Exit && report.ip.is_none())
+        {
+            self.retry_at
+                .insert(target, Instant::now() + Duration::from_secs(30));
+        } else {
+            self.retry_at.remove(&target);
+        }
         self.reports.insert(target, report);
         arrival
     }
@@ -235,24 +259,21 @@ impl State {
                     .take(services.visible_count()),
             );
         }
-        let selection = self
-            .routes
-            .with_untracked(|v| v.as_ref().map(|v| v.selection));
-        // Wide and compact layouts can show different services with the same count.
-        let Some(mut results) = self.probes.with_untracked(|v| {
-            if refresh || v.selection != selection || v.due() {
-                return Some(Results {
-                    selection,
-                    started: Some(Instant::now()),
-                    ..Default::default()
-                });
-            }
-            targets.retain(|t| !v.reports.contains_key(t) && !v.pending.contains(t));
-            (!targets.is_empty() || v.id == 0).then(|| v.clone())
-        }) else {
+        let Some(selection) = self.route_selection.get_untracked() else {
             return;
         };
-        if results.id == 0 {
+        // Wide and compact layouts can show different services with the same count.
+        let Some(mut results) = self
+            .probes
+            .with_untracked(|v| v.plan(&mut targets, selection, refresh, Instant::now()))
+        else {
+            return;
+        };
+        // A retry after client initialization failed needs a fresh worker.
+        if results.id == 0
+            || (results.pending.is_empty()
+                && targets.iter().any(|t| results.retry_at.contains_key(t)))
+        {
             results.id = self.feedback.next();
         }
         if targets.is_empty() {
@@ -934,6 +955,74 @@ fn service_details(s: State, order: Memo<Vec<Target>>) -> View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_cache_retries_only_failed_targets_and_expires_on_route_change() {
+        use Target::*;
+        let visible = [Exit, GitHub, Gemini, ChatGpt, Claude];
+        let mut cache = Results {
+            id: 1,
+            selection: 7,
+            pending: visible.into(),
+            ..Default::default()
+        };
+        for (target, support) in visible.into_iter().zip([
+            Support::Available,
+            Support::Reachable,
+            Support::Restricted,
+            Support::Timeout,
+            Support::Failed,
+        ]) {
+            cache.accept(
+                1,
+                target,
+                Report {
+                    support,
+                    ip: "192.0.2.1".parse().ok(),
+                    ..Default::default()
+                },
+            );
+        }
+        let mut targets = visible.to_vec();
+        let due = cache.retry_at[&Claude];
+        assert!(
+            cache
+                .plan(
+                    &mut targets,
+                    7,
+                    false,
+                    cache.retry_at[&ChatGpt] - Duration::from_secs(1)
+                )
+                .is_none()
+        );
+        targets = visible.to_vec();
+        assert!(cache.plan(&mut targets, 7, false, due).is_some());
+        assert_eq!(targets, [ChatGpt, Claude]);
+        cache.pending.extend(targets);
+        for t in [ChatGpt, Claude] {
+            cache.accept(
+                1,
+                t,
+                Report {
+                    support: Support::Reachable,
+                    ..Default::default()
+                },
+            );
+        }
+        let later = due + Duration::from_secs(86400);
+        assert!(cache.plan(&mut visible.to_vec(), 7, false, later).is_none());
+        cache.pause();
+        let mut targets = visible.to_vec();
+        let resumed = cache.plan(&mut targets, 7, false, later).unwrap();
+        assert!(targets.is_empty());
+        assert_eq!(resumed.reports.len(), 5);
+        for (selection, refresh) in [(8, false), (0, false), (7, true)] {
+            let mut targets = visible.to_vec();
+            let next = cache.plan(&mut targets, selection, refresh, later).unwrap();
+            assert!(next.reports.is_empty());
+            assert_eq!(targets, visible);
+        }
+    }
 
     #[test]
     fn exit_risk_uses_six_bands() {

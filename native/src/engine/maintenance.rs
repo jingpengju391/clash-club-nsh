@@ -86,6 +86,9 @@ impl Service {
         rpc.call(method, params)
             .await
             .map_err(|_| anyhow::anyhow!("内核未完成操作，请检查运行状态"))?;
+        if method == "network.update" {
+            self.emit(Event::InvalidateProbes).await;
+        }
         if reset {
             self.portrait.reset_counters();
             self.portrait.save(&self.ws);

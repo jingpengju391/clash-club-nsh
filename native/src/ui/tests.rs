@@ -106,7 +106,7 @@ fn running_state() -> State {
                 );
             }
             if s.page.get() == Page::Overview {
-                s.receive(Event::Routes(groups.routes("rule")));
+                s.receive(Event::Routes(groups.routes("rule"), groups.selection()));
             } else {
                 s.receive(Event::Proxies(Arc::new(groups)));
             }
@@ -2311,7 +2311,7 @@ fn RouteFixture() -> impl IntoElement {
                     } else {
                         let mut routes = s.routes.get_untracked().unwrap();
                         routes.current = node;
-                        s.receive(Event::Routes(Some(routes)));
+                        s.receive(Event::Routes(Some(routes), 1));
                         Ok(())
                     }
                 }
@@ -2541,6 +2541,7 @@ fn ServicesFixture() -> impl IntoElement {
             if request.id != previous {
                 previous = request.id;
                 cycle += 1;
+                assert!(cycle <= 3, "unexpected dashboard refresh");
             }
             if cycle == 1 && request.targets.contains(&Target::Google) {
                 assert_eq!(request.targets, &Target::SERVICES[4..]);

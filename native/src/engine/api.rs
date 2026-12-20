@@ -129,7 +129,6 @@ pub struct RouteGroup {
     pub choices: Vec<(String, Option<u32>)>,
     /// Live leaf of the selection. Smart and load balancing may have no single leaf.
     pub node: Option<String>,
-    pub(crate) selection: u64,
 }
 
 impl Proxies {
@@ -165,7 +164,7 @@ impl Proxies {
 
     // Rule mode may route individual services through groups other than the
     // displayed selector. Do not reuse results after any group changes.
-    fn selection(&self) -> u64 {
+    pub(crate) fn selection(&self) -> u64 {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut h = DefaultHasher::new();
         for (key, proxy) in &self.proxies {
@@ -237,7 +236,6 @@ impl Proxies {
             name: name.to_owned(),
             current: group.now.clone(),
             node: self.leaf(name),
-            selection: self.selection(),
             choices,
         })
     }
@@ -651,16 +649,29 @@ mod tests {
             "A":{"type":"AnyTLS"},"B":{"type":"Shadowsocks"}
         }}))
         .unwrap();
+        let selection = data.selection();
         let before = data.routes("rule").unwrap();
         assert_eq!(before.node.as_deref(), Some("B"));
         data.proxies.get_mut("Stream").unwrap().now = "A".into();
-        assert_ne!(before.selection, data.routes("rule").unwrap().selection);
+        assert_ne!(selection, data.selection());
         data.proxies.get_mut("Smart").unwrap().fixed = None;
         assert_eq!(data.routes("global").unwrap().node.as_deref(), Some("A"));
         for unresolved in ["Primary", "unknown", ""] {
             data.proxies.get_mut("Smart").unwrap().now = unresolved.into();
             assert_eq!(data.routes("rule").unwrap().node, None);
         }
+    }
+
+    #[test]
+    fn automatic_route_changes_without_a_visible_selector() {
+        let mut data: Proxies = serde_json::from_value(json!({"proxies": {
+            "Auto":{"type":"URLTest","all":["A","B"],"now":"A"}
+        }}))
+        .unwrap();
+        assert!(data.routes("rule").is_none());
+        let before = data.selection();
+        data.proxies.get_mut("Auto").unwrap().now = "B".into();
+        assert_ne!(before, data.selection());
     }
 
     #[test]

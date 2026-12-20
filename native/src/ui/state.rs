@@ -95,6 +95,7 @@ pub(crate) struct State {
     pub dns_activity: Signal<DnsIndex>,
     pub history: Signal<VecDeque<Speed>>,
     pub groups: Signal<Arc<Proxies>>,
+    pub(super) route_selection: Signal<Option<u64>>,
     pub routes: Signal<Option<crate::engine::api::RouteGroup>>,
     pub(super) probes: Signal<themes::Results>,
     pub(super) preview: library::Preview,
@@ -166,6 +167,7 @@ impl State {
             dns_activity: live(DnsIndex::default()),
             history: live(VecDeque::new()),
             groups: live(Arc::default()),
+            route_selection: signal(None),
             routes: signal(None),
             probes: signal(themes::Results::default()),
             preview: library::Preview::new(),
@@ -290,6 +292,7 @@ impl State {
         self.diagnostics.set(vec![]);
         match self.page.get_untracked() {
             Page::Overview => {
+                self.route_selection.set(None);
                 self.routes.set(None);
                 self.probes.update(|v| v.pause());
             }
@@ -480,7 +483,7 @@ impl State {
         // A previous view may still have one snapshot in the service queue.
         let page = match &event {
             Event::Connections(_) => Some(Page::Connections),
-            Event::Routes(_) => Some(Page::Overview),
+            Event::Routes(..) => Some(Page::Overview),
             Event::Proxies(_) => Some(Page::Proxies),
             Event::Rules(_) => Some(Page::Rules),
             Event::Providers(_) => Some(Page::Providers),
@@ -553,7 +556,7 @@ impl State {
                 });
                 if self.status.with_untracked(|old| {
                     old.as_ref().is_none_or(|old| {
-                        old.revision != status.revision
+                        old.config.control["mode"] != status.config.control["mode"]
                             || old.standby != status.standby
                             || old.mixed_ready != status.mixed_ready
                     })
@@ -565,6 +568,7 @@ impl State {
                 if profile_changed || pid_changed {
                     self.end_test();
                     self.counts.set((None, None));
+                    self.route_selection.set(None);
                     self.routes.set(None);
                     self.delays.set(HashMap::new());
                     // A preview stays readable until the first live snapshot.
@@ -680,16 +684,16 @@ impl State {
                 if self.dns_activity.with_untracked(DnsIndex::stale) {
                     self.dns_activity.update(DnsIndex::expire);
                 }
-                // A settings-only revision does not produce a new Routes event.
-                // Reuse the visible dashboard heartbeat for expiry, with no timer
-                // or traffic while the window is closed or minimized.
+                // Retry failed visible targets on the existing dashboard heartbeat.
                 if self.viewing(Page::Overview) && self.needs_routes() {
                     untracked(|| self.check_services(false));
                 }
             }
-            Event::Routes(routes) => {
+            Event::InvalidateProbes => self.probes.set(themes::Results::default()),
+            Event::Routes(routes, selection) => {
                 if self.running() && self.needs_routes() {
                     self.routes.set(routes);
+                    self.route_selection.set(Some(selection));
                     untracked(|| self.check_services(false));
                 }
             }

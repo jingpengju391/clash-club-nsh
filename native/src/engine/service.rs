@@ -799,6 +799,12 @@ impl Service {
             self.record_error(e).await;
         }
         if let Some(event) = event {
+            if self.show_routes
+                && matches!(event, Event::Summary(_))
+                && self.probes.network_changed()
+            {
+                self.emit(Event::InvalidateProbes).await;
+            }
             if self.page == Some(Page::Portrait) && matches!(event, Event::Summary(_)) {
                 let _ = self.events.try_send(self.portrait_event());
                 if record && (now() - self.last_insights).abs() >= 10_000 {
@@ -1157,6 +1163,9 @@ impl Service {
         }
         self.page = page;
         self.show_routes = show_routes;
+        if show_routes && self.probes.network_changed() {
+            self.emit(Event::InvalidateProbes).await;
+        }
         if page == Some(Page::Portrait) {
             self.emit(self.portrait_event()).await;
         }
@@ -1182,11 +1191,11 @@ impl Service {
             return Ok(Event::Proxies(Arc::new(api.proxies().await?)));
         }
         let mode = string(&self.catalog.control, "mode");
-        Ok(Event::Routes(if mode == "direct" {
-            None
-        } else {
-            api.routes(mode).await?
-        }))
+        if mode == "direct" {
+            return Ok(Event::Routes(None, 0));
+        }
+        let groups = api.routes(mode).await?;
+        Ok(Event::Routes(groups.routes(mode), groups.selection()))
     }
 
     // Keep one writer for network configuration. Stop consuming at the first
@@ -1225,7 +1234,10 @@ impl Service {
         let event = if self.page == Some(Page::Proxies) {
             Event::Proxies(watch.current.clone())
         } else {
-            Event::Routes(watch.current.routes(string(&self.catalog.control, "mode")))
+            Event::Routes(
+                watch.current.routes(string(&self.catalog.control, "mode")),
+                watch.current.selection(),
+            )
         };
         self.emit(event).await;
     }
@@ -1585,6 +1597,11 @@ impl Service {
             } else {
                 None
             };
+            let invalidate_probes = patch.as_ref().is_none_or(|fields| {
+                ["mode", "ipv6", "tun", "findProcessMode"]
+                    .iter()
+                    .any(|key| fields.get(key).is_some())
+            });
             let (files, text) = if patch.is_some() {
                 let files = self.process.as_ref().unwrap().files.clone();
                 #[cfg(target_os = "macos")]
@@ -1713,6 +1730,9 @@ impl Service {
                 process.standby = standby;
             }
             tx.commit()?;
+            if invalidate_probes {
+                self.emit(Event::InvalidateProbes).await;
+            }
             self.tun_suspended = suspend_tun;
             self.preview_config(&cfg);
             self.dns_guarded = guarded;
@@ -3116,7 +3136,7 @@ mod tests {
             s.with_proxy_views(async {
                 while let Some(event) = events.recv().await {
                     match event {
-                        Event::Routes(Some(route)) => assert_eq!(route.name, "GLOBAL"),
+                        Event::Routes(Some(route), _) => assert_eq!(route.name, "GLOBAL"),
                         Event::Completed(1, Ok(())) => {
                             client.dispatch(Action::View(Some(Page::Proxies)), Some(2))?;
                         }

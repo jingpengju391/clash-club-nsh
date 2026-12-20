@@ -209,7 +209,9 @@ pub enum Event {
     Editor(Editor),
     Local(Arc<local::List>),
     Proxies(Arc<Proxies>),
-    Routes(Option<super::api::RouteGroup>),
+    // Automatic groups can switch even without a visible selector.
+    Routes(Option<super::api::RouteGroup>, u64),
+    InvalidateProbes,
     Probe(u64, super::probe::Target, super::probe::Report),
     Rules(Arc<Vec<Rule>>),
     Providers(Arc<Vec<Provider>>),
