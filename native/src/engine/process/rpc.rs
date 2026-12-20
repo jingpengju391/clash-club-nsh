@@ -131,6 +131,13 @@ impl Rpc {
             };
             let mut msg = reply.await.context("内核已断开")?;
             if let Some(error) = msg.get("error") {
+                // An active download shares the same completion event with new callers.
+                if method == "geo.update"
+                    && error["code"] == -32012
+                    && error["data"]["state"] == "updating"
+                {
+                    return Ok((json!({}), cancel));
+                }
                 anyhow::bail!("{}", error["message"].as_str().unwrap_or("内核请求失败"))
             }
             Ok((msg["result"].take(), cancel))

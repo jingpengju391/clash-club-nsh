@@ -579,11 +579,6 @@ impl Api {
         Ok(())
     }
 
-    pub async fn update_geo(&self) -> Result<()> {
-        self.request(Method::POST, "/configs/geo", None).await?;
-        Ok(())
-    }
-
     pub async fn stream(&self, path: &str) -> Result<Feed> {
         let url = match &self.endpoint {
             Endpoint::Socket(_) => format!("ws://localhost{path}"),

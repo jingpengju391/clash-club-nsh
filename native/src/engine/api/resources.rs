@@ -10,6 +10,41 @@ use serde_json::json;
 const ZERO_TIME: &str = "0001-01-01T00:00:00Z";
 
 impl Api {
+    pub async fn update_geo(&self) -> Result<()> {
+        let rpc = self.rpc.as_ref().context("内核未连接")?;
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            // Subscribe before starting any fetch. Even a local file can finish before the reply.
+            let mut events = rpc.subscribe("events.watch", json!({})).await?;
+            let mut pending = vec!["MMDB", "ASN", "GEOSITE"];
+            for kind in &pending {
+                rpc.call("geo.update", json!({"type":kind}))
+                    .await
+                    .with_context(|| format!("无法启动 {kind} 更新"))?;
+            }
+            let mut failed = Vec::new();
+            while !pending.is_empty() {
+                for event in events.next().await? {
+                    if event["type"] != "resourceUpdate" || event["kind"] != "geo" {
+                        continue;
+                    }
+                    let Some(index) = pending.iter().position(|kind| event["name"] == *kind) else {
+                        continue;
+                    };
+                    match string(&event, "phase") {
+                        "updated" | "unchanged" => {}
+                        "failed" => failed.push(pending[index]),
+                        _ => continue,
+                    }
+                    pending.swap_remove(index);
+                }
+            }
+            ensure!(failed.is_empty(), "地理数据更新失败，{}", failed.join("、"));
+            Ok(())
+        })
+        .await
+        .context("等待地理数据更新超时")?
+    }
+
     // rule.list omits disabled flags. Read the index and flag together for edits.
     pub(crate) async fn rules(&self) -> Result<Vec<Rule>> {
         #[derive(serde::Deserialize)]
@@ -121,6 +156,42 @@ impl Api {
 mod tests {
     use super::*;
     use crate::engine::loopback::start;
+    #[tokio::test]
+    #[ignore = "requires bundled Concord"]
+    async fn loopback_geo_waits_for_all_failures() -> Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir()?;
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", server.local_addr()?);
+        let (core,_)=start(dir.path(),json!({"geox-url":{"mmdb":format!("{url}/mmdb"),"asn":format!("{url}/asn"),"geosite":format!("{url}/site")},"rules":["MATCH,DIRECT"]})).await?;
+        let general = core
+            .api
+            .rpc
+            .as_ref()
+            .unwrap()
+            .call("config.general", json!({}))
+            .await?;
+        for kind in ["mmdb", "asn", "geosite"] {
+            assert!(string(&general["geoxUrl"], kind).starts_with(&url));
+        }
+        let serve = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = server.accept().await {
+                let _ = stream.read(&mut [0; 2048]).await;
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+            }
+        });
+        let error = core.api.update_geo().await.unwrap_err().to_string();
+        serve.abort();
+        for kind in ["MMDB", "ASN", "GEOSITE"] {
+            assert!(error.contains(kind), "{error}");
+        }
+        core.stop().await
+    }
+
     #[tokio::test]
     #[ignore = "requires bundled Concord"]
     async fn loopback_provider_counts_and_rule_flags() -> Result<()> {
