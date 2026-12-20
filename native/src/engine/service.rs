@@ -513,7 +513,11 @@ impl Service {
         CoreFiles::authorized(&self.assets.join("sidecar").join(Core::Smart.id()))
     }
 
-    async fn prepare_core(&self, catalog: &Catalog, cfg: &Value) -> Result<(CoreFiles, String)> {
+    async fn prepare_core(
+        &mut self,
+        catalog: &Catalog,
+        cfg: &Value,
+    ) -> Result<(CoreFiles, String)> {
         let files = CoreFiles::locate(&self.ws, &self.assets, catalog)?;
         #[cfg(target_os = "macos")]
         if cfg["tun"]["enable"] == true && catalog.core() == Core::Smart.id() {
@@ -522,7 +526,7 @@ impl Service {
                 "内置 Smart 缺少虚拟网卡权限，请使用 macOS PKG 安装 Clash Club 后重试"
             );
         }
-        let text = files.check(cfg).await?;
+        let text = files.check_with(cfg, self.process.as_mut()).await?;
         Ok((files, text))
     }
 
@@ -561,7 +565,7 @@ impl Service {
         if standby {
             isolate(&mut cfg);
         }
-        let (files, text) = self.prepare_core(&self.catalog, &cfg).await?;
+        let (files, text) = self.prepare_core(&self.catalog.clone(), &cfg).await?;
         files.write_config(&text)?;
         self.record_from = now();
         self.process = Some(
@@ -1010,7 +1014,19 @@ impl Service {
             if standby {
                 isolate(&mut cfg);
             }
-            let (files, text) = self.prepare_core(&draft.catalog, &cfg).await?;
+            let patch = if !activate
+                && draft.changes.len() == 1
+                && draft.changes.contains_key("mihomo.yaml")
+            {
+                self.process.as_ref().unwrap().patch_for(&cfg)
+            } else {
+                None
+            };
+            let (files, text) = if patch.is_some() {
+                (self.process.as_ref().unwrap().files.clone(), yaml(&cfg)?)
+            } else {
+                self.prepare_core(&draft.catalog, &cfg).await?
+            };
             let prev = &self.process.as_ref().unwrap().files;
             let restart = prev.binary != files.binary || prev.dir != files.dir;
             let path = files
@@ -1086,7 +1102,12 @@ impl Service {
             } else {
                 let process = self.process.as_mut().unwrap();
                 let previous = std::mem::replace(&mut process.files, files);
-                if let Err(e) = process.reload_verified(&cfg, mixed).await {
+                let result = if let Some(patch) = patch {
+                    process.patch_verified(patch, &cfg, mixed).await
+                } else {
+                    process.reload_verified(&cfg, mixed).await
+                };
+                if let Err(e) = result {
                     process.files = previous;
                     tx.rollback()?;
                     let mut old = self.catalog.control.clone();
@@ -1356,10 +1377,9 @@ impl Service {
                 ensure!(self.catalog.has_profile(), "请先添加并选中订阅，再检查配置");
                 let cfg = self.catalog.draft().compile(&self.ws)?;
                 CoreFiles::locate(&self.ws, &self.assets, &self.catalog)?
-                    .check(&cfg)
+                    .check_with(&cfg, self.process.as_mut())
                     .await?;
-                self.emit(Event::Notice("配置已通过 Mihomo 检查".into()))
-                    .await;
+                self.emit(Event::Notice("配置已通过内核检查".into())).await;
             }
             SystemProxy(true) => self.enable_proxy(true).await?,
             SystemProxy(false) => {
@@ -1660,6 +1680,12 @@ mod tests {
         tokio::net::TcpStream::connect(http).await?;
         assert!(api.proxies().await?.groups().contains(&"Local".to_owned()));
         api.select("Local", "REJECT").await?;
+        let mut candidate = s.catalog.draft().compile(&s.ws)?;
+        candidate["mode"] = json!("global");
+        assert_eq!(
+            s.process.as_ref().unwrap().patch_for(&candidate),
+            Some(json!({"mode":"global"}))
+        );
         s.change(Change::Set(json!({"mode":"global"}))).await?;
         assert!(s.listening());
         assert!(!s.mixed_available());
@@ -1668,6 +1694,13 @@ mod tests {
         assert!(s.process.as_ref().unwrap().faulty("mixed"));
         assert_eq!(live["port"], http.port());
         assert_eq!(live["mode"], "global");
+        assert_eq!(Catalog::load(&s.ws)?.control["mode"], "global");
+        assert_eq!(
+            crate::config::parse(&std::fs::read_to_string(
+                s.process.as_ref().unwrap().files.config()
+            )?)?["mode"],
+            "global"
+        );
         assert_eq!(live["tun"]["enable"], false);
         assert_eq!(s.catalog.control["mixed-port"], addr.port());
         assert_eq!(Catalog::load(&s.ws)?.control["mixed-port"], addr.port());

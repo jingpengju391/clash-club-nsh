@@ -1,5 +1,4 @@
-//! Owned Mihomo process and private IPC. Configuration is checked in a
-//! separate process before a running instance is changed.
+//! Owned core process, private IPC and runtime configuration checks.
 pub mod concord;
 mod diagnostic;
 use super::api::Api;
@@ -115,6 +114,14 @@ impl CoreFiles {
     }
 
     pub async fn check(&self, config: &Value) -> Result<String> {
+        self.check_with(config, None).await
+    }
+
+    pub(super) async fn check_with(
+        &self,
+        config: &Value,
+        running: Option<&mut Process>,
+    ) -> Result<String> {
         let text = yaml(config)?;
         let mut pending = tempfile::Builder::new()
             .prefix("test-")
@@ -126,36 +133,22 @@ impl CoreFiles {
             let dir = dunce::simplified(&self.dir);
             let check_path = dunce::simplified(&path);
             let result = timeout(Duration::from_secs(30), async {
-                let (mut child, mut rpc) =
-                    concord::ConcordRpc::spawn(&self.binary, &self.dir, false).await?;
-                let check_res = async {
-                    rpc.call("core.init", json!({ "home": dir })).await?;
-                    let res = rpc
-                        .call(
-                            "config.validate",
-                            json!({ "profile": { "path": check_path } }),
-                        )
-                        .await?;
-                    if let Some(first) = res
-                        .get("issues")
-                        .and_then(Value::as_array)
-                        .and_then(|arr| arr.first())
-                    {
-                        let msg = first
-                            .get("message")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default();
-                        if let Some(reason) = diagnostic::diagnostic(msg) {
-                            bail!("内核检查失败，{reason}");
-                        }
-                        bail!("内核检查失败，请检查运行配置和内核版本");
-                    }
-                    Ok(())
-                }
-                .await;
-                drop(rpc);
-                let _ = child.kill().await;
-                let _ = child.wait().await;
+                let check_res = if let Some(process) = running
+                    && process.files.binary == self.binary
+                    && process.files.dir == self.dir
+                    && let Some(rpc) = &mut process.rpc
+                    && rpc.supports("config.validate")
+                {
+                    Self::validate(rpc, check_path).await
+                } else {
+                    let (mut child, mut rpc) =
+                        concord::ConcordRpc::spawn(&self.binary, &self.dir, false).await?;
+                    rpc.call("core.init", json!({"home":dir})).await?;
+                    let result = Self::validate(&mut rpc, check_path).await;
+                    drop(rpc);
+                    let _ = child.kill().await;
+                    result
+                };
                 check_res.map_err(|err| {
                     let msg = err.to_string();
                     if msg.starts_with("内核检查失败") {
@@ -180,7 +173,31 @@ impl CoreFiles {
         Ok(text)
     }
 
-    fn apply_params(&self) -> Result<Value> {
+    async fn validate(rpc: &mut concord::ConcordRpc, check_path: &Path) -> Result<()> {
+        let res = rpc
+            .call(
+                "config.validate",
+                json!({ "profile": { "path": check_path } }),
+            )
+            .await?;
+        if let Some(first) = res
+            .get("issues")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+        {
+            let msg = first
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if let Some(reason) = diagnostic::diagnostic(msg) {
+                bail!("内核检查失败，{reason}");
+            }
+            bail!("内核检查失败，请检查运行配置和内核版本");
+        }
+        Ok(())
+    }
+
+    fn apply_params(&self, rpc: &concord::ConcordRpc) -> Result<Value> {
         let text = fs::read_to_string(self.config()).context("无法读取运行配置")?;
         let mut cfg = crate::config::parse(&text)?;
         let mut selection = json!({});
@@ -204,6 +221,11 @@ impl CoreFiles {
                     })
             });
             selection = json!(saved);
+        }
+        // The host has already staged the complete working config. Passing the same
+        // file as a profile plus overlay makes Concord rewrite it with its defaults.
+        if rpc.supports("config.general") {
+            return Ok(json!({"selection":selection}));
         }
         if let Some(map) = cfg.as_object_mut() {
             for key in [
@@ -259,6 +281,30 @@ pub(super) enum MixedPort {
 }
 
 impl Process {
+    pub(super) fn patch_for(&self, next: &Value) -> Option<Value> {
+        let rpc = self.rpc.as_ref()?;
+        if !rpc.supports("config.patch") || !rpc.supports("config.general") {
+            return None;
+        }
+        let previous = crate::config::parse(&fs::read_to_string(self.files.config()).ok()?).ok()?;
+        general_patch(previous, next)
+    }
+
+    pub(super) async fn patch_verified(
+        &mut self,
+        patch: Value,
+        cfg: &Value,
+        mixed: MixedPort,
+    ) -> Result<()> {
+        let rpc = self.rpc.as_mut().context("内核不支持增量配置")?;
+        rpc.call("config.patch", patch.clone()).await?;
+        let actual = rpc.call("config.general", json!({})).await?;
+        for (key, value) in patch.as_object().unwrap() {
+            ensure!(actual[key] == *value, "内核未应用 {key}");
+        }
+        self.verify(cfg, mixed).await
+    }
+
     pub(super) async fn save_selections(&mut self) -> Result<()> {
         if let Some(path) = &self.files.selections
             && let Some(rpc) = &mut self.rpc
@@ -282,7 +328,8 @@ impl Process {
 
     async fn apply_files(&mut self) -> Result<()> {
         if let Some(rpc) = &mut self.rpc {
-            rpc.call("config.apply", self.files.apply_params()?).await?;
+            rpc.call("config.apply", self.files.apply_params(rpc)?)
+                .await?;
         } else {
             self.api.reload(&self.files.config()).await?;
         }
@@ -450,7 +497,7 @@ impl Process {
                 json!({ "home": dunce::simplified(&files.dir) }),
             )
             .await?;
-            let mut params = files.apply_params()?;
+            let mut params = files.apply_params(&rpc)?;
             params["host"] = json!({"externalController":addr.to_string(),"secret":secret});
             rpc.call("config.apply", params).await?;
             rpc.call("engine.start", json!({})).await?;
@@ -570,5 +617,41 @@ impl Process {
         }
         self.child.kill().await?;
         Ok(())
+    }
+}
+
+fn general_patch(mut previous: Value, next: &Value) -> Option<Value> {
+    let mut patch = json!({});
+    for (key, field) in [
+        ("mode", "mode"),
+        ("log-level", "logLevel"),
+        ("ipv6", "ipv6"),
+        ("tcp-concurrent", "tcpConcurrent"),
+        ("unified-delay", "unifiedDelay"),
+    ] {
+        if previous[key] != next[key] && !next[key].is_null() {
+            patch[field] = next[key].clone();
+            previous[key] = next[key].clone();
+        }
+    }
+    (previous == *next && patch != json!({})).then_some(patch)
+}
+
+#[cfg(test)]
+mod patch_tests {
+    use super::*;
+    #[test]
+    fn patch_requires_only_general_changes() {
+        let old = json!({"mode":"rule","rules":["MATCH,A"]});
+        let mut next = old.clone();
+        assert!(general_patch(old.clone(), &next).is_none());
+        next["mode"] = json!("global");
+        next["tcp-concurrent"] = json!(true);
+        assert_eq!(
+            general_patch(old.clone(), &next),
+            Some(json!({"mode":"global","tcpConcurrent":true}))
+        );
+        next["rules"] = json!(["MATCH,B"]);
+        assert!(general_patch(old, &next).is_none());
     }
 }
