@@ -739,6 +739,7 @@ impl State {
                 if self.preview.serial.get_untracked() == serial {
                     self.preview.nodes.set(Arc::new(nodes));
                     self.preview.partial.set(partial);
+                    self.preview.loaded_id.set(self.preview.id.get_untracked());
                     self.preview.loaded.set(true);
                     self.preview.finish(None);
                 }

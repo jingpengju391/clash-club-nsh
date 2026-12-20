@@ -5,6 +5,7 @@ use std::{collections::HashMap, sync::Arc};
 #[derive(Clone, Copy)]
 pub(in crate::ui) struct Preview {
     pub id: Signal<String>,
+    pub loaded_id: Signal<String>,
     /// Revision of the profile currently loaded into the preview cache.
     /// Keeping it separate from the request serial lets us reuse completed
     /// results when the user leaves and returns to the page.
@@ -23,6 +24,7 @@ impl Preview {
     pub fn new() -> Self {
         Self {
             id: signal(String::new()),
+            loaded_id: signal(String::new()),
             revision: signal(None),
             serial: signal(0),
             nodes: signal(Arc::default()),
@@ -38,6 +40,7 @@ impl Preview {
     pub fn reset(self) {
         self.serial.update(|v| *v += 1);
         self.nodes.set(Arc::default());
+        self.loaded_id.set(String::new());
         self.partial.set(false);
         self.error.set(None);
         self.loading.set(false);
@@ -47,6 +50,10 @@ impl Preview {
     }
 
     fn request(self, s: State, names: Vec<String>) {
+        self.request_for(s, self.id.get_untracked(), names);
+    }
+
+    fn request_for(self, s: State, id: String, names: Vec<String>) {
         let Some(client) = s.client.get() else { return };
         if names.is_empty() {
             self.reset();
@@ -56,11 +63,9 @@ impl Preview {
             self.error.set(None);
             self.progress.set(state::DelayProgress::new(&names));
         }
-        if let Err(error) = client.send(Action::ProfileNodes(
-            self.serial.get_untracked(),
-            self.id.get_untracked(),
-            names,
-        )) {
+        if let Err(error) =
+            client.send(Action::ProfileNodes(self.serial.get_untracked(), id, names))
+        {
             self.finish(Some(error.to_string()));
         }
     }
@@ -154,16 +159,16 @@ pub(super) fn panel(s: State) -> View {
         }
         if let Some((id, _, revision)) = selection.get() {
             let cached = p.loaded.get_untracked()
-                && p.id.get_untracked() == id
+                && p.loaded_id.get_untracked() == id
                 && p.revision.get_untracked() == revision;
             if p.id.get_untracked() != id {
-                p.id.set(id);
+                p.id.set(id.clone());
             }
             if p.revision.get_untracked() != revision {
                 p.revision.set(revision);
             }
             if !cached {
-                p.request(s, vec![]);
+                p.request_for(s, id, vec![]);
             }
         } else {
             p.reset();

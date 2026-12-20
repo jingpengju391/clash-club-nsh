@@ -3120,6 +3120,10 @@ fn inactive_subscription_preview_and_test_stay_separate_from_activation() -> Res
         app.wait_for("24 ms")?;
         app.press("全部测速")?;
         app.wait_for("24 ms")?;
+        app.press("代理组")?;
+        app.wait_for("代理组与节点")?;
+        app.press("订阅")?;
+        app.wait_for("24 ms")?;
         app.press("label:预览订阅 Offline")?;
         app.wait_for("Live endpoint")?;
         assert!(!app.shows("24 ms"));
@@ -3167,6 +3171,8 @@ fn proxy_delay_reorders_before_batch_finishes() -> Result<(), String> {
     let first = app.screen().layout(b)?.unwrap().bounds.origin.x;
     app.press("label:组测速 Test group")?;
     app.wait_for("label:测速中")?;
+    assert!(app.screen().enabled("label:组测速 Test group")?);
+    assert!(app.screen().enabled(b)?);
     app.press_key("f6")?;
     app.wait_for("12")?;
     assert_eq!(app.screen().layout(a)?.unwrap().bounds.origin.x, first);
