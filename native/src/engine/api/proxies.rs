@@ -9,6 +9,7 @@ use tokio::time::{Instant, timeout_at};
 #[derive(Debug, Deserialize)]
 pub struct Selection {
     pub changed: bool,
+    #[serde(default)]
     pub seq: u64,
 }
 
@@ -337,6 +338,18 @@ impl Api {
 mod tests {
     use super::*;
     use crate::engine::loopback::start;
+
+    #[test]
+    fn select_allows_missing_sequence_but_requires_route_change_flag() -> Result<()> {
+        for changed in [true, false] {
+            let result: Selection = serde_json::from_value(json!({"changed":changed}))?;
+            assert_eq!(result.changed, changed);
+            assert_eq!(result.seq, 0);
+        }
+        assert!(serde_json::from_value::<Selection>(json!({"seq":5})).is_err());
+        Ok(())
+    }
+
     #[tokio::test]
     #[ignore = "requires bundled Concord"]
     async fn loopback_fixing_current_choice_changes_intent_only() -> Result<()> {

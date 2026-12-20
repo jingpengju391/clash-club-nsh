@@ -1171,8 +1171,12 @@ impl Service {
         // Pinning the current automatic choice changes intent even without a route change.
         let process = self.process.as_mut().unwrap();
         let saved = process.save_selections().await;
-        if saved.is_ok() {
-            process.selection_seq = selection.seq;
+        if selection.seq == 0 {
+            // Older replies omit seq. Never rewind the event cursor or reuse
+            // a cached pin that cannot be tied to this selection.
+            process.pages = Default::default();
+        } else if saved.is_ok() {
+            process.selection_seq = process.selection_seq.max(selection.seq);
         }
         if selection.changed
             && !name.is_empty()
