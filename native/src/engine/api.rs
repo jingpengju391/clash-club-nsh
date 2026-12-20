@@ -493,6 +493,19 @@ impl Api {
             .to_owned())
     }
     pub async fn test_delay(&self, name: &str, url: &str, ms: u64) -> Result<u32> {
+        if let Some(rpc) = self.rpc.as_ref().filter(|r| r.supports("delay.test")) {
+            let reply = rpc
+                .call(
+                    "delay.test",
+                    json!({"proxy":name,"url":url,"timeout":ms.clamp(500,20000)}),
+                )
+                .await?;
+            return reply["value"]
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .filter(|v| *v > 0)
+                .context("延迟测试失败");
+        }
         let path = format!(
             "/proxies/{}/delay?url={}&timeout={}",
             urlencoding::encode(name),
@@ -531,7 +544,7 @@ impl Api {
                 .iter()
                 .filter(|c| c.chains.iter().any(|g| g == group))
             {
-                let _ = self.close(Some(&c.id)).await;
+                self.close(Some(&c.id)).await?;
             }
         }
         Ok(())

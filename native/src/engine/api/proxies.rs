@@ -61,6 +61,7 @@ impl Proxies {
 }
 
 pub(crate) struct ProxyWatch {
+    rpc: Rpc,
     pub feed: Subscription,
     pub current: Arc<Proxies>,
 }
@@ -72,31 +73,43 @@ impl ProxyWatch {
         current.merge(feed.snapshot.take(), None)?;
         current.states(rpc, json!({})).await?;
         Ok(Self {
+            rpc: rpc.clone(),
             feed,
             current: Arc::new(current),
         })
     }
 
-    pub async fn apply(&mut self, rpc: &Rpc, rows: Vec<Value>) -> Result<()> {
+    pub async fn apply(&mut self, rows: Result<Vec<Value>>) -> Result<()> {
+        let rows = rows?;
         let current = Arc::make_mut(&mut self.current);
         let mut changed = Vec::new();
         for row in rows {
             current.merge(row, Some(&mut changed))?;
         }
         if !changed.is_empty() {
-            current.states(rpc, json!({"names":changed})).await?;
+            current.states(&self.rpc, json!({"names":changed})).await?;
         }
         Ok(())
     }
 }
 
 impl Api {
-    pub(crate) async fn topology(&self) -> Result<Proxies> {
-        if let Some(rpc) = self
-            .rpc
+    fn proxy_rpc(&self) -> Option<&Rpc> {
+        self.rpc
             .as_ref()
             .filter(|r| r.supports("proxy.groups") && r.supports("proxy.states"))
+    }
+    pub(crate) async fn load_states(&self, groups: &mut Proxies, names: &[String]) -> Result<()> {
+        if !names.is_empty()
+            && let Some(rpc) = self.proxy_rpc()
         {
+            groups.states(rpc, json!({"names":names})).await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn topology(&self) -> Result<Proxies> {
+        if let Some(rpc) = self.proxy_rpc() {
             let mut groups = Proxies::default();
             groups.merge(rpc.call("proxy.groups", json!({})).await?, None)?;
             Ok(groups)
@@ -106,11 +119,7 @@ impl Api {
     }
     pub async fn proxies(&self) -> Result<Proxies> {
         let mut groups = self.topology().await?;
-        if let Some(rpc) = self
-            .rpc
-            .as_ref()
-            .filter(|r| r.supports("proxy.groups") && r.supports("proxy.states"))
-        {
+        if let Some(rpc) = self.proxy_rpc() {
             groups.states(rpc, json!({})).await?;
         }
         Ok(groups)
@@ -153,6 +162,10 @@ mod tests {
         ],"rules":["MATCH,DIRECT"]})).await?;
         let api = &core.api;
         let rpc = api.rpc.as_ref().unwrap();
+        let mut page = api.topology().await?;
+        api.load_states(&mut page, &["DIRECT".into()]).await?;
+        assert!(page.proxies["DIRECT"].alive.is_some());
+        assert!(page.proxies["REJECT"].alive.is_none());
         let mut watch = ProxyWatch::open(rpc).await?;
         let reference: Proxies = api.get("/proxies").await?;
         assert_eq!(watch.current.groups(), reference.groups());
@@ -174,8 +187,8 @@ mod tests {
         api.select("A", "REJECT").await?;
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             while watch.current.proxies["A"].now != "REJECT" {
-                let rows = watch.feed.next().await?;
-                watch.apply(rpc, rows).await?;
+                let rows = watch.feed.next().await;
+                watch.apply(rows).await?;
             }
             anyhow::Ok(())
         })

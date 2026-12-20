@@ -1,8 +1,8 @@
 use super::{Bridge, Call, Error, Reply, Service};
 use crate::{
-    config::{Kind, array, string, wireguard},
+    config::{Kind, string, wireguard},
     engine::{
-        api::{Api, Connections},
+        api::Api,
         events::{Action, Change},
     },
 };
@@ -12,9 +12,14 @@ fn done() -> Reply {
     Ok(json!({"success":true}))
 }
 
-pub(super) fn page(args: &Value, values: impl Iterator<Item = Value>) -> Value {
+fn pagination(args: &Value) -> (usize, usize) {
     let offset = args["offset"].as_u64().unwrap_or(0) as usize;
     let limit = args["limit"].as_u64().unwrap_or(50) as usize;
+    (offset, limit)
+}
+
+pub(super) fn page(args: &Value, values: impl Iterator<Item = Value>) -> Value {
+    let (offset, limit) = pagination(args);
     let (min, max) = values.size_hint();
     if Some(min) == max {
         let items: Vec<_> = values.skip(offset).take(limit).collect();
@@ -110,11 +115,17 @@ impl Service {
     }
 
     async fn runtime_rules(&self) -> Result<(Vec<Value>, String), Error> {
-        let response: Value = self.live()?.get("/rules").await.map_err(|_| Error::Core)?;
-        let rules=array(&response,"rules").iter().enumerate().map(|(i,r)|json!({
-            "index":r["index"].as_u64().unwrap_or(i as u64),"type":string(r,"type"),"payload":string(r,"payload"),
-            "proxy":string(r,"proxy"),"disabled":r["extra"]["disabled"]==true || r["disabled"]==true
-        })).collect();
+        let response = self.live()?.rules().await.map_err(|_| Error::Core)?;
+        let rules = response
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                json!({
+                    "index":r.index.unwrap_or(i),"type":r.kind,"payload":r.payload,
+                    "proxy":r.proxy,"disabled":r.is_disabled()
+                })
+            })
+            .collect();
         let value = Value::Array(rules);
         let rev = self.mcp.revision(self.catalog.current(), &value);
         let Value::Array(rules) = value else {
@@ -154,19 +165,16 @@ impl Service {
                 c.items(Kind::Profile).iter().map(|p| self.mcp.summary(p)),
             )),
             "get_core_version" => {
-                let result: Value = self
-                    .live()?
-                    .get("/version")
-                    .await
-                    .map_err(|_| Error::Core)?;
-                Ok(json!({"version":string(&result,"version"),"meta":scalar(&result["meta"])}))
+                let core = self.process.as_ref().ok_or(Error::Core)?;
+                Ok(json!({"version":core.version,"meta":true}))
             }
             "list_proxy_groups"
             | "list_group_members"
             | "test_proxy_delay"
             | "select_proxy"
             | "reset_proxy_selection" => {
-                let proxies = self.live()?.proxies().await.map_err(|_| Error::Core)?;
+                let api = self.live()?;
+                let mut proxies = api.topology().await.map_err(|_| Error::Core)?;
                 if name == "list_proxy_groups" {
                     return Ok(page(a,proxies.proxies.iter().filter(|(_,g)| !g.all.is_empty()).map(|(key,g)|json!({
                         "name":key,"type":g.kind,"selected":g.now,"memberCount":g.all.len(),"hidden":g.hidden
@@ -178,6 +186,18 @@ impl Service {
                     .filter(|p| !p.all.is_empty())
                     .ok_or(Error::NotFound)?;
                 if name == "list_group_members" {
+                    let (offset, limit) = pagination(a);
+                    let members: Vec<_> = target
+                        .all
+                        .iter()
+                        .skip(offset)
+                        .take(limit)
+                        .cloned()
+                        .collect();
+                    api.load_states(&mut proxies, &members)
+                        .await
+                        .map_err(|_| Error::Core)?;
+                    let target = &proxies.proxies[group];
                     return Ok(page(
                         a,
                         target.all.iter().map(|n| {
@@ -234,25 +254,30 @@ impl Service {
                 } else {
                     "rules"
                 };
-                let response: Value = self
+                let mut providers = self
                     .live()?
-                    .get(&format!("/providers/{kind}"))
+                    .providers(kind == "proxies")
                     .await
                     .map_err(|_| Error::Core)?;
-                let providers = response["providers"].as_object().ok_or(Error::NotFound)?;
+                providers.retain(|p| p.kind == kind);
                 if name == "update_provider" {
                     let key = string(a, "name");
-                    if !providers.contains_key(key) {
+                    if !providers.iter().any(|p| p.name == key) {
                         return Err(Error::NotFound);
                     }
                     return self
                         .operation(Action::UpdateProvider(kind.into(), key.into()))
                         .await;
                 }
-                Ok(page(a,providers.iter().map(|(k,p)|json!({
-                    "name":k,"type":string(p,"type"),"vehicleType":string(p,"vehicleType"),"updatedAt":string(p,"updatedAt"),
-                    "count":p["ruleCount"].as_u64().unwrap_or(array(p,"proxies").len() as u64)
-                }))))
+                Ok(page(
+                    a,
+                    providers.iter().map(|p| {
+                        json!({
+                            "name":p.name,"type":if kind=="proxies" {"Proxy"} else {"Rule"},
+                            "vehicleType":p.driver,"updatedAt":p.updated,"count":p.count
+                        })
+                    }),
+                ))
             }
             "close_connections" => {
                 let api = self.live()?;
@@ -260,7 +285,7 @@ impl Service {
                     return self.operation(Action::Close(None)).await;
                 }
                 if !api
-                    .proxies()
+                    .topology()
                     .await
                     .map_err(|_| Error::Core)?
                     .proxies
@@ -269,17 +294,7 @@ impl Service {
                 {
                     return Err(Error::NotFound);
                 }
-                let snapshot: Connections =
-                    api.get("/connections").await.map_err(|_| Error::Core)?;
-                for conn in snapshot
-                    .connections
-                    .iter()
-                    .filter(|v| v.chains.iter().any(|n| n == group))
-                {
-                    api.close(Some(&conn.id))
-                        .await
-                        .map_err(|_| Error::Backend)?;
-                }
+                api.close_group(group).await.map_err(|_| Error::Backend)?;
                 done()
             }
             "select_profile" => self

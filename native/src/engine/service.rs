@@ -343,10 +343,7 @@ impl Service {
                         }
                 }
                 batch=async{self.proxy_watch.as_mut().unwrap().feed.next().await},if self.proxy_watch.is_some()=>{
-                    let result=async {
-                        let rpc=self.process.as_ref().unwrap().api.rpc.as_ref().unwrap();
-                        self.proxy_watch.as_mut().unwrap().apply(rpc,batch?).await
-                    }.await;
+                    let result=self.proxy_watch.as_mut().unwrap().apply(batch).await;
                     if result.is_ok(){self.publish_proxies().await;}
                     else {self.refresh_after_change("代理组订阅已中断").await;}
                 }
@@ -1872,7 +1869,7 @@ mod tests {
             let (tx, mut rx) = mpsc::channel(4);
             let url = format!("http://{}/test", b.local_addr()?);
             let serve = tokio::spawn(async move {
-                for _ in 0..2 {
+                for _ in 0..3 {
                     let (mut conn, _) = b.accept().await?;
                     let _ = conn.read(&mut [0; 1024]).await?;
                     tokio::time::sleep(Duration::from_millis(15)).await;
@@ -1881,6 +1878,7 @@ mod tests {
                 }
                 anyhow::Ok(())
             });
+            assert!(core.api.test_delay("A", &url, 2000).await? > 0);
             let names = vec!["A".to_owned(), "B".to_owned()];
             let mut pending = names.iter().cloned().collect();
             run_delays(
