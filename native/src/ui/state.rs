@@ -60,6 +60,7 @@ pub(crate) struct State {
     pub speed: Signal<Speed>,
     pub summary: Signal<Summary>,
     pub diagnostics: Signal<Vec<String>>,
+    pub preflight: Signal<String>,
     pub dns_activity: Signal<Option<(u64, String)>>,
     pub history: Signal<VecDeque<Speed>>,
     pub groups: Signal<Arc<Proxies>>,
@@ -123,6 +124,7 @@ impl State {
             speed: live(Speed::default()),
             summary: signal(Summary::default()),
             diagnostics: signal(vec![]),
+            preflight: signal(String::new()),
             dns_activity: signal(None),
             history: live(VecDeque::new()),
             groups: live(Arc::default()),
@@ -522,6 +524,7 @@ impl State {
                     }
                 }
                 if profile_changed {
+                    self.preflight.set(String::new());
                     self.expanded.set(None);
                     self.show_hidden.set(false);
                 }
@@ -559,6 +562,7 @@ impl State {
                     v.push_back(speed);
                 })
             }
+            Event::Preflight(report) => self.preflight.set(report),
             Event::Diagnostics(lines) => {
                 if self.viewing(Page::Core) {
                     self.diagnostics.set(lines);

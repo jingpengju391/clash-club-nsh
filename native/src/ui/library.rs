@@ -428,6 +428,11 @@ pub(super) fn library(s: State, kind: Kind) -> View {
         .flex_1()
         .min_h(px(0.))
         .gap_3()
+        .child(if profiles {
+            settings::check_report(s)
+        } else {
+            view()
+        })
         .child(toolbar.child(activity::search(
             s,
             if profiles {

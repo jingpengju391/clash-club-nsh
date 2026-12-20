@@ -1,6 +1,8 @@
 //! Owned core process, private IPC and runtime configuration checks.
 pub mod concord;
 mod diagnostic;
+mod inspect;
+pub(crate) use inspect::Inspector;
 mod monitor;
 pub(crate) use monitor::Signal;
 pub mod rpc;
@@ -8,14 +10,13 @@ use super::api::Api;
 #[cfg(target_os = "macos")]
 use super::logs::CoreOutput;
 use crate::{
-    config::{Catalog, core, yaml},
+    config::{Catalog, core},
     storage::{Workspace, atomic_write, child, private_dir},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -77,76 +78,6 @@ impl CoreFiles {
 
     pub async fn check(&self, config: &Value) -> Result<String> {
         self.check_with(config, None).await
-    }
-
-    pub(super) async fn check_with(
-        &self,
-        config: &Value,
-        running: Option<&mut Process>,
-    ) -> Result<String> {
-        let text = yaml(config)?;
-        let mut pending = tempfile::Builder::new()
-            .prefix("test-")
-            .suffix(".yaml")
-            .tempfile_in(&self.dir)?;
-        pending.write_all(text.as_bytes())?;
-        let path = pending.into_temp_path();
-        let dir = dunce::simplified(&self.dir);
-        let check_path = dunce::simplified(&path);
-        let result = timeout(Duration::from_secs(30), async {
-            let check_res = if let Some(process) = running
-                && process.files.dir == self.dir
-                && process.rpc.supports("config.validate")
-            {
-                Self::validate(&mut process.rpc, check_path).await
-            } else {
-                let (mut child, mut rpc) =
-                    concord::ConcordRpc::spawn(&self.binary, &self.dir, false).await?;
-                rpc.call("core.init", json!({"home":dir})).await?;
-                let result = Self::validate(&mut rpc, check_path).await;
-                drop(rpc);
-                let _ = child.kill().await;
-                result
-            };
-            check_res.map_err(|err| {
-                let msg = err.to_string();
-                if msg.starts_with("内核检查失败") {
-                    err
-                } else if let Some(reason) = diagnostic::diagnostic(&msg) {
-                    anyhow::anyhow!("内核检查失败，{reason}")
-                } else {
-                    err
-                }
-            })
-        })
-        .await
-        .context("内核检查超时，请确认规则文件与网络可用")?;
-        result?;
-        Ok(text)
-    }
-
-    async fn validate(rpc: &mut concord::ConcordRpc, check_path: &Path) -> Result<()> {
-        let res = rpc
-            .call(
-                "config.validate",
-                json!({ "profile": { "path": check_path } }),
-            )
-            .await?;
-        if let Some(first) = res
-            .get("issues")
-            .and_then(Value::as_array)
-            .and_then(|arr| arr.first())
-        {
-            let msg = first
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if let Some(reason) = diagnostic::diagnostic(msg) {
-                bail!("内核检查失败，{reason}");
-            }
-            bail!("内核检查失败，请检查运行配置和内核版本");
-        }
-        Ok(())
     }
 
     fn apply_params(&self) -> Result<Value> {
@@ -217,6 +148,7 @@ pub struct Process {
     pub(super) mixed_ready: bool,
     pub(super) faults: Vec<Value>,
     pub(super) warnings: String,
+    pub(crate) capabilities: std::sync::Arc<Value>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -306,6 +238,15 @@ impl Process {
     pub(super) async fn reload_verified(&mut self, cfg: &Value, mixed: MixedPort) -> Result<()> {
         self.apply_files().await?;
         self.verify(cfg, mixed).await
+    }
+
+    pub(super) async fn refresh_warnings(&mut self) {
+        if self.rpc.supports("core.lastWarnings")
+            && let Ok(result) = self.rpc.call("core.lastWarnings", json!({})).await
+            && result["warnings"].is_array()
+        {
+            self.warnings = super::diagnostics::warnings(&result);
+        }
     }
 
     pub(super) fn faulty(&self, service: &str) -> bool {
@@ -482,6 +423,13 @@ impl Process {
             json!({ "home": dunce::simplified(&files.dir) }),
         )
         .await?;
+        let capabilities = if rpc.supports("core.capabilities") {
+            rpc.call("core.capabilities", json!({}))
+                .await
+                .unwrap_or_default()
+        } else {
+            Value::Null
+        };
         // File providers may finish before config.apply replies.
         let mut monitor = monitor::Monitor::default();
         monitor.listen(&rpc).await?;
@@ -505,6 +453,7 @@ impl Process {
             mixed_ready: false,
             faults: Vec::new(),
             warnings,
+            capabilities: capabilities.into(),
         };
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut wait = Duration::from_millis(30);

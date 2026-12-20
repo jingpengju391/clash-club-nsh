@@ -153,6 +153,62 @@ fn smart_settings(s: State) -> View {
     panel
 }
 
+pub(super) fn check_report(s: State) -> View {
+    view().child(when(
+        move || !s.preflight.with(String::is_empty),
+        move || {
+            card()
+                .child(heading("最近一次分项检查"))
+                .child(secondary(move || s.preflight.get()))
+        },
+    ))
+}
+
+fn capabilities(s: State) -> View {
+    let expanded = signal(false);
+    dynamic_view(move || {
+        let caps = s
+            .status
+            .with(|v| v.as_ref().map(|v| v.capabilities.clone()))
+            .unwrap_or_default();
+        if !caps.is_object() {
+            return view();
+        }
+        let mut panel = view().gap_2().child(disclosure(
+            "内核能力",
+            move || expanded.get(),
+            move || expanded.update(|v| *v = !*v),
+        ));
+        if expanded.get() {
+            for (title, field) in [
+                ("节点", "proxyTypes"),
+                ("传输", "transports"),
+                ("规则", "ruleTypes"),
+                ("SS 插件", "ssPlugins"),
+                ("拥塞控制", "congestionControllers"),
+            ] {
+                panel = panel.child(secondary(format!(
+                    "{title} ({})    {}",
+                    array(&caps, field).len(),
+                    join(&caps, field)
+                )));
+            }
+            let features = ["mitm", "ech", "systemStack"].map(|key| {
+                format!(
+                    "{key}  {}",
+                    if caps["features"][key] == true {
+                        "支持"
+                    } else {
+                        "不支持"
+                    }
+                )
+            });
+            panel = panel.child(secondary(features.join("    ")));
+        }
+        panel
+    })
+}
+
 fn core(s: State) -> View {
     let c = s.config().unwrap();
     let ports = [
@@ -179,8 +235,10 @@ fn core(s: State) -> View {
                         "enableSmartOverride",
                         true,
                     ))
-                    .child(edit_control(s)),
+                    .child(edit_control(s))
+                    .child(capabilities(s)),
             )
+            .child(check_report(s))
             .child(when(
                 move || !s.diagnostics.with(Vec::is_empty),
                 move || {

@@ -1,7 +1,7 @@
 use super::{
     api::{Api, Connections, Proxies, ProxyWatch, Rule, Summary},
     events::{Action, Change, CoreProgress, Editor, Event, Page, Status},
-    process::{CoreFiles, MixedPort, Process, Signal},
+    process::{CoreFiles, Inspector, MixedPort, Process, Signal},
     proxy::Lease,
     streams::{Sample, Streams},
     update::{State as UpdateState, Updater},
@@ -501,6 +501,11 @@ impl Service {
                 Arc::default()
             },
             core_installed: core::binary(&self.assets).is_ok(),
+            capabilities: self
+                .process
+                .as_ref()
+                .map(|p| p.capabilities.clone())
+                .unwrap_or_default(),
             version: self.process.as_ref().map(|p| p.version.clone()),
             pid: self.process.as_ref().and_then(Process::id),
             system_proxy: self.proxy.is_some(),
@@ -717,7 +722,7 @@ impl Service {
         let files = CoreFiles::locate(&self.ws, &self.assets, catalog)?;
         #[cfg(target_os = "macos")]
         files.check_authorization(cfg)?;
-        let text = files.check_with(cfg, self.process.as_mut()).await?;
+        let text = files.check_with(cfg, self.process.as_ref()).await?;
         Ok((files, text))
     }
 
@@ -965,6 +970,9 @@ impl Service {
             self.emit(self.portrait_event()).await;
         }
         if page == Some(Page::Core) {
+            if let Some(p) = self.process.as_mut() {
+                p.refresh_warnings().await;
+            }
             self.status().await;
         }
         self.sync().await;
@@ -1213,9 +1221,49 @@ impl Service {
         Ok(())
     }
 
+    pub(super) async fn inspector(&self) -> Result<Inspector> {
+        let files = match &self.process {
+            Some(p) => p.files.clone(),
+            None => CoreFiles::locate(&self.ws, &self.assets, &self.catalog)?,
+        };
+        files.inspector(self.process.as_ref()).await
+    }
+
+    async fn check_edits(&self, draft: &Draft) -> Result<Option<String>> {
+        let mut inspector = None;
+        let mut reports = Vec::new();
+        for (path, text) in &draft.changes {
+            let Some(id) = path
+                .strip_prefix("profiles/")
+                .and_then(|s| s.strip_suffix(".yaml"))
+            else {
+                continue;
+            };
+            let Some(text) = text else { continue };
+            let cfg = subscription::profile(text, draft.catalog.item(Kind::Profile, id)?)?;
+            if inspector.is_none() {
+                inspector = Some(self.inspector().await?);
+            }
+            let report = inspector.as_ref().unwrap().preflight(&cfg).await?;
+            if !report.is_empty() {
+                reports.push(report);
+            }
+        }
+        Ok(inspector.map(|_| reports.into_iter().take(3).collect::<Vec<_>>().join(" · ")))
+    }
+
     pub async fn apply(&mut self, draft: Draft, reload: bool) -> Result<()> {
+        // Editing must still work with a missing core. Only the full runtime
+        // validation below decides whether the active profile can be applied.
+        let report = self
+            .check_edits(&draft)
+            .await
+            .unwrap_or_else(|_| Some("分项检查未完成，可在内核设置中重新检查".into()));
         let reload = reload || draft.active_source_changed();
         self.apply_runtime(draft, reload, false).await?;
+        if let Some(report) = report {
+            self.emit(Event::Preflight(report)).await;
+        }
         if reload {
             self.refresh_after_change("配置已生效").await;
         }
@@ -1622,10 +1670,17 @@ impl Service {
             Check => {
                 ensure!(self.catalog.has_profile(), "请先添加并选中订阅，再检查配置");
                 let cfg = self.catalog.draft().compile(&self.ws)?;
-                CoreFiles::locate(&self.ws, &self.assets, &self.catalog)?
-                    .check_with(&cfg, self.process.as_mut())
-                    .await?;
-                self.emit(Event::Notice("配置已通过内核检查".into())).await;
+                let files = CoreFiles::locate(&self.ws, &self.assets, &self.catalog)?;
+                let inspector = files.inspector(self.process.as_ref()).await?;
+                let report = inspector.preflight(&cfg).await?;
+                self.emit(Event::Preflight(report.clone())).await;
+                inspector.validate(&yaml(&cfg)?).await?;
+                self.emit(Event::Notice(if report.is_empty() {
+                    "配置已通过内核检查".into()
+                } else {
+                    "配置可加载，部分条目需核对，请查看内核设置".into()
+                }))
+                .await;
             }
             SystemProxy(true) => self.enable_proxy(true).await?,
             SystemProxy(false) => {

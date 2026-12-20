@@ -32,6 +32,7 @@ fn running_state() -> State {
         smart_groups:Arc::default(),
         rule_preview: Rule::preview(&json!({"rules":["DOMAIN-SUFFIX,example.org,DIRECT", "GEOIP,CN,DIRECT,no-resolve", "MATCH,Test group"]})),
         core_installed: true,
+        capabilities: Arc::default(),
         version: Some("fixture".into()),
         pid: Some(1),
         system_proxy: false,

@@ -246,6 +246,26 @@ impl Browser {
             ))
         };
         let mut body = card();
+        if section != Section::Groups {
+            let field = if section == Section::Rules {
+                "ruleTypes"
+            } else {
+                "proxyTypes"
+            };
+            let caps = self
+                .state
+                .status
+                .with(|v| v.as_ref().map(|v| v.capabilities.clone()))
+                .unwrap_or_default();
+            if !array(&caps, field).is_empty() {
+                let options = array(&caps, field)
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("、");
+                body = body.child(secondary(format!("内核支持    {options}")));
+            }
+        }
         if section == Section::Rules {
             body = body
                 .child(
