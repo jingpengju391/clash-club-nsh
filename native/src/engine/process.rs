@@ -15,11 +15,10 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::Stdio,
     time::Duration,
 };
 use tokio::{
-    process::{Child, Command},
+    process::Child,
     time::{Instant, sleep, timeout},
 };
 
@@ -27,7 +26,6 @@ use tokio::{
 pub struct CoreFiles {
     pub binary: PathBuf,
     pub dir: PathBuf,
-    pub is_concord: bool,
     selections: Option<PathBuf>,
 }
 
@@ -35,11 +33,6 @@ impl CoreFiles {
     pub fn locate(ws: &Workspace, assets: &Path, c: &Catalog) -> Result<Self> {
         let core = Core::from_id(c.core())?;
         let binary = core.binary(&ws.root, assets)?;
-        let is_concord = core.is_concord()
-            || binary
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| s.eq_ignore_ascii_case("concord"));
         let dir = if c.app["diffWorkDir"] == true && !c.current().is_empty() {
             child(
                 &ws.root,
@@ -68,9 +61,7 @@ impl CoreFiles {
         Ok(Self {
             binary,
             dir,
-            is_concord,
-            selections: if is_concord
-                && !c.current().is_empty()
+            selections: if !c.current().is_empty()
                 && c.control["profile"]["store-selected"] != false
             {
                 Some(child(
@@ -90,30 +81,6 @@ impl CoreFiles {
         self.dir.join("config.yaml")
     }
 
-    fn base_command(&self) -> Command {
-        let dir = dunce::simplified(&self.dir);
-        let mut command = Command::new(&self.binary);
-        command
-            .current_dir(dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        #[cfg(windows)]
-        command.creation_flags(0x08000000);
-        command
-    }
-
-    fn command(&self) -> Command {
-        // Mihomo joins GeoIP and cache names with '/'. Windows rejects that
-        // separator under the \\?\ prefix returned by canonicalize(). Keep
-        // canonical paths inside the workspace for transaction paths.
-        let dir = dunce::simplified(&self.dir);
-        let mut command = self.base_command();
-        command.arg("-d").arg(dir);
-        command
-    }
-
     pub async fn check(&self, config: &Value) -> Result<String> {
         self.check_with(config, None).await
     }
@@ -130,47 +97,38 @@ impl CoreFiles {
             .tempfile_in(&self.dir)?;
         pending.write_all(text.as_bytes())?;
         let path = pending.into_temp_path();
-        if self.is_concord {
-            let dir = dunce::simplified(&self.dir);
-            let check_path = dunce::simplified(&path);
-            let result = timeout(Duration::from_secs(30), async {
-                let check_res = if let Some(process) = running
-                    && process.files.binary == self.binary
-                    && process.files.dir == self.dir
-                    && let Some(rpc) = &mut process.rpc
-                    && rpc.supports("config.validate")
-                {
-                    Self::validate(rpc, check_path).await
+        let dir = dunce::simplified(&self.dir);
+        let check_path = dunce::simplified(&path);
+        let result = timeout(Duration::from_secs(30), async {
+            let check_res = if let Some(process) = running
+                && process.files.binary == self.binary
+                && process.files.dir == self.dir
+                && process.rpc.supports("config.validate")
+            {
+                Self::validate(&mut process.rpc, check_path).await
+            } else {
+                let (mut child, mut rpc) =
+                    concord::ConcordRpc::spawn(&self.binary, &self.dir, false).await?;
+                rpc.call("core.init", json!({"home":dir})).await?;
+                let result = Self::validate(&mut rpc, check_path).await;
+                drop(rpc);
+                let _ = child.kill().await;
+                result
+            };
+            check_res.map_err(|err| {
+                let msg = err.to_string();
+                if msg.starts_with("内核检查失败") {
+                    err
+                } else if let Some(reason) = diagnostic::diagnostic(&msg) {
+                    anyhow::anyhow!("内核检查失败，{reason}")
                 } else {
-                    let (mut child, mut rpc) =
-                        concord::ConcordRpc::spawn(&self.binary, &self.dir, false).await?;
-                    rpc.call("core.init", json!({"home":dir})).await?;
-                    let result = Self::validate(&mut rpc, check_path).await;
-                    drop(rpc);
-                    let _ = child.kill().await;
-                    result
-                };
-                check_res.map_err(|err| {
-                    let msg = err.to_string();
-                    if msg.starts_with("内核检查失败") {
-                        err
-                    } else if let Some(reason) = diagnostic::diagnostic(&msg) {
-                        anyhow::anyhow!("内核检查失败，{reason}")
-                    } else {
-                        err
-                    }
-                })
+                    err
+                }
             })
-            .await
-            .context("内核检查超时，请确认规则文件与网络可用")?;
-            result?;
-            return Ok(text);
-        }
-        let mut command = self.command();
-        command.args(["-t", "-f"]).arg(dunce::simplified(&path));
-        timeout(Duration::from_secs(30), diagnostic::check(command))
-            .await
-            .context("内核检查超时，请确认规则文件与网络可用")??;
+        })
+        .await
+        .context("内核检查超时，请确认规则文件与网络可用")?;
+        result?;
         Ok(text)
     }
 
@@ -260,7 +218,7 @@ impl CoreFiles {
 
 pub struct Process {
     child: Child,
-    rpc: Option<concord::ConcordRpc>,
+    rpc: concord::ConcordRpc,
     #[cfg(target_os = "macos")]
     output: Option<CoreOutput>,
     pub api: Api,
@@ -270,8 +228,6 @@ pub struct Process {
     pub(super) mixed_ready: bool,
     pub(super) faults: Vec<Value>,
     pub(super) warnings: String,
-    #[cfg(unix)]
-    _socket_dir: Option<tempfile::TempDir>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -284,7 +240,7 @@ pub(super) enum MixedPort {
 
 impl Process {
     pub(super) fn patch_for(&self, next: &Value) -> Option<Value> {
-        let rpc = self.rpc.as_ref()?;
+        let rpc = &self.rpc;
         if !rpc.supports("config.patch") || !rpc.supports("config.general") {
             return None;
         }
@@ -298,7 +254,7 @@ impl Process {
         cfg: &Value,
         mixed: MixedPort,
     ) -> Result<()> {
-        let rpc = self.rpc.as_mut().context("内核不支持增量配置")?;
+        let rpc = &self.rpc;
         rpc.call("config.patch", patch.clone()).await?;
         let actual = rpc.call("config.general", json!({})).await?;
         for (key, value) in patch.as_object().unwrap() {
@@ -309,10 +265,9 @@ impl Process {
 
     pub(super) async fn save_selections(&mut self) -> Result<()> {
         if let Some(path) = &self.files.selections
-            && let Some(rpc) = &mut self.rpc
-            && rpc.supports("config.general")
+            && self.rpc.supports("config.general")
         {
-            let general = rpc.call("config.general", json!({})).await?;
+            let general = self.rpc.call("config.general", json!({})).await?;
             let selected = &general["selections"];
             ensure!(selected.is_object(), "无法读取内核选点");
             let data = serde_json::to_vec(selected)?;
@@ -329,14 +284,11 @@ impl Process {
     }
 
     async fn apply_files(&mut self) -> Result<()> {
-        if let Some(rpc) = &mut self.rpc {
-            let result = rpc
-                .call("config.apply", self.files.apply_params(rpc)?)
-                .await?;
-            self.warnings = super::diagnostics::warnings(&result);
-        } else {
-            self.api.reload(&self.files.config()).await?;
-        }
+        let result = self
+            .rpc
+            .call("config.apply", self.files.apply_params(&self.rpc)?)
+            .await?;
+        self.warnings = super::diagnostics::warnings(&result);
         Ok(())
     }
 
@@ -350,10 +302,12 @@ impl Process {
     }
 
     async fn refresh_faults(&mut self) -> Result<()> {
-        if let Some(rpc) = &mut self.rpc
-            && rpc.supports("engine.state")
-        {
-            let state = rpc.subscribe("engine.state", json!({})).await?.snapshot;
+        if self.rpc.supports("engine.state") {
+            let state = self
+                .rpc
+                .subscribe("engine.state", json!({}))
+                .await?
+                .snapshot;
             ensure!(state["state"] == "running", "内核尚未运行");
             let faults = crate::config::array(&state, "faults");
             #[cfg(target_os = "macos")]
@@ -382,9 +336,11 @@ impl Process {
         if mixed == MixedPort::RetryOnce
             && port != 0
             && self.faulty("mixed")
-            && let Some(rpc) = &mut self.rpc
+            && self.rpc.supports("config.patch")
         {
-            rpc.call("config.patch", json!({"mixedPort":port})).await?;
+            self.rpc
+                .call("config.patch", json!({"mixedPort":port}))
+                .await?;
             self.refresh_faults().await?;
         }
         let mut current: Value = self.api.get("/configs").await?;
@@ -476,77 +432,34 @@ impl Process {
         files: CoreFiles,
         #[cfg(target_os = "macos")] output: Option<CoreOutput>,
     ) -> Result<Self> {
-        #[cfg(unix)]
-        let mut dir = None;
         #[cfg(target_os = "macos")]
         let capture_output = output.is_some();
         #[cfg(not(target_os = "macos"))]
         let capture_output = false;
 
-        let mut warnings = String::new();
-        let (child, rpc, api) = if files.is_concord {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-            let addr = listener.local_addr()?;
-            drop(listener);
-            let secret = uuid::Uuid::new_v4().simple().to_string();
-            #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-            let (mut child, rpc) =
-                concord::ConcordRpc::spawn(&files.binary, &files.dir, capture_output).await?;
-            #[cfg(target_os = "macos")]
-            if let Some(log) = &output {
-                log.capture(child.stdout.take().unwrap(), "stdout");
-                log.capture(child.stderr.take().unwrap(), "stderr");
-            }
-            rpc.call(
-                "core.init",
-                json!({ "home": dunce::simplified(&files.dir) }),
-            )
-            .await?;
-            let mut params = files.apply_params(&rpc)?;
-            params["host"] = json!({"externalController":addr.to_string(),"secret":secret});
-            warnings = super::diagnostics::warnings(&rpc.call("config.apply", params).await?);
-            rpc.call("engine.start", json!({})).await?;
-            let mut api = Api::tcp(addr, secret);
-            api.rpc = Some(rpc.client.clone());
-            (child, Some(rpc), api)
-        } else {
-            #[cfg(unix)]
-            let path = {
-                use std::os::unix::fs::PermissionsExt;
-
-                let tmp = tempfile::Builder::new()
-                    .prefix("party-")
-                    .permissions(fs::Permissions::from_mode(0o700))
-                    .tempdir_in("/tmp")?;
-                let path = tmp.path().join("api.sock");
-                dir = Some(tmp);
-                path
-            };
-            #[cfg(windows)]
-            let path = PathBuf::from(format!(
-                r"\\.\pipe\ClashPartyNative-{}",
-                uuid::Uuid::new_v4()
-            ));
-            let mut cmd = files.command();
-            cmd.arg(if cfg!(windows) {
-                "-ext-ctl-pipe"
-            } else {
-                "-ext-ctl-unix"
-            })
-            .arg(&path);
-            #[cfg(target_os = "macos")]
-            if output.is_some() {
-                cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-            }
-            #[allow(unused_mut)]
-            let mut child = cmd.spawn().context("无法启动内核")?;
-            #[cfg(target_os = "macos")]
-            if let Some(log) = &output {
-                log.capture(child.stdout.take().unwrap(), "stdout");
-                log.capture(child.stderr.take().unwrap(), "stderr");
-            }
-            (child, None, Api::new(path))
-        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        drop(listener);
+        let secret = uuid::Uuid::new_v4().simple().to_string();
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let (mut child, rpc) =
+            concord::ConcordRpc::spawn(&files.binary, &files.dir, capture_output).await?;
+        #[cfg(target_os = "macos")]
+        if let Some(log) = &output {
+            log.capture(child.stdout.take().unwrap(), "stdout");
+            log.capture(child.stderr.take().unwrap(), "stderr");
+        }
+        rpc.call(
+            "core.init",
+            json!({ "home": dunce::simplified(&files.dir) }),
+        )
+        .await?;
+        let mut params = files.apply_params(&rpc)?;
+        params["host"] = json!({"externalController":addr.to_string(),"secret":secret});
+        let warnings = super::diagnostics::warnings(&rpc.call("config.apply", params).await?);
+        rpc.call("engine.start", json!({})).await?;
+        let mut api = Api::tcp(addr, secret);
+        api.rpc = Some(rpc.client.clone());
         let mut core = Self {
             child,
             rpc,
@@ -559,8 +472,6 @@ impl Process {
             mixed_ready: false,
             faults: Vec::new(),
             warnings,
-            #[cfg(unix)]
-            _socket_dir: dir,
         };
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut wait = Duration::from_millis(30);
@@ -602,16 +513,16 @@ impl Process {
         if self.child.try_wait()?.is_some() {
             return Ok(());
         }
-        if self.rpc.take().is_some()
-            && timeout(Duration::from_secs(3), self.child.wait())
-                .await
-                .is_ok()
+        drop(self.rpc);
+        if timeout(Duration::from_secs(3), self.child.wait())
+            .await
+            .is_ok()
         {
             return Ok(());
         }
         #[cfg(unix)]
         if let Some(id) = self.child.id() {
-            // Let Mihomo tear down its TUN routes and flush its cache first.
+            // Let Concord tear down its TUN routes and flush its cache first.
             // SAFETY: child has not been reaped, so its PID cannot be reused.
             unsafe {
                 libc::kill(id as libc::pid_t, libc::SIGTERM);

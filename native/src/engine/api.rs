@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     net::SocketAddr,
-    path::{Path, PathBuf},
+    path::PathBuf,
     pin::Pin,
     task::{Context as TaskContext, Poll},
     time::Duration,
@@ -589,16 +589,6 @@ impl Api {
 
     pub async fn patch(&self, patch: Value) -> Result<()> {
         self.request(Method::PATCH, "/configs", Some(patch)).await?;
-        Ok(())
-    }
-
-    pub async fn reload(&self, path: &Path) -> Result<()> {
-        self.request(
-            Method::PUT,
-            "/configs?force=true",
-            Some(json!({"path":dunce::simplified(path)})),
-        )
-        .await?;
         Ok(())
     }
 

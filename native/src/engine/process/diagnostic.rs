@@ -1,61 +1,3 @@
-//! Mihomo reports parser failures on stdout as well as stderr. A rule or a
-//! provider URL in its raw output can contain private subscription data.
-use anyhow::{Context, Result, bail};
-use std::process::Stdio;
-use tokio::{
-    io::{AsyncRead, AsyncReadExt},
-    process::Command,
-};
-
-async fn tail(mut input: impl AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
-    const LIMIT: usize = 16 * 1024;
-    let mut result = Vec::new();
-    let mut buf = [0; 4096];
-    loop {
-        let n = input.read(&mut buf).await?;
-        if n == 0 {
-            return Ok(result);
-        }
-        // Both pipes must drain even when a provider produces many warnings.
-        result.drain(..(result.len() + n).saturating_sub(LIMIT));
-        result.extend_from_slice(&buf[..n]);
-    }
-}
-
-pub(super) async fn check(mut command: Command) -> Result<()> {
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("无法运行内核，请检查文件权限和系统架构")?;
-    let stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
-    let (status, out, err) = tokio::try_join!(child.wait(), tail(stdout), tail(stderr))?;
-    if status.success() {
-        return Ok(());
-    }
-    let reason = [&err, &out].into_iter().find_map(|bytes| {
-        let text = String::from_utf8_lossy(bytes);
-        text.lines().rev().find_map(|line| {
-            if let Ok(json) = serde_json::from_str::<serde_json::Value>(line)
-                && let Some(err) = json.get("error").and_then(|v| v.as_str())
-            {
-                return diagnostic(err);
-            }
-            diagnostic(line)
-        })
-    });
-    if let Some(reason) = reason {
-        bail!("内核检查失败，{reason}");
-    }
-    match status.code().map(|n| n as u32) {
-        Some(0xc000001d) => bail!("内核使用了处理器不支持的指令，请换用兼容版内核"),
-        Some(code) if code >= 0x80000000 => bail!("内核检查进程异常退出，系统代码 0x{code:08X}"),
-        Some(code) => bail!("内核检查失败（退出码 {code}），请检查运行配置和内核版本"),
-        None => bail!("内核检查进程被系统终止"),
-    }
-}
-
 // Only emit known categories and numeric positions. Do not echo log text,
 // node names, paths, hosts or rule contents to the UI.
 pub(super) fn diagnostic(line: &str) -> Option<String> {
@@ -161,13 +103,5 @@ mod tests {
             assert!(msg.contains(hint) && !msg.contains("private"), "{msg}");
         }
         assert!(diagnostic("configuration file /private/file.yaml test failed").is_none());
-    }
-
-    #[tokio::test]
-    async fn output_is_bounded_and_retains_the_error() {
-        let mut log = vec![b'x'; 200_000];
-        log.extend_from_slice(b"\nrules[3] error");
-        let out = tail(&log[..]).await.unwrap();
-        assert!(out.len() <= 16 * 1024 && out.ends_with(b"rules[3] error"));
     }
 }

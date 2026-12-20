@@ -30,10 +30,6 @@ impl Core {
         "Concord"
     }
 
-    pub fn is_concord(self) -> bool {
-        true
-    }
-
     pub fn binary(self, _root: &Path, assets: &Path) -> Result<PathBuf> {
         let path =
             assets
