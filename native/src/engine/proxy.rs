@@ -149,7 +149,9 @@ impl Lease {
             platform::set(&Setting::Off, &[]).await?;
         }
         let bypass: &[&str] = if bypass.is_empty() { &default } else { &bypass };
+        let mut timing = super::timing::Timing::start();
         platform::set(&self.setting, bypass).await?;
+        timing.mark("proxy.apply");
         #[cfg(target_os = "macos")]
         platform::verify_state(&self.setting, true).await?;
         #[cfg(not(target_os = "macos"))]
@@ -157,14 +159,18 @@ impl Lease {
             platform::current().await? == self.setting,
             "系统未应用代理设置"
         );
+        timing.mark("proxy.confirm");
         Ok(())
     }
 
     pub async fn release(&self) -> Result<()> {
+        let mut timing = super::timing::Timing::start();
         if platform::current().await? == self.setting {
             platform::set(&Setting::Off, &[]).await?;
+            timing.mark("proxy.release");
             #[cfg(target_os = "macos")]
             platform::verify_state(&self.setting, false).await?;
+            timing.mark("proxy.restore");
         }
         Ok(())
     }

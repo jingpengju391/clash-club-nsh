@@ -19,6 +19,7 @@ mod proxy;
 pub mod rules;
 pub mod service;
 mod streams;
+mod timing;
 pub mod tools;
 pub mod update;
 pub mod usage;
