@@ -147,9 +147,10 @@ function macInstaller(staging, app, output, manifest) {
   for (const name of ['preinstall', 'postinstall']) {
     copy(join(native, 'macos', 'pkg', name), join(scripts, name), true)
   }
-  // Monterey has no SMAppService. Its installer uses a sealed copy from the
-  // package scripts, never an executable found under a mutable application path.
-  if (process.arch === 'x64' && identity !== '-') {
+  // A LaunchDaemon inside an app must be notarized on Ventura and later. Keep
+  // one sealed root network daemon in the PKG as a fallback for signed local
+  // builds and for Monterey, never an executable found under a mutable path.
+  if (identity !== '-') {
     const label = 'org.clash.club.network'
     const plist = join(scripts, label + '.plist')
     const contents = join(app, 'Contents')

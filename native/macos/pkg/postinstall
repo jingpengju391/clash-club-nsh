@@ -8,13 +8,13 @@ plist=/Library/LaunchDaemons/$name.plist
 scripts=$(/usr/bin/dirname "$0")
 major=$(/usr/bin/sw_vers -productVersion | /usr/bin/cut -d. -f1)
 
-# Only touch the private Monterey installation. SMAppService owns the bundled
-# daemon on Ventura and later, even when upgrading a Monterey installation.
-if [ "$major" -ge 13 ] && [ ! -e "$plist" ]; then exit 0; fi
-if [ "$major" -eq 12 ]; then
-    [ -f "$scripts/$name" ] || exit 0
-    /usr/bin/codesign --verify --strict -R='anchor apple generic and identifier "org.clash.club.network"' "$scripts/$name"
-fi
+# Keep one sealed root network daemon for signed local builds and Monterey.
+# Ventura and later can use SMAppService with a notarized release, while this
+# fallback keeps development and internal packages functional without adding a
+# second helper.
+[ "$major" -ge 12 ] || exit 0
+[ -f "$scripts/$name" ] || exit 0
+/usr/bin/codesign --verify --strict -R='anchor apple generic and identifier "org.clash.club.network"' "$scripts/$name"
 for file in /Library/PrivilegedHelperTools /Library/LaunchDaemons "$bin" "$plist"; do
     [ ! -L "$file" ] || exit 1
     if [ -e "$file" ]; then
@@ -22,15 +22,14 @@ for file in /Library/PrivilegedHelperTools /Library/LaunchDaemons "$bin" "$plist
         [ "$((0$(/usr/bin/stat -f %Lp "$file") & 022))" = 0 ] || exit 1
     fi
 done
+if /bin/launchctl print "system/$name" >/dev/null 2>&1; then
+    /bin/launchctl bootout "system/$name"
+fi
 if [ -f "$plist" ]; then
     [ "$(/usr/bin/plutil -extract Label raw "$plist")" = "$name" ] || exit 1
     [ "$(/usr/bin/plutil -extract Program raw "$plist")" = "$bin" ] || exit 1
-    if /bin/launchctl print "system/$name" >/dev/null 2>&1; then
-        /bin/launchctl bootout "system/$name"
-    fi
-    /bin/rm -f "$plist" "$bin"
 fi
-[ "$major" -eq 12 ] || exit 0
+/bin/rm -f "$plist" "$bin"
 /bin/mkdir -p /Library/PrivilegedHelperTools /Library/LaunchDaemons
 /usr/bin/install -o root -g wheel -m 0555 "$scripts/$name" "$bin"
 /usr/bin/install -o root -g wheel -m 0644 "$scripts/$name.plist" "$plist"

@@ -56,8 +56,8 @@
 ### macOS 安装与权限
 
 1. 双击对应架构的 `.pkg`，按 macOS 安装器提示授权。若原生版正在运行，请按提示允许退出，系统代理和内核会暂时停止。安装脚本最多等待 15 秒，若目标应用或内置 Concord 仍在运行，会中止安装。此时请从托盘选择「退出 Clash Club」后重试。无人值守安装前请先退出原生版。安装完成后从「应用程序」重新打开 `Clash Club.app`。
-2. **macOS 13 及以上**首次使用系统代理或虚拟网卡时，应用通过 `SMAppService` 注册随包的网络服务。如提示需要批准，打开「系统设置 → 通用 → 登录项与扩展」，允许 Clash Club 在后台运行，再回到应用重试。
-3. **macOS 12（Intel）**由安装器将已签名的专用服务安装到 `/Library/PrivilegedHelperTools/org.clash.club.network` 并通过 launchd 加载。升级到 macOS 13 及以上后，请重新安装新版 PKG，以清理旧的专用服务。安装器不会移除其他客户端使用的共享助手。
+2. **已签名的 PKG**会把网络服务的密封副本安装到 `/Library/PrivilegedHelperTools/org.clash.club.network`，并由 launchd 加载。这个路径适用于当前支持的 macOS 架构，也避免应用内 LaunchDaemon 依赖 `SMAppService` 的后台项目批准。安装器不会移除其他客户端使用的共享助手。
+3. 如果直接运行未通过 PKG 安装的应用，或使用 ad-hoc 包，系统代理和虚拟网卡无法完成网络服务的签名校验。请使用带有受信 Apple 签名的 PKG 重新安装。对于没有密封 fallback 的公证发行包，首次使用时仍可能由 `SMAppService` 要求在「系统设置 → 通用 → 登录项与扩展」中允许 Clash Club 在后台运行。
 
 主程序 `clash-club` 和内核 `concord` 都以当前用户身份运行。需要修改系统网络设置时，launchd 按需启动第三个进程 `club-network`。它通过 XPC 校验调用方，代为设置代理、创建 utun 设备并管理路由和 DNS。Concord 接收设备文件描述符并处理流量。两个开关都关闭且清理完成后，服务空闲约 15 秒退出。
 

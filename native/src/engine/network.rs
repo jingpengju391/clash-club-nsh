@@ -36,6 +36,7 @@ pub(super) async fn ensure_service(interactive: bool) -> Result<()> {
         0 => Ok(()),
         1 => bail!("请在系统设置 → 通用 → 登录项与扩展中允许 Clash Club 在后台运行，再重试"),
         2 => bail!("未找到签名的网络服务，请使用 Clash Club 安装包重新安装"),
+        4 => bail!("当前安装包无法注册 macOS 网络服务，请使用已签名并公证的 Clash Club 安装包"),
         _ => bail!("无法注册 Clash Club 网络服务，请检查应用签名和后台项目权限"),
     }
 }
