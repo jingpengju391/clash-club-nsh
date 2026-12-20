@@ -340,7 +340,7 @@ impl Service {
                             self.record_error(e).await;
                         }
                 }
-                batch=async{self.proxy_watch.as_mut().unwrap().feed.next().await},if self.proxy_watch.is_some()=>{
+                batch=async{self.proxy_watch.as_mut().unwrap().next().await},if self.proxy_watch.is_some()=>{
                     let result=self.proxy_watch.as_mut().unwrap().apply(batch).await;
                     if result.is_ok(){self.publish_proxies().await;}
                     else {self.refresh_after_change("代理组订阅已中断").await;}
@@ -402,25 +402,28 @@ impl Service {
                 self.refresh_after_change("已重新同步内核状态").await;
             }
             Signal::Events(batch) => {
-                let changed = batch
-                    .selections
-                    .iter()
-                    .any(|(seq, _, _)| *seq > process.selection_seq);
-                if changed {
-                    process.save_selections().await?;
-                    process.selection_seq = batch
-                        .selections
-                        .iter()
-                        .map(|(seq, _, _)| *seq)
-                        .max()
-                        .unwrap();
+                let mut changed = false;
+                let mut missing = false;
+                for (seq, group, name) in &batch.selections {
+                    if *seq > process.selection_seq {
+                        if !changed {
+                            process.save_selections().await?;
+                        }
+                        process.selection_seq = *seq;
+                        changed = true;
+                        if let Some(watch) = self.proxy_watch.as_mut() {
+                            missing |= !watch.selected(group, name, false);
+                        }
+                    }
                 }
                 if self.page == Some(Page::Providers) && !batch.providers.is_empty() {
                     self.refresh_after_change("外部资源已变更").await;
                     let failures = batch.providers.values().filter(|failed| **failed).count();
                     ensure!(failures == 0, "{failures} 个外部资源更新失败");
-                } else if changed && self.proxy_watch.is_some() {
+                } else if missing {
                     self.refresh_after_change("选点已变更").await;
+                } else if changed {
+                    self.publish_proxies().await;
                 }
             }
         }
@@ -1056,6 +1059,39 @@ impl Service {
         }
     }
 
+    async fn select_proxy(&mut self, group: &str, name: &str) -> Result<()> {
+        let selection = if name.is_empty() {
+            self.api()?.unfix(group).await?
+        } else {
+            self.api()?.select(group, name).await?
+        };
+        // Pinning the current automatic choice changes intent even without a route change.
+        let process = self.process.as_mut().unwrap();
+        let saved = process.save_selections().await;
+        if saved.is_ok() {
+            process.selection_seq = selection.seq;
+        }
+        if selection.changed
+            && !name.is_empty()
+            && let Err(error) = self.close_previous(group).await
+        {
+            self.emit(Event::Failure(format!(
+                "已切换节点，但无法关闭旧连接。{error:#}"
+            )))
+            .await;
+        }
+        if self
+            .proxy_watch
+            .as_mut()
+            .is_some_and(|watch| watch.selected(group, name, selection.changed))
+        {
+            self.publish_proxies().await;
+        } else if self.page == Some(Page::Proxies) || self.show_routes {
+            self.refresh_after_change("选点已变更").await;
+        }
+        saved.context("选点已生效，但未能保存到本地")
+    }
+
     async fn close_previous(&self, group: &str) -> Result<()> {
         if self.catalog.app["autoCloseConnection"] != true {
             return Ok(());
@@ -1645,29 +1681,8 @@ impl Service {
             RefreshItem(kind, id) => {
                 self.fetch(kind, self.catalog.item(kind, &id)?.clone(), false, ticket)?
             }
-            SelectProxy(group, name) => {
-                let selection = self.api()?.select(&group, &name).await?;
-                // Pinning the current automatic choice changes intent even without a route change.
-                let process = self.process.as_mut().unwrap();
-                process.save_selections().await?;
-                process.selection_seq = selection.seq;
-                if selection.changed
-                    && let Err(error) = self.close_previous(&group).await
-                {
-                    self.emit(Event::Failure(format!(
-                        "已切换节点，但无法关闭旧连接。{error:#}"
-                    )))
-                    .await;
-                }
-                self.refresh_after_change("已切换节点").await;
-            }
-            Unfix(group) => {
-                let selection = self.api()?.unfix(&group).await?;
-                let process = self.process.as_mut().unwrap();
-                process.save_selections().await?;
-                process.selection_seq = selection.seq;
-                self.refresh_after_change("已取消固定节点").await;
-            }
+            SelectProxy(group, name) => self.select_proxy(&group, &name).await?,
+            Unfix(group) => self.select_proxy(&group, "").await?,
             Delay(names) => self.delay(names)?,
             Close(id) => self.api()?.close(id.as_deref()).await?,
             ToggleRule(i, disabled) => {
@@ -1832,6 +1847,59 @@ fn merge_settings(to: &mut Value, patch: Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires prepared Concord sidecar"]
+    async fn loopback_selection_keeps_watch_and_pins_without_delta() -> Result<()> {
+        use crate::engine::loopback::start;
+        let tmp = tempfile::tempdir()?;
+        let (core, _) = start(
+            tmp.path(),
+            json!({
+                "proxy-groups":[{"name":"A","type":"select","proxies":["DIRECT","REJECT"]},
+                                {"name":"Smart","type":"smart","proxies":["DIRECT","REJECT"],
+                                 "url":"http://127.0.0.1:1","interval":0}],
+                "rules":["MATCH,DIRECT"]
+            }),
+        )
+        .await?;
+        let ws = Workspace::open(tmp.path().to_owned())?;
+        let (tx, _events) = mpsc::channel(48);
+        let (client, _) = Client::capture();
+        let mut s = Service::new(ws, storage::assets()?, tx, client.views.subscribe())?;
+        s.process = Some(core);
+        s.view(Some(Page::Proxies), false).await?;
+        let id = s.proxy_watch.as_ref().unwrap().subscription_id();
+        for name in ["DIRECT", "DIRECT", "", ""] {
+            s.select_proxy("Smart", name).await?;
+            let watch = s.proxy_watch.as_ref().unwrap();
+            assert_eq!(watch.subscription_id(), id);
+            assert_eq!(watch.current.proxies["Smart"].fixed.as_deref(), Some(name));
+        }
+        s.select_proxy("A", "REJECT").await?;
+        let watch = s.proxy_watch.as_mut().unwrap();
+        assert_eq!(watch.subscription_id(), id);
+        assert_eq!(watch.current.proxies["A"].now, "REJECT");
+        let rows = watch.next().await;
+        watch.apply(rows).await?;
+        assert_eq!(watch.current.proxies["A"].now, "REJECT");
+        // A controller selection is delivered independently of the UI request path.
+        s.api()?.select("Smart", "DIRECT").await?;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while s.proxy_watch.as_ref().unwrap().current.proxies["Smart"]
+                .fixed
+                .as_deref()
+                != Some("DIRECT")
+            {
+                let signal = s.process.as_mut().unwrap().next_signal().await;
+                s.core_signal(signal, &mut None).await?;
+            }
+            anyhow::Ok(())
+        })
+        .await??;
+        assert_eq!(s.proxy_watch.as_ref().unwrap().subscription_id(), id);
+        s.stop().await
+    }
 
     #[tokio::test]
     #[ignore = "requires prepared Concord sidecar"]

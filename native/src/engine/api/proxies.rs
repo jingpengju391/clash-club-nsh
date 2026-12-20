@@ -3,7 +3,8 @@ use crate::engine::process::rpc::{Rpc, Subscription};
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use tokio::time::{Instant, timeout_at};
 
 #[derive(Debug, Deserialize)]
 pub struct Selection {
@@ -78,7 +79,8 @@ impl Proxies {
 pub(crate) struct ProxyWatch {
     rpc: Rpc,
     route_mode: Option<String>,
-    pub feed: Subscription,
+    feed: Subscription,
+    awaiting: HashMap<String, (String, Instant)>,
     pub current: Arc<Proxies>,
 }
 
@@ -96,8 +98,55 @@ impl ProxyWatch {
             rpc: rpc.clone(),
             route_mode: route_mode.map(str::to_owned),
             feed,
+            awaiting: HashMap::new(),
             current: Arc::new(current),
         })
+    }
+
+    // A successful select acknowledges the intent immediately. An unchanged
+    // route may never produce a proxy delta, even when a pin was added/removed.
+    pub fn selected(&mut self, group: &str, target: &str, changed: bool) -> bool {
+        let Some(item) = self.current.proxies.get(group) else {
+            return false;
+        };
+        if !target.is_empty() && !item.all.iter().any(|m| m == target) {
+            return false;
+        }
+        if changed || self.awaiting.contains_key(group) {
+            self.awaiting.insert(
+                group.to_owned(),
+                (target.to_owned(), Instant::now() + Duration::from_secs(2)),
+            );
+        }
+        if (!target.is_empty() && item.now != target)
+            || item.fixed.as_ref().is_some_and(|v| v != target)
+        {
+            let item = Arc::make_mut(&mut self.current)
+                .proxies
+                .get_mut(group)
+                .unwrap();
+            if let Some(fixed) = &mut item.fixed {
+                target.clone_into(fixed);
+            }
+            if !target.is_empty() {
+                target.clone_into(&mut item.now);
+            }
+        }
+        true
+    }
+
+    pub async fn next(&mut self) -> Result<Vec<Value>> {
+        match self.awaiting.values().map(|(_, deadline)| *deadline).min() {
+            None => self.feed.next().await,
+            Some(deadline) => timeout_at(deadline, self.feed.next())
+                .await
+                .map_err(|_| anyhow::anyhow!("等待代理组变更超时"))?,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn subscription_id(&self) -> u64 {
+        self.feed.id()
     }
 
     pub async fn apply(&mut self, rows: Result<Vec<Value>>) -> Result<()> {
@@ -105,7 +154,17 @@ impl ProxyWatch {
         let current = Arc::make_mut(&mut self.current);
         let mut changed = Vec::new();
         for row in rows {
-            current.merge(row, self.route_mode.is_none().then_some(&mut changed))?;
+            current.merge(row, Some(&mut changed))?;
+        }
+        for group in &changed {
+            if let Some((expected, _)) = self.awaiting.get(group)
+                && current
+                    .proxies
+                    .get(group)
+                    .is_some_and(|p| p.fixed.as_deref().unwrap_or(&p.now) == expected)
+            {
+                self.awaiting.remove(group);
+            }
         }
         if let Some(mode) = &self.route_mode {
             current.route_states(&self.rpc, mode).await?;
@@ -229,7 +288,7 @@ mod tests {
         api.select("A", "REJECT").await?;
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             while watch.current.proxies["A"].now != "REJECT" {
-                let rows = watch.feed.next().await;
+                let rows = watch.next().await;
                 watch.apply(rows).await?;
             }
             anyhow::Ok(())

@@ -69,6 +69,11 @@ pub struct Subscription {
 }
 
 impl Subscription {
+    #[cfg(test)]
+    pub(crate) fn id(&self) -> u64 {
+        self.sub
+    }
+
     pub async fn next(&mut self) -> Result<Vec<Value>> {
         let mut event = self.events.recv().await.context("内核订阅中断")?;
         self.seq += 1;
