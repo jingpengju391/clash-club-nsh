@@ -373,8 +373,12 @@ impl Service {
                 }
                 batch=async{self.proxy_watch.as_mut().unwrap().next().await},if self.proxy_watch.is_some()=>{
                     let result=self.proxy_watch.as_mut().unwrap().apply(batch).await;
-                    if result.is_ok(){self.publish_proxies().await;}
-                    else {self.refresh_after_change("代理组订阅已中断").await;}
+                    match result {
+                        Ok(None)=>self.publish_proxies().await,
+                        Ok(Some(changes)) if !changes.is_empty()=>self.emit(Event::DelayBatch(changes)).await,
+                        Ok(Some(_))=>{},
+                        Err(_)=>self.refresh_after_change("代理组订阅已中断").await,
+                    }
                 }
                 Some(sample)=self.sample_rx.recv()=>self.sample(sample).await,
                 batch=async{self.live.as_mut().unwrap().next().await},if self.live.is_some()=>{
@@ -1084,6 +1088,7 @@ impl Service {
             Some(page @ (Page::Overview | Page::Proxies))
                 if self.show_routes || page == Page::Proxies =>
             {
+                self.emit(Event::ResetDelays).await;
                 let route_mode =
                     (page == Page::Overview).then(|| string(&self.catalog.control, "mode"));
                 if route_mode != Some("direct")

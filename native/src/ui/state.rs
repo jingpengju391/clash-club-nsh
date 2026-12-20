@@ -622,6 +622,13 @@ impl State {
                 }
             }
             Event::Proxies(groups) => {
+                if self
+                    .delays
+                    .with_untracked(|d| d.keys().any(|n| !groups.proxies.contains_key(n)))
+                {
+                    self.delays
+                        .update(|d| d.retain(|n, _| groups.proxies.contains_key(n)));
+                }
                 let names = groups.visible_groups(self.show_hidden.get_untracked());
                 self.counts.update(|counts| counts.0 = Some(names.len()));
                 if self.expanded.with_untracked(Option::is_none)
@@ -644,9 +651,22 @@ impl State {
                 self.rules.set(rules);
             }
             Event::Providers(providers) => self.providers.set(providers),
-            Event::Delay(name, ms) => self.delays.update(|d| {
-                d.insert(name, ms);
-            }),
+            Event::Delay(name, ms) => {
+                if self.delays.with_untracked(|d| d.get(&name) != Some(&ms)) {
+                    self.delays.update(|d| {
+                        d.insert(name, ms);
+                    });
+                }
+            }
+            Event::DelayBatch(changes) => {
+                if self
+                    .delays
+                    .with_untracked(|d| changes.iter().any(|(n, ms)| d.get(n) != Some(ms)))
+                {
+                    self.delays.update(|d| d.extend(changes));
+                }
+            }
+            Event::ResetDelays => self.delays.set(HashMap::new()),
             Event::DelaysDone => self.testing.set(false),
             Event::Usage(report) => self.report.set(report),
             Event::DnsResult(text) => self.dns_result.set(text),

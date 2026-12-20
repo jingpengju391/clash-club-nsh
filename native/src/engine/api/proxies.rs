@@ -76,16 +76,29 @@ impl Proxies {
     }
 }
 
+pub(crate) enum Update {
+    Topology(Vec<Value>),
+    Events(Vec<Value>),
+}
+
 pub(crate) struct ProxyWatch {
     rpc: Rpc,
     route_mode: Option<String>,
     feed: Subscription,
+    delays: Option<Subscription>,
     awaiting: HashMap<String, (String, Instant)>,
     pub current: Arc<Proxies>,
 }
 
 impl ProxyWatch {
     pub async fn open(rpc: &Rpc, route_mode: Option<&str>) -> Result<Self> {
+        let delays = if rpc.supports("events.watch") {
+            rpc.subscribe("events.watch", json!({"delays":true,"maxBatchMs":200}))
+                .await
+                .ok()
+        } else {
+            None
+        };
         let mut feed = rpc.subscribe("proxy.watch", json!({})).await?;
         let mut current = Proxies::default();
         current.merge(feed.snapshot.take(), None)?;
@@ -98,6 +111,7 @@ impl ProxyWatch {
             rpc: rpc.clone(),
             route_mode: route_mode.map(str::to_owned),
             feed,
+            delays,
             awaiting: HashMap::new(),
             current: Arc::new(current),
         })
@@ -135,13 +149,46 @@ impl ProxyWatch {
         true
     }
 
-    pub async fn next(&mut self) -> Result<Vec<Value>> {
-        match self.awaiting.values().map(|(_, deadline)| *deadline).min() {
-            None => self.feed.next().await,
-            Some(deadline) => timeout_at(deadline, self.feed.next())
+    pub async fn next(&mut self) -> Result<Update> {
+        let deadline = self.awaiting.values().map(|(_, deadline)| *deadline).min();
+        let receive = async {
+            tokio::select! {
+                rows=self.feed.next()=>rows.map(Update::Topology),
+                rows=async{self.delays.as_mut().unwrap().next().await},if self.delays.is_some()=>rows.map(Update::Events)
+            }
+        };
+        match deadline {
+            None => receive.await,
+            Some(deadline) => timeout_at(deadline, receive)
                 .await
                 .map_err(|_| anyhow::anyhow!("等待代理组变更超时"))?,
         }
+    }
+
+    // delay.value is the just-recorded global sample. Never keep the URL
+    // or clone the entire topology for a latency-only update.
+    fn delays(&self, rows: Vec<Value>) -> HashMap<String, u32> {
+        let visible = self.route_mode.as_ref().map(|mode| {
+            self.current
+                .route_choices(mode)
+                .map(|(_, choices)| choices)
+                .unwrap_or_default()
+        });
+        let mut changes = HashMap::new();
+        for mut row in rows {
+            if row["type"] != "delay" {
+                continue;
+            }
+            if let (Some(value), Value::String(name)) = (row["value"].as_i64(), row["name"].take())
+                && self.current.proxies.contains_key(&name)
+                && visible
+                    .as_ref()
+                    .is_none_or(|choices| choices.contains(&&name))
+            {
+                changes.insert(name, u32::try_from(value).unwrap_or_default());
+            }
+        }
+        changes
     }
 
     #[cfg(test)]
@@ -149,8 +196,11 @@ impl ProxyWatch {
         self.feed.id()
     }
 
-    pub async fn apply(&mut self, rows: Result<Vec<Value>>) -> Result<()> {
-        let rows = rows?;
+    pub async fn apply(&mut self, rows: Result<Update>) -> Result<Option<HashMap<String, u32>>> {
+        let rows = match rows? {
+            Update::Topology(rows) => rows,
+            Update::Events(rows) => return Ok(Some(self.delays(rows))),
+        };
         let current = Arc::make_mut(&mut self.current);
         let mut changed = Vec::new();
         for row in rows {
@@ -171,7 +221,7 @@ impl ProxyWatch {
         } else if !changed.is_empty() {
             current.states(&self.rpc, json!({"names":changed})).await?;
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -245,6 +295,71 @@ mod tests {
                 Some("")
             );
         }
+        core.stop().await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires bundled Concord"]
+    async fn loopback_proxy_health_updates_latency_without_reloading_groups() -> Result<()> {
+        use crate::engine::process::Signal;
+        let dir = tempfile::tempdir()?;
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work)?;
+        std::fs::write(
+            work.join("nodes.yaml"),
+            "proxies: [{name: local, type: http, server: 127.0.0.1, port: 1}]",
+        )?;
+        let (mut core,_)=start(dir.path(),json!({
+            "proxy-providers":{"test":{"type":"file","path":"./nodes.yaml","health-check":{"enable":false,"url":"http://127.0.0.1:1"}}},
+            "proxy-groups":[{"name":"A","type":"select","proxies":["DIRECT","REJECT"],"use":["test"]}],
+            "rules":["MATCH,DIRECT"]
+        })).await?;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Signal::Events(changes) = core.next_signal().await
+                    && !changes.providers.is_empty()
+                {
+                    break;
+                }
+            }
+        })
+        .await?;
+        let rpc = core.api.ipc()?;
+        let mut watch = ProxyWatch::open(rpc, None).await?;
+        let first = watch.current.clone();
+        let id = watch.subscription_id();
+        rpc.call("provider.healthCheck", json!({"name":"test"}))
+            .await?;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let batch = watch.next().await;
+                if let Some(changes) = watch.apply(batch).await?
+                    && changes.get("local") == Some(&0)
+                {
+                    break;
+                }
+            }
+            anyhow::Ok(())
+        })
+        .await??;
+        assert_eq!(watch.subscription_id(), id);
+        assert!(Arc::ptr_eq(&watch.current, &first));
+        let synthetic = vec![
+            json!({"type":"delay","name":"DIRECT","value":42}),
+            json!({"type":"delay","name":"DIRECT","value":28}),
+            json!({"type":"delay","name":"missing","value":24}),
+            json!({"type":"stateChanged"}),
+        ];
+        assert_eq!(
+            watch.delays(synthetic),
+            HashMap::from([("DIRECT".into(), 28)])
+        );
+        let direct = ProxyWatch::open(rpc, Some("direct")).await?;
+        assert!(
+            direct
+                .delays(vec![json!({"type":"delay","name":"DIRECT","value":6})])
+                .is_empty()
+        );
         core.stop().await
     }
 

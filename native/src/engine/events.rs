@@ -220,6 +220,8 @@ pub enum Event {
     Log(Log),
     LogHistory(VecDeque<Log>),
     Delay(String, u32),
+    DelayBatch(std::collections::HashMap<String, u32>),
+    ResetDelays,
     DelaysDone,
     Usage(Arc<Report>),
     Insights(Option<Arc<super::usage::insights::Insights>>),
