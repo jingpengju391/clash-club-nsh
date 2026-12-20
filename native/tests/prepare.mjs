@@ -96,7 +96,7 @@ test('native setup needs no JS packages and preserves existing assets on failure
     ['sidecar', cores]
   ]) {
     const path = join(dir, 'extra', folder)
-    assert.deepEqual(readdirSync(path).sort(), names.sort())
+    assert.deepEqual(readdirSync(path).sort(), [...names].sort())
     for (const name of names) assert.equal(readFileSync(join(path, name), 'utf8'), payload)
   }
   assert(!readdirSync(dir).includes('node_modules'))
@@ -118,7 +118,7 @@ test('native setup needs no JS packages and preserves existing assets on failure
 
   binary = Buffer.from('corrupt binary')
   await assert.rejects(import(entry + '?corrupt'), /SHA-256 mismatch for concord-/)
-  assert.deepEqual(readdirSync('extra/sidecar'), cores)
+  assert.deepEqual(readdirSync('extra/sidecar').sort(), [...cores].sort())
   assert.equal(readFileSync(join('extra/sidecar', targetFile), 'utf8'), payload)
 
   delete asset.sha256
