@@ -3,7 +3,11 @@
 use super::{live::Live, process::Process, usage::Recorder};
 use crate::config::{array, string};
 use serde_json::Value;
-use std::fmt::Write;
+use std::{
+    collections::{HashMap, VecDeque},
+    fmt::Write,
+    time::{Duration, Instant},
+};
 
 pub fn warnings(reply: &Value) -> String {
     let mut counts = std::collections::BTreeMap::new();
@@ -98,6 +102,82 @@ pub fn core(p: &Process, v: &Value, live: Option<&Live>, db: Option<&Recorder>) 
     lines
 }
 
+const DNS_TTL: Duration = Duration::from_secs(60);
+const DNS_CAPACITY: usize = 1024;
+
+#[derive(Default, Clone)]
+pub struct DnsBatch(VecDeque<(u64, Instant, String)>);
+
+impl DnsBatch {
+    pub fn push(&mut self, row: &Value) {
+        let Some(id) = row["id"].as_u64().filter(|id| *id != 0) else {
+            return;
+        };
+        if self.0.len() == DNS_CAPACITY {
+            self.0.pop_front();
+        }
+        self.0.push_back((id, Instant::now(), dns(row)));
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct DnsIndex {
+    order: VecDeque<(u64, Instant)>,
+    by_id: HashMap<u64, String>,
+}
+
+impl DnsIndex {
+    fn evict(&mut self) {
+        if let Some((id, _)) = self.order.pop_front() {
+            self.by_id.remove(&id);
+        }
+    }
+
+    pub fn stale(&self) -> bool {
+        self.order
+            .front()
+            .is_some_and(|(_, t)| t.elapsed() >= DNS_TTL)
+    }
+
+    pub fn expire(&mut self) {
+        while self.stale() {
+            self.evict();
+        }
+    }
+
+    pub fn extend(&mut self, batch: DnsBatch) {
+        self.expire();
+        for (id, t, text) in batch.0 {
+            if t.elapsed() >= DNS_TTL || self.by_id.contains_key(&id) {
+                continue;
+            }
+            if self.order.len() == DNS_CAPACITY {
+                self.evict();
+            }
+            self.order.push_back((id, t));
+            self.by_id.insert(id, text);
+        }
+    }
+
+    pub fn recent(&self) -> String {
+        self.order
+            .iter()
+            .rev()
+            .take(5)
+            .filter_map(|(id, _)| self.by_id.get(id).map(String::as_str))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct Phases {
     rule: Option<u64>,
@@ -106,6 +186,7 @@ pub struct Phases {
 }
 pub fn connection(v: &Value) -> Phases {
     let t = &v["timing"];
+    let ids = array(v, "dnsQueries");
     let elapsed = |from: &str, to: &str| t[to].as_u64()?.checked_sub(t[from].as_u64()?);
     Phases {
         rule: v["ruleIndex"].as_u64(),
@@ -115,15 +196,14 @@ pub fn connection(v: &Value) -> Phases {
             elapsed("connected", "tls"),
             elapsed("dialStart", "dialEnd"),
         ],
-        queries: array(v, "dnsQueries")
+        queries: ids[ids.len().saturating_sub(64)..]
             .iter()
             .filter_map(Value::as_u64)
-            .take(8)
             .collect(),
     }
 }
 impl Phases {
-    pub fn append(&self, out: &mut String, dns: Option<&(u64, String)>) {
+    pub fn append(&self, out: &mut String, dns: &DnsIndex) {
         if let Some(index) = self.rule {
             let _ = write!(out, "\n规则序号    {}", index.saturating_add(1));
         }
@@ -140,10 +220,10 @@ impl Phases {
             for id in &self.queries {
                 let _ = write!(out, " #{id}");
             }
-            if let Some((id, line)) = dns
-                && self.queries.contains(id)
-            {
-                let _ = write!(out, "\n查询详情    {line}");
+            for id in &self.queries {
+                if let Some(line) = dns.by_id.get(id) {
+                    let _ = write!(out, "\n查询详情    {line}");
+                }
             }
         }
     }
@@ -168,15 +248,33 @@ pub fn dns(v: &Value) -> String {
     } else if v["cached"] == true {
         "缓存命中"
     } else {
-        string(v, "rcode")
+        match string(v, "rcode").to_ascii_uppercase().as_str() {
+            "NOERROR" => "成功",
+            "SERVFAIL" => "服务失败",
+            "NXDOMAIN" => "域名不存在",
+            "REFUSED" => "拒绝",
+            _ => "其他响应",
+        }
+    };
+    let initiator = match string(v, "initiator") {
+        "app" => "应用",
+        "rule" => "规则",
+        "direct" => "直连",
+        "proxy" => "代理",
+        _ => "其他",
+    };
+    let query = match string(v, "type") {
+        ty @ ("A" | "AAAA" | "HTTPS" | "SVCB" | "CNAME" | "PTR" | "MX" | "TXT" | "NS" | "SRV"
+        | "SOA" | "CAA") => ty,
+        _ => "其他类型",
     };
     format!(
         "#{}    {}    {}    {}    {} ms",
-        v["id"],
-        string(v, "type"),
-        string(v, "initiator"),
+        v["id"].as_u64().unwrap_or_default(),
+        query,
+        initiator,
         outcome,
-        v["delay"]
+        v["delay"].as_i64().unwrap_or_default()
     )
 }
 
@@ -185,10 +283,38 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
+    fn dns_keeps_multiple_matches_without_private_data_and_expires() {
+        let mut batch = DnsBatch::default();
+        for id in 1..=DNS_CAPACITY + 2 {
+            batch.push(
+                &json!({"id":id,"domain":"private","upstream":"private","answers":["private"],
+              "error":"private","type":"private","initiator":"private","delay":"private"}),
+            );
+        }
+        let mut index = DnsIndex::default();
+        index.extend(batch);
+        assert_eq!(index.by_id.len(), DNS_CAPACITY);
+        assert!(!index.by_id.contains_key(&2));
+        let mut line = String::new();
+        connection(&json!({"dnsQueries":(1..=13).collect::<Vec<_>>()})).append(&mut line, &index);
+        assert_eq!(line.matches("查询详情").count(), 11);
+        assert!(!line.contains("private"));
+        assert_eq!(index.recent().lines().count(), 5);
+        index.order.front_mut().unwrap().1 -= DNS_TTL;
+        index.expire();
+        assert!(!index.by_id.contains_key(&3));
+        assert!(index.by_id.contains_key(&4));
+    }
+
+    #[test]
     fn diagnostics_show_timings_and_categories_without_raw_errors() {
         let v = json!({"ruleIndex":0,"timing":{"dnsStart":100,"dnsEnd":1350,"dialStart":1400,"connected":2100,"tls":2000},"dnsQueries":[4]});
         let mut line = String::new();
-        connection(&v).append(&mut line, Some(&(4, "A 缓存命中".into())));
+        let mut batch = DnsBatch::default();
+        batch.push(&json!({"id":4,"type":"A","cached":true}));
+        let mut index = DnsIndex::default();
+        index.extend(batch);
+        connection(&v).append(&mut line, &index);
         assert!(
             line.contains("规则序号    1")
                 && line.contains("1.25 ms")

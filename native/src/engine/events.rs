@@ -1,3 +1,4 @@
+pub use super::diagnostics::DnsIndex;
 use super::{
     api::{Connections, Proxies, Rule, Speed},
     usage::{Dimension, Range, Report},
@@ -210,7 +211,7 @@ pub enum Event {
     Preflight(String),
     ProfilePreview(u64, String),
     Detail(String, String),
-    DnsActivity((u64, String)),
+    DnsActivity(super::diagnostics::DnsBatch),
     Connections(Arc<Connections>),
     Speed(Speed),
     Log(Log),

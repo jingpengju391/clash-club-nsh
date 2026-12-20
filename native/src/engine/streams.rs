@@ -11,7 +11,7 @@ pub enum Sample {
     Snapshot(u64, Bytes),
     Speed(u64, Speed),
     Totals(u64, Summary, serde_json::Value),
-    Dns(u64, (u64, String)),
+    Dns(u64, super::diagnostics::DnsBatch),
 }
 
 #[derive(Default)]
@@ -141,15 +141,22 @@ async fn dns(
     let mut feed = rpc
         .subscribe("dns.watch", serde_json::json!({"maxBatchMs":100}))
         .await?;
-    let mut publish = tokio::time::interval(Duration::from_secs(1));
-    let mut latest = None;
+    collect_dns(&mut feed, tx, generation).await
+}
+
+async fn collect_dns(
+    feed: &mut super::process::rpc::Subscription,
+    tx: &mpsc::Sender<Sample>,
+    generation: u64,
+) -> Result<()> {
+    let mut publish = tokio::time::interval(Duration::from_millis(250));
+    publish.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut pending = super::diagnostics::DnsBatch::default();
     loop {
         tokio::select! {
-            rows=feed.next()=>if let Some(row)=rows?.last(){
-                latest=row["id"].as_u64().map(|id|(id,super::diagnostics::dns(row)));
-            },
-            _=publish.tick()=>if let Some(line)=latest.take(){
-                let _=tx.try_send(Sample::Dns(generation,line));
+            rows=feed.next()=>for row in rows? {pending.push(&row)},
+            _=publish.tick()=>if !pending.is_empty() && let Ok(slot)=tx.try_reserve(){
+                slot.send(Sample::Dns(generation,std::mem::take(&mut pending)));
             }
         }
     }
@@ -227,8 +234,75 @@ impl Sample {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    #[ignore = "requires prepared Concord sidecar"]
+    async fn loopback_dns_collects_every_query_in_a_batch() -> Result<()> {
+        use crate::{
+            config::Catalog,
+            engine::{
+                events::DnsIndex,
+                process::{CoreFiles, Process},
+            },
+            storage::{Workspace, assets},
+        };
+        use serde_json::json;
+        use tokio::net::UdpSocket;
+        let dir = tempfile::tempdir()?;
+        let ws = Workspace::open(dir.path().into())?;
+        let files = CoreFiles::locate(&ws, &assets()?, &Catalog::load(&ws)?)?;
+        let socket = UdpSocket::bind("127.0.0.1:0").await?;
+        let cfg = json!({"mixed-port":0,"allow-lan":false,"dns":{"enable":true,"listen":"","nameserver":[socket.local_addr()?.to_string()]},"tun":{"enable":false},"find-process-mode":"off","rules":["MATCH,DIRECT"]});
+        files.write_config(&files.check(&cfg).await?)?;
+        let core = Process::start(files).await?;
+        let rpc = core.api.rpc.as_ref().unwrap();
+        let mut feed = rpc
+            .subscribe("dns.watch", json!({"maxBatchMs":100}))
+            .await?;
+        let responder = tokio::spawn(async move {
+            let mut buf = [0u8; 4096];
+            loop {
+                let (n, peer) = socket.recv_from(&mut buf).await.unwrap();
+                buf[2] = 0x81;
+                buf[3] = 0x83;
+                socket.send_to(&buf[..n], peer).await.unwrap();
+            }
+        });
+        let (tx, mut rx) = mpsc::channel(3);
+        let collector = tokio::spawn(async move { collect_dns(&mut feed, &tx, 7).await });
+        for n in 1..=12 {
+            rpc.call(
+                "dns.query",
+                json!({"name":format!("private{n}.invalid"),"qtype":"A"}),
+            )
+            .await?;
+        }
+        let mut index = DnsIndex::default();
+        let mut count = 0;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while count < 12 {
+                let Some(Event::DnsActivity(batch)) = rx.recv().await.unwrap().ui(7) else {
+                    panic!()
+                };
+                index.extend(batch);
+                let mut detail = String::new();
+                crate::engine::diagnostics::connection(
+                    &json!({"dnsQueries":(1..=12).collect::<Vec<_>>()}),
+                )
+                .append(&mut detail, &index);
+                count = detail.matches("查询详情").count();
+                assert!(!detail.contains("private"));
+            }
+        })
+        .await?;
+        assert_eq!(index.recent().lines().count(), 5);
+        responder.abort();
+        collector.abort();
+        core.stop().await
+    }
+
     #[test]
     fn old_streams_cannot_update_the_new_view() {
+        assert!(Sample::Dns(1, Default::default()).ui(2).is_none());
         assert!(Sample::Speed(1, Speed::default()).ui(2).is_none());
         assert!(Sample::Snapshot(1, Bytes::new()).ui(2).is_none());
     }

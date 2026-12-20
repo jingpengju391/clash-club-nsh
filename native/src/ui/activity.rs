@@ -354,7 +354,7 @@ pub(super) fn connections(s: State) -> View {
                                 let mut detail=format!("连接 #{}\n目标    {}:{}\n来源    {}:{}\n进程    {}\n路径    {}\n入站    {} · {}\n规则    {} {}\n代理链    {}\n开始时间    {}\n下载    {}\n上传    {}",
                                     c.id,m.destination_ip,m.destination_port,m.source_ip,m.source_port,m.process,m.process_path,m.kind,m.network,
                                     c.rule,c.rule_payload,c.chains.join("  →  "),c.start,bytes(c.download),bytes(c.upload));
-                                s.dns_activity.with_untracked(|dns|c.diagnostics.append(&mut detail,dns.as_ref()));
+                                s.dns_activity.with_untracked(|dns|c.diagnostics.append(&mut detail,dns));
                                 s.panel.set(Some(Panel::Detail(c.host().to_owned(),detail)));
                             }
                         }).flex_row().flex_1().min_w(px(0.)).items_center().gap_2().h(px(54.)).hover(|h|h.bg(inset()))
