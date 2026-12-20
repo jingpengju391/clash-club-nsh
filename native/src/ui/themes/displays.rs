@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    config::core::Core,
+    config::core,
     themes::{Artwork, Counter},
 };
 use nsh_core::element::ImageSrc;
@@ -90,10 +90,6 @@ pub(super) fn engine(s: State, show_node: bool) -> View {
         } else {
             ("配置第一份订阅", "未配置")
         };
-        let core = s
-            .config()
-            .and_then(|c| Core::from_id(c.core()).ok())
-            .map_or_else(|| "Mihomo".to_string(), |v| v.label().to_owned());
         let node = computed(move || {
             if !show_node || !running {
                 return None;
@@ -170,7 +166,7 @@ pub(super) fn engine(s: State, show_node: bool) -> View {
                 if node.get().is_some() && !s.feedback.core_pending() {
                     status.to_owned()
                 } else {
-                    core.clone()
+                    core::LABEL.to_owned()
                 }
             })
             .flex_shrink_0()

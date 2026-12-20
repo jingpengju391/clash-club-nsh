@@ -269,7 +269,7 @@ async function pack() {
   if (!host || (process.env.CARGO_BUILD_TARGET && process.env.CARGO_BUILD_TARGET !== host))
     throw new Error('Package on the target OS and CPU architecture')
   if (!existsSync(join(root, 'extra', 'sidecar', bundledCore)))
-    throw new Error('Prepare Mihomo Smart first with nub run prepare:native')
+    throw new Error('Prepare Concord first with nub run prepare:native')
   // Keep stripping in Cargo. Xcode 16's strip can reject __LINKEDIT after
   // signature removal, and macOS shell wrappers can hide libLLVM from rust-objcopy.
   if (mac) process.env.RUSTC_WRAPPER = ''

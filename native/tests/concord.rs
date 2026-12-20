@@ -1,5 +1,5 @@
-//! Uses an isolated, portless core and no real subscriptions. Run with
-//! cargo test --test mihomo -- --ignored when the sidecars are available.
+//! Uses an isolated, loopback core and no real subscriptions. Run with
+//! cargo test --test concord -- --ignored when the sidecars are available.
 use anyhow::Result;
 use clash_party_native::{
     config::{Catalog, Kind},
@@ -13,7 +13,7 @@ use serde_json::json;
 use std::time::Duration;
 
 #[tokio::test]
-#[ignore = "requires the prepared Mihomo sidecar"]
+#[ignore = "requires the prepared Concord sidecar"]
 async fn private_ipc_change_reload_and_shutdown() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let ws = Workspace::open(tmp.path().to_owned())?;

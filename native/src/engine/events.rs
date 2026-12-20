@@ -2,7 +2,7 @@ use super::{
     api::{Connections, Proxies, Rule, Speed},
     usage::{Dimension, Range, Report},
 };
-use crate::config::{Catalog, Document, Kind, core::Core, local, wireguard::Fields};
+use crate::config::{Catalog, Document, Kind, local, wireguard::Fields};
 use serde_json::Value;
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
@@ -49,14 +49,14 @@ pub struct Status {
     pub config: Arc<Catalog>,
     pub smart_groups: Arc<[Value]>,
     pub rule_preview: Arc<[Rule]>,
-    pub installed: Vec<Core>,
+    pub core_installed: bool,
     pub version: Option<String>,
     pub pid: Option<u32>,
     pub system_proxy: bool,
     pub standby: bool,
     pub mixed_ready: bool,
     #[cfg(target_os = "macos")]
-    pub smart_authorized: bool,
+    pub core_authorized: bool,
     pub dns_guarded: bool,
     pub root: PathBuf,
     pub revision: u64,

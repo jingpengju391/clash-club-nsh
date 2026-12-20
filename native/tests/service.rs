@@ -287,8 +287,8 @@ async fn local_mcp_approvals_and_conflicts() -> Result<()> {
 }
 
 #[tokio::test]
-async fn smart_fallback_and_installed_channel_survive_restore_and_restart() -> Result<()> {
-    use clash_party_native::config::{backup, core::Core};
+async fn bundled_core_and_preferences_survive_restore_and_restart() -> Result<()> {
+    use clash_party_native::config::backup;
     use std::fs;
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -321,7 +321,7 @@ async fn smart_fallback_and_installed_channel_survive_restore_and_restart() -> R
     }
     let (client, mut events) = Client::start(root.into(), assets.clone())?;
     let active = status(&mut events).await?;
-    assert_eq!(active.installed, [Core::Smart]);
+    assert!(active.core_installed);
     assert_eq!(active.config.core(), "concord");
     assert_eq!(active.config.app["enableSmartOverride"], true);
     assert_eq!(active.config.app["customValue"], "original");
@@ -332,7 +332,7 @@ async fn smart_fallback_and_installed_channel_survive_restore_and_restart() -> R
     install_fixture(&root.join("cores"), "mihomo-alpha")?;
     let (client, mut events) = Client::start(root.into(), assets.clone())?;
     let ready = status(&mut events).await?;
-    assert_eq!(ready.installed, [Core::Smart]);
+    assert!(ready.core_installed);
     assert_eq!(ready.config.core(), "concord");
     client.send(Action::Import(archive))?;
     let restored = status(&mut events).await?;

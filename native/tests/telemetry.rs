@@ -1,4 +1,4 @@
-//! Repeatable, offline telemetry workload. No Mihomo binary or network.
+//! Repeatable, offline telemetry workload. No Concord binary or network.
 use anyhow::Result;
 use clash_party_native::engine::{
     api::{Connections, Summary},

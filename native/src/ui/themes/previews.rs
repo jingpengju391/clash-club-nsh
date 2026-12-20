@@ -1,6 +1,6 @@
 //! Small read-only views. Theme scripts never receive the underlying values.
 use super::*;
-use crate::{config::core::Core, themes::Preview};
+use crate::{config::core, themes::Preview};
 
 const ARROW: &str = "M3 12h17m-6-6 6 6-6 6";
 
@@ -270,7 +270,6 @@ pub(super) fn preview(s: State, kind: Preview) -> View {
                     )
             }
             Preview::Core => {
-                let core = Core::from_id(c.core()).map_or("Mihomo", |core| core.label());
                 let version = s
                     .status
                     .with(|v| v.as_ref().and_then(|st| st.version.clone()));
@@ -280,7 +279,7 @@ pub(super) fn preview(s: State, kind: Preview) -> View {
                         row()
                             .gap(px(8.))
                             .child(dot(if s.running() { good() } else { muted() }))
-                            .child(heading(core).text_size(px(19.)))
+                            .child(heading(core::LABEL).text_size(px(19.)))
                             .child(secondary(if s.listening() {
                                 "运行中"
                             } else if s.running() {

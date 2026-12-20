@@ -9,9 +9,7 @@ use super::{
 };
 use crate::{
     config::{
-        Catalog, Draft, Kind, array, backup,
-        core::Core,
-        local, now, string,
+        Catalog, Draft, Kind, array, backup, core, local, now, string,
         subscription::{self, Download},
         wireguard, yaml,
     },
@@ -424,17 +422,14 @@ impl Service {
             } else {
                 Arc::default()
             },
-            installed: Core::ALL
-                .into_iter()
-                .filter(|core| core.binary(&self.ws.root, &self.assets).is_ok())
-                .collect(),
+            core_installed: core::binary(&self.assets).is_ok(),
             version: self.process.as_ref().map(|p| p.version.clone()),
             pid: self.process.as_ref().and_then(Process::id),
             system_proxy: self.proxy.is_some(),
             standby: self.standby(),
             mixed_ready: self.mixed_available(),
             #[cfg(target_os = "macos")]
-            smart_authorized: self.smart_authorized(),
+            core_authorized: self.core_authorized(),
             dns_guarded: self.dns_guarded && self.process.is_some(),
             root: self.ws.root.clone(),
             revision: self.revision,
@@ -632,8 +627,8 @@ impl Service {
     }
 
     #[cfg(target_os = "macos")]
-    fn smart_authorized(&self) -> bool {
-        CoreFiles::authorized(&self.assets.join("sidecar").join(Core::Smart.id()))
+    fn core_authorized(&self) -> bool {
+        CoreFiles::authorized(&self.assets.join("sidecar").join(core::ID))
     }
 
     async fn prepare_core(
@@ -646,7 +641,7 @@ impl Service {
         if cfg["tun"]["enable"] == true {
             ensure!(
                 CoreFiles::authorized(&files.binary),
-                "内置 Smart 缺少虚拟网卡权限，请使用 macOS PKG 安装 Clash Club 后重试"
+                "内置 Concord 缺少虚拟网卡权限，请使用 macOS PKG 安装 Clash Club 后重试"
             );
         }
         let text = files.check_with(cfg, self.process.as_mut()).await?;
@@ -686,7 +681,7 @@ impl Service {
         // proxy-only configuration has passed validation and can be committed.
         let standby = proxy_only && cfg["tun"]["enable"] == true;
         #[cfg(target_os = "macos")]
-        let standby = standby || (cfg["tun"]["enable"] == true && !self.smart_authorized());
+        let standby = standby || (cfg["tun"]["enable"] == true && !self.core_authorized());
         if standby {
             isolate(&mut cfg);
         }
@@ -1967,9 +1962,9 @@ mod tests {
         assert!(!s.mixed_available() && s.proxy.is_none());
         assert_eq!(
             s.process.as_ref().unwrap().files.binary,
-            Core::Smart.binary(&s.ws.root, &s.assets)?
+            core::binary(&s.assets)?
         );
-        assert_eq!(s.catalog.core(), Core::Smart.id());
+        assert_eq!(s.catalog.core(), core::ID);
         let live: Value = api.get("/configs").await?;
         assert_eq!(live["mixed-port"], addr.port());
         assert!(s.process.as_ref().unwrap().faulty("mixed"));

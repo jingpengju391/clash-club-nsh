@@ -62,12 +62,12 @@ jobs:
       - name: Offline tests
         run: nub run test:native
       - &prepare
-        name: Prepare Smart and native resources
+        name: Prepare Concord and native resources
         if: &build_native github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && !github.event.deleted)
         run: nub run prepare:native
-      - name: Check generated providers with Smart
+      - name: Check generated providers with Concord
         if: *build_native
-        run: cargo +stable test --locked --manifest-path native/Cargo.toml --test aggregate -- --ignored --exact packaged_smart_accepts_generated_providers
+        run: cargo +stable test --locked --manifest-path native/Cargo.toml --test aggregate -- --ignored --exact packaged_concord_accepts_generated_providers
 
   package:
     name: Windows x64 installer

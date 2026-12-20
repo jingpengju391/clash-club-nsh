@@ -1,6 +1,6 @@
 # Clash Club
 
-`mod` 分支的桌面入口采用 NSH 0.10.1 的 Rust 组件。窗口、托盘、订阅管理和 Mihomo 控制均由原生程序负责。启动内核后，应用通过私有 Unix socket 或 Windows 命名管道与独立的 Mihomo 进程通信。原生包不需要 Node.js 或网页管理服务。JavaScript 覆写在编译配置时按需使用 QuickJS。整窗主题插件也使用 QuickJS，导入后由原生组件渲染。
+`mod` 分支的桌面入口采用 NSH 0.10.1 的 Rust 组件。窗口、托盘、订阅管理和 Concord 控制均由原生程序负责。启动内核后，应用通过私有 Unix socket 或 Windows 命名管道与独立的 Concord 进程通信。兼容接口使用绑定在 127.0.0.1 随机端口的控制器，每次启动生成独立密钥。原生包不需要 Node.js 或网页管理服务。JavaScript 覆写在编译配置时按需使用 QuickJS。整窗主题插件也使用 QuickJS，导入后由原生组件渲染。
 
 ## Windows x64 安装
 
@@ -21,7 +21,7 @@
 1. 保留旧版，先导出一份配置备份。首次启动还没有订阅时，NSH 会等待添加配置。
 2. 在首次启动页或「订阅管理 → 导入与备份」中选择「从旧版导入」或「导入备份」。也可以点「添加订阅」，使用远程地址、本地 YAML 文件或粘贴配置。
 3. 核对当前订阅、覆写顺序、规则与端口。在「网络概览」点击「检查配置」。检查会调用 Concord 的 `config.validate`，引用远程资源的配置可能触发下载。
-4. 有当前订阅时，打开 NSH 默认自动启动内置 Smart。内核分别监听混合、HTTP 和 SOCKS 端口。某个端口被占用时，其余端口仍可工作，控制接口就绪后即可查看代理组、选节点和测速。
+4. 有当前订阅时，打开 NSH 默认自动启动内置 Concord。内核分别监听混合、HTTP 和 SOCKS 端口。某个端口被占用时，其余端口仍可工作，控制接口就绪后即可查看代理组、选节点和测速。
 5. 打开「系统代理」或「虚拟网卡」即可接管，无需先点启动。NSH 不会退出旧版或自动更换端口。若混合端口被占用，NSH 会保留现有系统代理设置。释放端口后再点「系统代理」即可重试原端口，无需重启内核或重新选节点。需要同时运行两个客户端时，请在「内核设置」中为它们配置不同的端口。
 
 **切回旧版**时，先在原生版关闭系统代理和 TUN，停止内核，再从托盘退出。旧版继续使用原数据目录。原生版之后的修改不会自动同步回旧版。
@@ -44,7 +44,7 @@
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | 内核与路由 | 内置 Concord。支持端口与模式、DNS、嗅探、TUN、规则和资源更新                                                                 |
 | 订阅与覆写 | HTTP(S)、本地 YAML、age 加密订阅、认证头、更新计划、流量和过期信息、全局与按订阅覆写、规则增删、JavaScript 的 `main(config)` |
-| 订阅聚合   | 引用已有节点和远程集合，通过 Mihomo Providers 筛选、改名、排序，支持独立的规则覆写                                           |
+| 订阅聚合   | 引用已有节点和远程集合，通过 Concord 的代理集合 筛选、改名、排序，支持独立的规则覆写                                         |
 | 本地订阅   | 分项增删、修改和排序节点、代理组与规则，保留完整 YAML 编辑入口                                                               |
 | WireGuard  | 标准配置、Loon、多 Peer 表单、文件二维码、剪贴板图片和文本。导入为覆写，可仅保存、关联当前订阅或全局启用                     |
 | 连接与流量 | 代理组选择、并发测速、连接详情和关闭、日志过滤、SQLite 用量统计。基于连接快照，采样间隔内已结束的短连接可能漏计              |
@@ -54,8 +54,8 @@
 
 ### macOS 安装与权限
 
-1. 双击对应架构的 `.pkg`，按 macOS 安装器提示授权。若原生版正在运行，请按提示允许退出，系统代理和内核会暂时停止。安装脚本最多等待 15 秒，若目标应用或内置 Smart 仍在运行，会中止安装。此时请从托盘选择「退出 Clash Club」后重试。无人值守安装前请先退出原生版。安装完成后从「应用程序」重新打开 `Clash Club.app`。
-2. PKG 只为随包的 `Contents/Resources/sidecar/mihomo-smart` 设置 `root:wheel` 和 `4755` 权限。「内核设置」会显示「PKG 已授权」。配置检查和实际运行都直接调用包内的 Smart，日常开关虚拟网卡无需再次运行授权脚本。请仅使用可信的配置。单独复制构建目录中的 `.app` 无此权限，另行下载或导入的内核也不会被安装器提权。
+1. 双击对应架构的 `.pkg`，按 macOS 安装器提示授权。若原生版正在运行，请按提示允许退出，系统代理和内核会暂时停止。安装脚本最多等待 15 秒，若目标应用或内置 Concord 仍在运行，会中止安装。此时请从托盘选择「退出 Clash Club」后重试。无人值守安装前请先退出原生版。安装完成后从「应用程序」重新打开 `Clash Club.app`。
+2. PKG 只为随包的 `Contents/Resources/sidecar/concord` 设置 `root:wheel` 和 `4755` 权限。「内核设置」会显示「PKG 已授权」。配置检查和实际运行都直接调用包内的 Concord，日常开关虚拟网卡无需再次运行授权脚本。请仅使用可信的配置。单独复制构建目录中的 `.app` 无此权限，另行下载或导入的内核也不会被安装器提权。
 3. 手动代理和 PAC 由独立的 `party.mihomo.helper` 处理。若原版的助手已经正常运行，安装器会复用它，否则会安装到 `/Library/PrivilegedHelperTools/` 并通过 `/Library/LaunchDaemons/party.mihomo.helper.plist` 加载。两个客户端共用此助手，请避免同时切换系统代理。
 
 系统代理和虚拟网卡可以连续点击。每个开关会立即显示请求的状态，后台依次执行，失败的开关会恢复。NSH 仅在确认本机混合端口由当前内核监听后才会设置系统代理。开启虚拟网卡前，请检查排除网段并关闭其他接管路由的 VPN。
@@ -123,7 +123,7 @@
 在「应用设置 → 软件更新」点击「检查更新」。应用从 [GitHub Releases](https://github.com/kalicyh/clash-party-nsh/releases/latest) 读取最新正式版，只接受高于当前版本的 `vX.Y.Z` 标签。「启动时检查更新」默认关闭，开启后每次启动检查一次。检查不需要 GitHub 令牌，不会自动下载或安装。
 
 1. 发现新版本后，点击「下载更新」。应用根据系统和处理器选择安装包，核对文件大小和同名 `.sha256` 文件。下载期间可取消。
-2. macOS 还会检查 PKG 是否通过系统安装安全评估。点击「打开安装器」并确认「打开安装器并退出」，按系统提示完成安装后重新打开 NSH。其他平台点击「安装并重启」并确认。应用退出前关闭自己设置的系统代理、停止内核并保存数据。内置 Smart 随软件更新，数据目录中的订阅、设置和另行安装的内核会保留。
+2. macOS 还会检查 PKG 是否通过系统安装安全评估。点击「打开安装器」并确认「打开安装器并退出」，按系统提示完成安装后重新打开 NSH。其他平台点击「安装并重启」并确认。应用退出前关闭自己设置的系统代理、停止内核并保存数据。内置 Concord 随软件更新，数据目录中的订阅、设置和另行安装的内核会保留。
 3. 便携版、开发目录或含额外文件的安装目录请通过「GitHub 发布页」手动更新。使用便携版时，先备份并移出含 `PORTABLE` 或 `data-native` 的旧目录，再安装新版本。
 
 ### 内核与代理组
@@ -191,15 +191,15 @@ nub run test:native
 nub run build:native
 ```
 
-`prepare:native` 只准备 Smart、地理数据库和 macOS 代理助手。已有对应版本资源可跳过该步。
+`prepare:native` 只准备 Concord、地理数据库和 macOS 代理助手。已有对应版本资源可跳过该步。
 
 脚本使用 `PATH` 中的 Cargo。检测到 rustup 管理的工具链时默认调用 `cargo +stable`，也可用 `RUSTUP_TOOLCHAIN` 指定工具链。没有 rustup 时直接调用系统 Cargo。`nub run build` 与 `nub run build:native` 输出到 `dist/native/`。macOS 输出本机架构的 PKG、SHA-256 文件和普通权限的应用包。Windows x64 同时输出安装程序、更新 ZIP 和各自的 SHA-256 文件。Linux 输出 tar.gz。
 
-macOS 构建可用 `NSH_MACOS_SIGN_IDENTITY` 指定应用、Smart 和助手的代码签名身份。默认查找唯一可用的 Developer ID Application 或 Apple Development 身份，找不到时使用临时签名。设置 `NSH_MACOS_INSTALLER_IDENTITY` 可用 Developer ID Installer 签署 PKG，未设置时 PKG 无签名。构建脚本不执行公证。公开分发前请完成 Developer ID 签名和公证，并在最终安装包上重新生成校验文件。
+macOS 构建可用 `NSH_MACOS_SIGN_IDENTITY` 指定应用、Concord 和助手的代码签名身份。默认查找唯一可用的 Developer ID Application 或 Apple Development 身份，找不到时使用临时签名。设置 `NSH_MACOS_INSTALLER_IDENTITY` 可用 Developer ID Installer 签署 PKG，未设置时 PKG 无签名。构建脚本不执行公证。公开分发前请完成 Developer ID 签名和公证，并在最终安装包上重新生成校验文件。
 
 项目在 `package.json` 固定 Nub 版本。提交前使用 `nub ci --ignore-scripts` 按 `nub.lock` 安装检查工具和旧版依赖，再执行 `nub run review` 和 `nub run test`。需要运行 Electron 版时，使用 `nub ci` 完整安装，再执行 `nub run dev:electron`。
 
-安装 NSH 命令行工具后可运行 `nsh check native` 校验清单。默认测试覆盖临时数据目录、模拟内核、回环 HTTP、NSH 无窗口交互、订阅聚合、配置回滚和二维码。它们不会启动真实内核，也不会更改系统代理或 TUN。资源准备完毕后，可用 `cargo test --locked --manifest-path native/Cargo.toml --test aggregate -- --ignored` 用 Smart 对合成配置执行 `-t` 检查。
+安装 NSH 命令行工具后可运行 `nsh check native` 校验清单。默认测试覆盖临时数据目录、模拟内核、回环 HTTP、NSH 无窗口交互、订阅聚合、配置回滚和二维码。它们不会启动真实内核，也不会更改系统代理或 TUN。资源准备完毕后，可用 `cargo test --locked --manifest-path native/Cargo.toml --test aggregate -- --ignored` 调用 Concord 的 `config.validate` 验证合成配置。
 
 ```sh
 # 独立的离线负载测试，5,000 条连接，预热后采样 30 次
@@ -208,7 +208,7 @@ cargo test --release --locked --manifest-path native/Cargo.toml --test telemetry
 
 负载测试在同一批合成快照上轮换测量三条处理路径。连接页解析完整明细，概览和后台只提取统计字段并记录流量，关闭流量记录的概览只读取汇总和连接数。前两条路径会校验各域名和各时间段的结果一致。耗时含解析、相应的聚合和定期 SQLite 写入、释放临时对象，不含生成数据、网络、内核、窗口渲染或最后的报表查询。
 
-真实内核的私有 IPC 测试在 `tests/mihomo.rs`，默认跳过。它使用无监听端口的合成配置，适合有配套资源的隔离测试环境。
+真实内核的私有 IPC 测试在 `tests/concord.rs`，默认跳过。它使用仅监听回环地址的合成配置，适合有配套资源的隔离测试环境。
 
 ## 标签发布
 
@@ -222,7 +222,7 @@ cargo test --release --locked --manifest-path native/Cargo.toml --test telemetry
 | 涉及原生版的 `mod` 分支推送或手动运行 | 并行运行检查和安装包构建，产物为可直接下载的安装程序                                                          |
 | 推送新的版本标签                      | 执行同样的检查和构建，通过后核对两个文件的 SHA-256、完整性和标签指向，再发布安装程序、更新 ZIP 和两个校验文件 |
 
-打包时会用 Smart 验证两种自动覆写设置下的合成配置和 GeoIP 加载，无需真实订阅。安装测试在干净的 Windows 运行器上静默安装、覆盖安装、比对文件并卸载，验证保留用户文件。两项任务分开缓存 Cargo 依赖，只从 `mod` 分支写入缓存。
+打包时会用 Concord 验证两种自动覆写设置下的合成配置和 GeoIP 加载，无需真实订阅。安装测试在干净的 Windows 运行器上静默安装、覆盖安装、比对文件并卸载，验证保留用户文件。两项任务分开缓存 Cargo 依赖，只从 `mod` 分支写入缓存。
 
 普通分支构建和手动构建不会创建 Release。
 

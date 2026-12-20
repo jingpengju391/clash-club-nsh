@@ -31,14 +31,14 @@ fn running_state() -> State {
         config: Arc::new(d.catalog),
         smart_groups:Arc::default(),
         rule_preview: Rule::preview(&json!({"rules":["DOMAIN-SUFFIX,example.org,DIRECT", "GEOIP,CN,DIRECT,no-resolve", "MATCH,Test group"]})),
-        installed: vec![crate::config::core::Core::Smart],
+        core_installed: true,
         version: Some("fixture".into()),
         pid: Some(1),
         system_proxy: false,
         standby: false,
         mixed_ready: true,
         #[cfg(target_os = "macos")]
-        smart_authorized: false,
+        core_authorized: false,
         dns_guarded: false,
         root: ws.root.clone(),
         revision: 1,
@@ -1091,7 +1091,7 @@ fn proxy_progress_keeps_routes_browsable_and_ignores_stale_tickets() -> Result<(
 fn SmartPermissionFixture() -> impl IntoElement {
     let s = running_state();
     let mut status = s.status.get_untracked().unwrap();
-    status.smart_authorized = true;
+    status.core_authorized = true;
     s.receive(Event::Ready(status));
     s.page.set(Page::Overview);
     let (client, mut actions) = crate::engine::service::Client::capture();
@@ -1102,7 +1102,7 @@ fn SmartPermissionFixture() -> impl IntoElement {
             match action {
                 Action::Stop => current.pid = None,
                 Action::Tun(on) => {
-                    assert!(!on || current.smart_authorized);
+                    assert!(!on || current.core_authorized);
                     Arc::make_mut(&mut current.config).control["tun"]["enable"] = json!(on);
                     s.receive(Event::Notice(
                         if on {

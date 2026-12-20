@@ -49,7 +49,7 @@ jobs:
           nub-version: '0.11.4'
           node-version: 22
           cache: false
-      # --ignore-scripts skips the prepare step that downloads the mihomo cores;
+      # --ignore-scripts skips the prepare step that downloads Concord;
       # none of the static checks or unit tests need the sidecar binaries.
       - name: Install dependencies
         run: nub ci --ignore-scripts

@@ -6,7 +6,7 @@ use super::api::Api;
 #[cfg(target_os = "macos")]
 use super::logs::CoreOutput;
 use crate::{
-    config::{Catalog, core::Core, yaml},
+    config::{Catalog, core, yaml},
     storage::{Workspace, atomic_write, child, private_dir},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -31,8 +31,7 @@ pub struct CoreFiles {
 
 impl CoreFiles {
     pub fn locate(ws: &Workspace, assets: &Path, c: &Catalog) -> Result<Self> {
-        let core = Core::from_id(c.core())?;
-        let binary = core.binary(&ws.root, assets)?;
+        let binary = core::binary(assets)?;
         let dir = if c.app["diffWorkDir"] == true && !c.current().is_empty() {
             child(
                 &ws.root,
@@ -337,7 +336,7 @@ impl Process {
             self.refresh_faults().await?;
         }
         let mut current: Value = self.api.get("/configs").await?;
-        // Mihomo reports zero on a failed bind. Retry only this listener, keeping
+        // Concord reports zero on a failed bind. Retry only this listener, keeping
         // the current groups, routes and other working listeners intact.
         if mixed == MixedPort::RetryOnce && port != 0 && current["mixed-port"] == 0 {
             self.api.patch(json!({"mixed-port": port})).await?;

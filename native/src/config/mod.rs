@@ -56,7 +56,7 @@ pub(crate) fn valid_name(name: &str) -> Result<&str> {
 
 fn defaults() -> Value {
     json!({
-        "core":core::Core::Smart.id(),"controlDns":false,"controlSniff":true,"enableTrafficLogger":true,
+        "core":core::ID,"controlDns":false,"controlSniff":true,"enableTrafficLogger":true,
         "sysProxy":{"enable":false,"mode":"manual"},"mcpEnabled":false,"mcpAllowWrites":false,
         "mcpPort":28765,"appTheme":"system","subscriptionTimeout":30000,"autoStartCore":true,
         "autoCloseConnection":true,"enableSmartOverride":false,"autoCheckUpdate":false
@@ -127,7 +127,7 @@ impl Catalog {
                 // Older Smart users inherited automatic group conversion. New
                 // installations keep the subscription's original groups.
                 if name == "config.yaml"
-                    && (v["core"] == core::Core::Smart.id()
+                    && (v["core"] == core::ID
                         || v["core"] == "mihomo-smart"
                         || v["enableSmartCore"] == true)
                 {
@@ -143,8 +143,8 @@ impl Catalog {
             profiles: load("profile.yaml", json!({"items":[]}))?,
             overrides: load("override.yaml", json!({"items":[]}))?,
         };
-        if c.app["core"] != core::Core::Smart.id() {
-            c.app["core"] = json!(core::Core::Smart.id());
+        if c.app["core"] != core::ID {
+            c.app["core"] = json!(core::ID);
         }
         c.migrate_sources();
         c.validate()?;
@@ -218,7 +218,6 @@ impl Catalog {
             self.item(Kind::Profile, self.current())
                 .context("当前订阅不存在")?;
         }
-        core::Core::from_id(self.core())?;
         ensure!(self.app["sysProxy"].is_object(), "系统代理配置应为映射");
         for key in ["tun", "dns", "sniffer"] {
             ensure!(self.control[key].is_object(), "{key} 应为映射");
@@ -245,7 +244,7 @@ impl Catalog {
     }
 
     pub fn core(&self) -> &str {
-        core::Core::Smart.id()
+        core::ID
     }
 
     pub fn has_profile(&self) -> bool {

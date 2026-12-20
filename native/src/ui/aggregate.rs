@@ -85,7 +85,7 @@ impl Entry {
                 editor = editor
                     .child(row().child(title).child(field("更新间隔（分钟）", "60", *minutes, false).w(px(185.))))
                     .child(field("集合地址", "https://…", *url, true))
-                    .child(secondary("由 Mihomo 拉取，支持含 proxies 的 YAML、节点链接列表或 Base64。保存时不下载。"));
+                    .child(secondary("由 Concord 拉取，支持含 proxies 的 YAML、节点链接列表或 Base64。保存时不下载。"));
             }
             Origin::Profile(id) => {
                 let label = catalog
@@ -190,7 +190,7 @@ impl Editor {
         let Some(selected) = entries.get(index) else {
             return empty(
                 "还没有来源",
-                "选择已有订阅，或添加由 Mihomo 管理的远程地址。",
+                "选择已有订阅，或添加由 Concord 管理的远程地址。",
             );
         };
         let last = index + 1 == entries.len();

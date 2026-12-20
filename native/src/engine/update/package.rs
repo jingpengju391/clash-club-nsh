@@ -16,11 +16,7 @@ const EXE: &str = if cfg!(windows) {
 } else {
     "clash-club"
 };
-const SMART: &str = if cfg!(windows) {
-    "concord.exe"
-} else {
-    "concord"
-};
+use crate::config::core::BINARY;
 
 fn entries(dir: &Path, files: &[&str], dirs: &[&str]) -> Result<()> {
     for entry in fs::read_dir(dir)? {
@@ -103,7 +99,7 @@ fn installation(exe: &Path, data: &Path) -> Result<Installation> {
         &["LICENSE", "AppIcon.icns", "service-icons-LICENSE.md"],
         &["files", "sidecar"],
     )?;
-    entries(&resources.join("sidecar"), &[SMART], &[])?;
+    entries(&resources.join("sidecar"), &[BINARY], &[])?;
     // Older installations may still contain Model.bin and geoip.dat.
     entries(
         &resources.join("files"),
@@ -117,7 +113,7 @@ fn installation(exe: &Path, data: &Path) -> Result<Installation> {
         ],
         &[],
     )?;
-    ensure!(resources.join("sidecar").join(SMART).is_file(), LAYOUT);
+    ensure!(resources.join("sidecar").join(BINARY).is_file(), LAYOUT);
     Installation::directory(root, exe).context(LAYOUT)
 }
 
@@ -232,7 +228,7 @@ mod tests {
         fs::create_dir_all(&bin)?;
         fs::create_dir_all(resources.join("sidecar"))?;
         fs::create_dir_all(resources.join("files"))?;
-        fs::write(resources.join("sidecar").join(SMART), b"core")?;
+        fs::write(resources.join("sidecar").join(BINARY), b"core")?;
         fs::write(resources.join("service-icons-LICENSE.md"), b"license")?;
         let exe = bin.join(EXE);
         fs::write(&exe, b"original")?;

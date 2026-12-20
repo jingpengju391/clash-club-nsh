@@ -1,4 +1,4 @@
-//! Standalone aggregate profiles, migration and Mihomo's provider contract.
+//! Standalone aggregate profiles, migration and Concord's provider contract.
 use anyhow::Result;
 use clash_party_native::{
     config::{
@@ -366,8 +366,8 @@ fn remote_only_aggregate_is_selectable_without_cached_profile_or_download() -> R
 }
 
 #[tokio::test]
-#[ignore = "requires the prepared Smart binary, only runs -t config checks"]
-async fn packaged_smart_accepts_generated_providers() -> Result<()> {
+#[ignore = "requires the prepared Concord binary for config validation"]
+async fn packaged_concord_accepts_generated_providers() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let ws = Workspace::open(tmp.path().into())?;
     let (mut d, _, _) = fixture(&ws)?;

@@ -1,31 +1,18 @@
 //! Standalone, offline contract fixture. A copy of this test executable
-//! impersonates the sidecar and serves only the private socket in a temp dir.
+//! impersonates the sidecar and serves IPC and loopback HTTP in a temp dir.
 //! Neither a real subscription nor a real core is ever used here.
 #[cfg(unix)]
 use anyhow::Result;
 
 #[cfg(unix)]
 fn main() -> Result<()> {
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("-v")) {
-        let os = if cfg!(target_os = "macos") {
-            "darwin"
-        } else {
-            "linux"
-        };
-        let arch = if cfg!(target_arch = "aarch64") {
-            "arm64"
-        } else {
-            "amd64"
-        };
-        println!("Mihomo Meta v1.19.0 {os} {arch} with offline-fixture");
-        return Ok(());
-    }
-    let first = std::env::args_os().nth(1);
-    if matches!(
-        first.as_deref().and_then(|s| s.to_str()),
-        Some(s) if s == "-d" || s.ends_with("ipc.sock")
-    ) {
-        return fake_sidecar();
+    if let Some(addr) = std::env::args().nth(1).filter(|s| s.ends_with("ipc.sock")) {
+        #[cfg(target_os = "macos")]
+        if std::fs::remove_file("fail-start-once").is_ok() {
+            eprintln!("fixture first restart failed");
+            std::process::exit(3);
+        }
+        return fake_embedded(&addr);
     }
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -213,55 +200,11 @@ fn fake_embedded(addr: &str) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn fake_sidecar() -> Result<()> {
-    use std::{fs, os::unix::net::UnixListener};
-    let args = std::env::args().collect::<Vec<_>>();
-    if args.get(1).is_some_and(|s| s.ends_with("ipc.sock")) {
-        #[cfg(target_os = "macos")]
-        if fs::remove_file("fail-start-once").is_ok() {
-            eprintln!("fixture first restart failed");
-            std::process::exit(3);
-        }
-        return fake_embedded(&args[1]);
-    }
-    if args.get(3).map(String::as_str) == Some("-t") {
-        let text = fs::read_to_string(&args[5])?;
-        if text.contains("reject-at-check") {
-            eprintln!("warning: fixture-private");
-            println!(
-                "level=error msg=\"rules[3] [GEOIP,CN,DIRECT] error: can't remove invalid MMDB: fixture-private\""
-            );
-            std::process::exit(1)
-        }
-        return Ok(());
-    }
-    #[cfg(target_os = "macos")]
-    if fs::remove_file("fail-start-once").is_ok() {
-        eprintln!("fixture first restart failed");
-        std::process::exit(3);
-    }
-    if args[0].ends_with("mihomo-alpha") {
-        println!("fixture startup");
-        eprintln!("fixture failed");
-        std::process::exit(2)
-    }
-    let mut selected = "A";
-    let mut reads = 0;
-    assert_eq!(args[3], "-ext-ctl-unix");
-    let listener = UnixListener::bind(&args[4])?;
-    for stream in listener.incoming() {
-        serve_http(stream?, &mut selected, &mut reads)?;
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
 async fn lifecycle() -> Result<()> {
     use clash_party_native::{
         config::{
             Catalog, Document, Kind,
             aggregate::{Input, Source},
-            core::Core,
             parse, string,
         },
         engine::{
@@ -309,7 +252,7 @@ async fn lifecycle() -> Result<()> {
     let initial = result(&mut rx).await?;
     assert!(initial.rule_preview.is_empty());
     assert_eq!(initial.config.core(), "concord");
-    assert_eq!(initial.installed, [Core::Smart]);
+    assert!(initial.core_installed);
     client.send(Action::View(None))?;
     assert_eq!(initial.config.app["autoStartCore"], true);
     let state = result(&mut rx).await?;
@@ -362,7 +305,7 @@ async fn lifecycle() -> Result<()> {
     let saved_control = fs::read(root.join("mihomo.yaml"))?;
     #[cfg(target_os = "macos")]
     {
-        assert!(!state.smart_authorized);
+        assert!(!state.core_authorized);
         client.send(Action::Tun(true))?;
         let error = result(&mut rx).await.err().expect("external sidecar");
         assert!(error.to_string().contains("macOS PKG"));

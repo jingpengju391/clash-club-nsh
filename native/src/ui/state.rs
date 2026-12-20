@@ -525,7 +525,7 @@ impl State {
                     self.expanded.set(None);
                     self.show_hidden.set(false);
                 }
-                // Mihomo's totals and speed samples belong to one core process.
+                // Concord's totals and speed samples belong to one core process.
                 if pid_changed || status.pid.is_none() {
                     self.speed.set(Speed::default());
                     self.summary.set(Summary::default());

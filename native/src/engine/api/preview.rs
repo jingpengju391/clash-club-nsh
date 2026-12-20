@@ -104,7 +104,7 @@ impl Proxies {
         let sources = config["proxy-providers"].as_object();
         for (id, source) in sources.into_iter().flatten() {
             let edits = &source["override"];
-            // File and HTTP providers, and complex renames, need Mihomo.
+            // File and HTTP providers, and complex renames, need Concord.
             if source["type"] != "inline"
                 || !edits["proxy-name"].is_null()
                 || !source["exclude-type"].is_null()

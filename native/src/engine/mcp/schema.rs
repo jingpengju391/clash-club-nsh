@@ -62,7 +62,7 @@ pub fn tools() -> &'static [Tool] {
         };
         add("get_state","Read app, core, active profile and permission state.",false,false,json!({}),&[]);
         add("list_profiles","List saved profiles with their editing revisions.",false,true,json!({}),&[]);
-        add("get_core_version","Read the running Mihomo version.",false,false,json!({}),&[]);
+        add("get_core_version","Read the running Concord version.",false,false,json!({}),&[]);
         add("list_proxy_groups","List proxy groups and current selections.",false,true,json!({}),&[]);
         add("list_group_members","List members and last delays of a proxy group.",false,true,json!({"group":name}),&["group"]);
         add("list_rules","List runtime rules and the current revision.",false,true,json!({}),&[]);

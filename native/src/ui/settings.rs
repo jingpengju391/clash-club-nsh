@@ -171,7 +171,7 @@ fn core(s: State) -> View {
         stack()
             .child(
                 section("Concord")
-                    .child(cores::choices(s))
+                    .child(cores::status(s))
                     .child(flag(
                         s,
                         "Smart 自动覆写",
@@ -301,7 +301,7 @@ fn tun(s: State) -> View {
             .child(setting("拥塞控制","跟随配置时沿用订阅或内核默认值",row().flex_wrap().children(["","cubic","reno","bbr"].map(|cc|chip(if cc.is_empty(){"跟随配置"}else{cc},
                 move||s.config().is_some_and(|c|string(&c.control["tun"],"congestion-controller")==cc),
                 move||s.change(Change::Set(json!({"tun":{"congestion-controller":(!cc.is_empty()).then_some(cc)}}))))))))
-            .child(nested(s,"tun","auto-route","自动路由","由 Mihomo 维护路由表"))
+            .child(nested(s,"tun","auto-route","自动路由","由 Concord 维护路由表"))
             .child(nested(s,"tun","auto-detect-interface","自动检测出口","跟随默认网络接口")))
         .child(section("接口配置")
             .child(row().child(field("设备名","设备名",device,false).flex_1()).child(field("MTU","1500",mtu,false).flex_1()))

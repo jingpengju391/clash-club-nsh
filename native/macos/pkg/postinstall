@@ -3,7 +3,7 @@ set -eu
 [ "$3" = / ] || exit 1
 core='/Applications/Clash Club.app/Contents/Resources/sidecar/concord'
 [ -f "$core" ] && [ ! -L "$core" ] && [ -u "$core" ] && [ "$(/usr/bin/stat -f %u "$core")" = 0 ] || {
-    echo 'The installed Smart core is missing its package permissions.' >&2
+    echo 'The installed Concord core is missing its package permissions.' >&2
     exit 1
 }
 

@@ -1,43 +1,17 @@
-//! Only built-in Concord is bundled. A channel never resolves to a stale
-//! build-time sidecar or to an arbitrary path taken from a profile or backup.
+//! Only the bundled executable is trusted, regardless of imported settings.
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Core {
-    Smart,
-}
+pub const ID: &str = "concord";
+pub const LABEL: &str = "Concord";
+pub const BINARY: &str = if cfg!(windows) { "concord.exe" } else { ID };
 
-impl Core {
-    pub const ALL: [Self; 1] = [Self::Smart];
-
-    pub fn from_id(id: &str) -> Result<Self> {
-        match id {
-            "concord" | "mihomo-smart" | "mihomo" | "mihomo-alpha" | "mihomo-specific" => {
-                Ok(Self::Smart)
-            }
-            _ => bail!("不支持的内核类型"),
-        }
+pub fn binary(assets: &Path) -> Result<PathBuf> {
+    let path = assets.join("sidecar").join(BINARY);
+    if !executable(&path) {
+        bail!("未找到可执行的内置 Concord，请先准备内核资源或重新安装应用");
     }
-
-    pub fn id(self) -> &'static str {
-        "concord"
-    }
-
-    pub fn label(self) -> &'static str {
-        "Concord"
-    }
-
-    pub fn binary(self, _root: &Path, assets: &Path) -> Result<PathBuf> {
-        let path =
-            assets
-                .join("sidecar")
-                .join(format!("{}{}", self.id(), std::env::consts::EXE_SUFFIX));
-        if !executable(&path) {
-            bail!("未找到可执行的内置 Concord，请先准备内核资源或重新安装应用");
-        }
-        Ok(path)
-    }
+    Ok(path)
 }
 
 fn executable(path: &Path) -> bool {

@@ -1,13 +1,12 @@
 use super::*;
-use crate::{config::core::Core, engine::events::Status};
+use crate::{config::core, engine::events::Status};
 
 fn entry(
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))] s: State,
     state: &Status,
-    channel: Core,
 ) -> View {
-    let name = channel.label();
-    let present = state.installed.contains(&channel);
+    let name = core::LABEL;
+    let present = state.core_installed;
     let detail = if present {
         "随应用内置"
     } else {
@@ -24,7 +23,7 @@ fn entry(
     }
     #[cfg(target_os = "macos")]
     if present {
-        if state.smart_authorized {
+        if state.core_authorized {
             line = line.child(secondary("PKG 已授权").text_color(good()));
         } else {
             line = line.child(secondary("使用 PKG 安装后可开启虚拟网卡"));
@@ -44,13 +43,11 @@ fn entry(
     line
 }
 
-pub(super) fn choices(s: State) -> impl IntoElement {
+pub(super) fn status(s: State) -> impl IntoElement {
     dynamic(move || {
         let Some(state) = s.status.get() else {
             return view();
         };
-        view()
-            .gap_2()
-            .children(Core::ALL.into_iter().map(|core| entry(s, &state, core)))
+        view().gap_2().child(entry(s, &state))
     })
 }
