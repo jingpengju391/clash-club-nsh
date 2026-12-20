@@ -225,12 +225,81 @@ impl ProxyWatch {
     }
 }
 
-impl Api {
-    pub(crate) async fn load_states(&self, groups: &mut Proxies, names: &[String]) -> Result<()> {
-        if !names.is_empty() {
-            groups.states(self.ipc()?, json!({"names":names})).await?;
+// This cache belongs to one Process. Route counters can repeat after a restart.
+// Selection seq also covers pins that leave the current route unchanged.
+#[derive(Default)]
+pub(crate) struct PageCache(Option<PageSnapshot>);
+
+struct PageSnapshot {
+    key: (u64, u64, u64),
+    groups: Arc<Proxies>,
+    last: Instant,
+}
+
+impl PageCache {
+    pub fn expire(&mut self) {
+        if self
+            .0
+            .as_ref()
+            .is_some_and(|page| page.last.elapsed() >= Duration::from_secs(30))
+        {
+            self.0 = None;
         }
-        Ok(())
+    }
+
+    pub async fn read(&mut self, api: &Api, selection: u64) -> Result<Arc<Proxies>> {
+        let rpc = api.ipc()?;
+        // Drop the subscription immediately. An idle MCP session needs no watcher.
+        let key = if rpc.supports("route.watch") {
+            rpc.subscribe("route.watch", json!({}))
+                .await
+                .ok()
+                .and_then(|feed| {
+                    let v = feed.snapshot;
+                    if v["running"] != true {
+                        return None;
+                    }
+                    Some((v["epoch"].as_u64()?, v["version"].as_u64()?, selection))
+                })
+        } else {
+            None
+        };
+        self.expire();
+        if let Some(page) = &mut self.0
+            && Some(page.key) == key
+        {
+            page.last = Instant::now();
+            return Ok(page.groups.clone());
+        }
+        self.0 = None;
+        let groups = Arc::new(api.topology().await?);
+        self.0 = key.map(|key| PageSnapshot {
+            key,
+            groups: groups.clone(),
+            last: Instant::now(),
+        });
+        Ok(groups)
+    }
+}
+
+impl Api {
+    pub(crate) async fn member_states(
+        &self,
+        names: &[String],
+    ) -> Result<HashMap<String, (bool, Option<u32>)>> {
+        if names.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let states: States = serde_json::from_value(
+            self.ipc()?
+                .call("proxy.states", json!({"names":names}))
+                .await?,
+        )?;
+        Ok(states
+            .proxies
+            .into_iter()
+            .map(|s| (s.name, (s.alive, s.history.last().map(|h| h.delay))))
+            .collect())
     }
 
     pub(crate) async fn topology(&self) -> Result<Proxies> {
@@ -295,6 +364,52 @@ mod tests {
                 Some("")
             );
         }
+        core.stop().await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires bundled Concord"]
+    async fn loopback_proxy_pages_follow_selection_and_provider_replacement() -> Result<()> {
+        use crate::engine::process::Signal;
+        let dir = tempfile::tempdir()?;
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work)?;
+        std::fs::write(
+            work.join("nodes.yaml"),
+            "proxies: [{name: old, type: http, server: 127.0.0.1, port: 1}]",
+        )?;
+        let (mut core,_) = start(dir.path(),json!({
+            "proxy-providers":{"test":{"type":"file","path":"./nodes.yaml","health-check":{"enable":false,"url":"http://127.0.0.1:1"}}},
+            "proxy-groups":[{"name":"A","type":"select","proxies":["DIRECT","REJECT"],"use":["test"]}],
+            "rules":["MATCH,DIRECT"]
+        })).await?;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Signal::Events(changes) = core.next_signal().await
+                    && !changes.providers.is_empty()
+                {
+                    break;
+                }
+            }
+        })
+        .await?;
+        let api = &core.api;
+        let cache = &mut core.pages;
+        let first = cache.read(api, 1).await?;
+        assert!(first.proxies.contains_key("old"));
+        assert!(Arc::ptr_eq(&first, &cache.read(api, 1).await?));
+        api.select("A", "REJECT").await?;
+        let changed = cache.read(api, 1).await?;
+        assert_eq!(changed.proxies["A"].now, "REJECT");
+        let pinned = cache.read(api, 2).await?;
+        assert!(!Arc::ptr_eq(&changed, &pinned));
+        api.ipc()?.call("provider.sideLoad",json!({"name":"test","data":"proxies: [{name: new, type: http, server: 127.0.0.1, port: 1}]"})).await?;
+        let updated = cache.read(api, 2).await?;
+        assert!(!updated.proxies.contains_key("old"));
+        assert!(updated.proxies.contains_key("new"));
+        cache.0.as_mut().unwrap().last -= Duration::from_secs(31);
+        cache.expire();
+        assert!(cache.0.is_none());
         core.stop().await
     }
 
@@ -373,10 +488,10 @@ mod tests {
         ],"rules":["MATCH,DIRECT"]})).await?;
         let api = &core.api;
         let rpc = api.rpc.as_ref().unwrap();
-        let mut page = api.topology().await?;
-        api.load_states(&mut page, &["DIRECT".into()]).await?;
-        assert!(page.proxies["DIRECT"].alive.is_some());
-        assert!(page.proxies["REJECT"].alive.is_none());
+        let page = api.member_states(&["DIRECT".into()]).await?;
+        assert!(page.contains_key("DIRECT"));
+        assert!(!page.contains_key("REJECT"));
+        assert!(api.member_states(&[]).await?.is_empty());
         let mut watch = ProxyWatch::open(rpc, None).await?;
         let reference: Proxies = api.get("/proxies").await?;
         let dashboard = ProxyWatch::open(rpc, Some("rule")).await?;

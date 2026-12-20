@@ -359,6 +359,7 @@ impl Service {
                     None=>self.mcp_cancel(true).await,
                 },
                 _=schedule.tick()=> {
+                    if let Some(process) = &mut self.process { process.pages.expire(); }
                     if self.listening() { self.portrait.save(&self.ws); }
                     self.scheduled();
                 },

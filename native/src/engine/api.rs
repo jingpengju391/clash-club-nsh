@@ -2,7 +2,7 @@
 //! rule flags and fallback streams. The system proxy helper uses a local socket.
 mod preview;
 mod proxies;
-pub(super) use proxies::ProxyWatch;
+pub(super) use proxies::{PageCache, ProxyWatch};
 mod resources;
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::StreamExt;

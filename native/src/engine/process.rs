@@ -138,6 +138,7 @@ pub struct Process {
     child: Child,
     monitor: monitor::Monitor,
     pub(super) selection_seq: u64,
+    pub(super) pages: super::api::PageCache,
     rpc: concord::ConcordRpc,
     #[cfg(target_os = "macos")]
     output: Option<CoreOutput>,
@@ -443,6 +444,7 @@ impl Process {
             child,
             monitor,
             selection_seq: 0,
+            pages: Default::default(),
             rpc,
             #[cfg(target_os = "macos")]
             output,

@@ -173,8 +173,16 @@ impl Service {
             | "test_proxy_delay"
             | "select_proxy"
             | "reset_proxy_selection" => {
-                let api = self.live()?;
-                let mut proxies = api.topology().await.map_err(|_| Error::Core)?;
+                let process = self.process.as_mut().ok_or(Error::Core)?;
+                let api = &process.api;
+                let proxies = match name {
+                    "list_proxy_groups" | "list_group_members" => process
+                        .pages
+                        .read(api, process.selection_seq)
+                        .await
+                        .map_err(|_| Error::Core)?,
+                    _ => std::sync::Arc::new(api.topology().await.map_err(|_| Error::Core)?),
+                };
                 if name == "list_proxy_groups" {
                     return Ok(page(a,proxies.proxies.iter().filter(|(_,g)| !g.all.is_empty()).map(|(key,g)|json!({
                         "name":key,"type":g.kind,"selected":g.now,"memberCount":g.all.len(),"hidden":g.hidden
@@ -187,23 +195,18 @@ impl Service {
                     .ok_or(Error::NotFound)?;
                 if name == "list_group_members" {
                     let (offset, limit) = pagination(a);
-                    let members: Vec<_> = target
-                        .all
-                        .iter()
-                        .skip(offset)
-                        .take(limit)
-                        .cloned()
-                        .collect();
-                    api.load_states(&mut proxies, &members)
+                    let members = target.all.get(offset..).unwrap_or_default();
+                    let states = api
+                        .member_states(&members[..limit.min(members.len())])
                         .await
                         .map_err(|_| Error::Core)?;
-                    let target = &proxies.proxies[group];
                     return Ok(page(
                         a,
                         target.all.iter().map(|n| {
                             let p = proxies.proxies.get(n);
-                            json!({"name":n,"type":p.map(|p|&p.kind),"alive":p.and_then(|p|p.alive),
-                            "delay":p.and_then(|p|p.history.last()).map(|h|h.delay)})
+                            let state = states.get(n);
+                            json!({"name":n,"type":p.map(|p|&p.kind),"alive":state.map(|s|s.0),
+                            "delay":state.and_then(|s|s.1)})
                         }),
                     ));
                 }
