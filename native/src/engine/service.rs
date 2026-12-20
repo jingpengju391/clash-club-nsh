@@ -991,16 +991,7 @@ impl Service {
         if self.catalog.app["autoCloseConnectionOnlyGroup"] != true {
             return api.close(None).await;
         }
-        let snapshot: super::api::Connections = api.get("/connections").await?;
-        for c in snapshot
-            .connections
-            .iter()
-            .filter(|c| c.chains.iter().any(|g| g == group))
-        {
-            // Connections can disappear between taking the snapshot and closing.
-            let _ = api.close(Some(&c.id)).await;
-        }
-        Ok(())
+        api.close_group(group).await
     }
 
     fn scheduled(&mut self) {
@@ -1711,7 +1702,13 @@ impl Service {
             .as_u64()
             .unwrap_or(5000);
         self.delay = Some(tokio::spawn(async move {
-            stream::iter(names)
+            let mut pending = names.iter().cloned().collect::<HashSet<_>>();
+            if let Some(rpc) = api.rpc.as_ref().filter(|r| r.supports("delay.run"))
+                && !names.is_empty()
+            {
+                let _ = run_delays(rpc, &names, &url, ms, &mut pending, &tx).await;
+            }
+            stream::iter(names.into_iter().filter(|name| pending.remove(name)))
                 .for_each_concurrent(8, |name| {
                     let tx = tx.clone();
                     let api = &api;
@@ -1728,6 +1725,44 @@ impl Service {
     }
 }
 
+async fn run_delays(
+    rpc: &super::process::rpc::Rpc,
+    names: &[String],
+    url: &str,
+    ms: u64,
+    pending: &mut HashSet<String>,
+    tx: &mpsc::Sender<Event>,
+) -> Result<()> {
+    let ms = ms.clamp(500, 20000);
+    let mut feed = rpc
+        .subscribe(
+            "delay.run",
+            json!({"proxies":names,"url":url,"timeout":ms,"concurrency":8}),
+        )
+        .await?;
+    while !pending.is_empty() {
+        for item in tokio::time::timeout(Duration::from_millis(ms + 3000), feed.next()).await?? {
+            match string(&item, "type") {
+                "result" => {
+                    let name = string(&item, "name");
+                    let value = item["value"].as_i64().context("测速结果缺失")?;
+                    if pending.remove(name) {
+                        tx.send(Event::Delay(
+                            name.into(),
+                            u32::try_from(value).unwrap_or_default(),
+                        ))
+                        .await
+                        .map_err(|_| anyhow::anyhow!("测速已取消"))?;
+                    }
+                }
+                "done" => return Ok(()),
+                _ => anyhow::bail!("未知测速事件"),
+            }
+        }
+    }
+    Ok(())
+}
+
 fn merge_settings(to: &mut Value, patch: Value) -> Result<()> {
     crate::config::compile::merge(to, patch, false)
 }
@@ -1735,6 +1770,80 @@ fn merge_settings(to: &mut Value, patch: Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires prepared Concord sidecar"]
+    async fn batch_loopback_delay_and_selective_disconnect() -> Result<()> {
+        use crate::engine::loopback::{pair, start};
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+            time::timeout,
+        };
+        let tmp = tempfile::tempdir()?;
+        let a = TcpListener::bind("127.0.0.1:0").await?;
+        let b = TcpListener::bind("127.0.0.1:0").await?;
+        let (core,port)=start(tmp.path(),json!({
+            "proxy-groups":[{"name":"A","type":"select","proxies":["DIRECT","REJECT"]},{"name":"B","type":"select","proxies":["DIRECT","REJECT"]}],
+            "rules":[format!("DST-PORT,{},A",a.local_addr()?.port()),"MATCH,B"]
+        })).await?;
+        timeout(Duration::from_secs(8), async {
+            let (mut first, _one) = pair(port, &a).await?;
+            let (mut second, _two) = pair(port, &a).await?;
+            let (mut third, mut peer) = pair(port, &b).await?;
+            core.api.close_group("absent").await?;
+            assert_eq!(
+                core.api
+                    .get::<Connections>("/connections")
+                    .await?
+                    .connections
+                    .len(),
+                3
+            );
+            core.api.close_group("A").await?;
+            for socket in [&mut first, &mut second] {
+                assert_eq!(socket.read(&mut [0]).await.unwrap_or_default(), 0);
+            }
+            third.write_all(b"ok").await?;
+            let mut buf = [0; 2];
+            peer.read_exact(&mut buf).await?;
+            assert_eq!(&buf, b"ok");
+            let (tx, mut rx) = mpsc::channel(4);
+            let url = format!("http://{}/test", b.local_addr()?);
+            let serve = tokio::spawn(async move {
+                for _ in 0..2 {
+                    let (mut conn, _) = b.accept().await?;
+                    let _ = conn.read(&mut [0; 1024]).await?;
+                    tokio::time::sleep(Duration::from_millis(15)).await;
+                    conn.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                        .await?;
+                }
+                anyhow::Ok(())
+            });
+            let names = vec!["A".to_owned(), "B".to_owned()];
+            let mut pending = names.iter().cloned().collect();
+            run_delays(
+                core.api.rpc.as_ref().unwrap(),
+                &names,
+                &url,
+                2000,
+                &mut pending,
+                &tx,
+            )
+            .await?;
+            assert!(pending.is_empty());
+            let mut seen = HashSet::new();
+            while let Ok(Event::Delay(name, ms)) = rx.try_recv() {
+                assert!(ms > 0);
+                seen.insert(name);
+            }
+            assert_eq!(seen, names.into_iter().collect());
+            serve.await??;
+            anyhow::Ok(())
+        })
+        .await??;
+        core.stop().await
+    }
 
     #[test]
     fn standby_keeps_outbound_settings_only() {

@@ -534,7 +534,51 @@ impl Api {
         .await?;
         Ok(())
     }
+    pub(super) async fn close_group(&self, group: &str) -> Result<()> {
+        // Take a fresh snapshot. The UI cache may still have queued changes.
+        if let Some(rpc) = self
+            .rpc
+            .as_ref()
+            .filter(|r| r.supports("connection.watch") && r.supports("connection.close"))
+        {
+            let snapshot = rpc
+                .subscribe("connection.watch", json!({"counters":false}))
+                .await?
+                .snapshot;
+            let ids = crate::config::array(&snapshot, "connections")
+                .iter()
+                .filter(|row| {
+                    crate::config::array(row, "chains")
+                        .iter()
+                        .any(|name| name == group)
+                })
+                .filter_map(|row| row["id"].as_u64())
+                .collect::<Vec<_>>();
+            if !ids.is_empty() {
+                rpc.call("connection.close", json!({"ids":ids})).await?;
+            }
+        } else {
+            let snapshot: Connections = self.get("/connections").await?;
+            for c in snapshot
+                .connections
+                .iter()
+                .filter(|c| c.chains.iter().any(|g| g == group))
+            {
+                let _ = self.close(Some(&c.id)).await;
+            }
+        }
+        Ok(())
+    }
+
     pub async fn close(&self, id: Option<&str>) -> Result<()> {
+        if let Some(rpc) = self.rpc.as_ref().filter(|r| r.supports("connection.close")) {
+            let params = match id {
+                Some(id) => json!({"ids":[id.parse::<u64>()?]}),
+                None => json!({"all":true}),
+            };
+            rpc.call("connection.close", params).await?;
+            return Ok(());
+        }
         let path = match id {
             Some(id) => format!("/connections/{}", urlencoding::encode(id)),
             None => "/connections".into(),
