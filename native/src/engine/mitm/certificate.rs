@@ -172,6 +172,7 @@ mod tests {
             running: Some((core.api.clone(), core.files.clone())),
             assets: storage::assets()?,
             current: String::new(),
+            local_scripts: Value::Null,
         };
         let key = core.files.dir.join("mitm/ca.key");
         let dest = temp.path().join("public.crt");

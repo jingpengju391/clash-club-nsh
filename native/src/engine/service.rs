@@ -339,7 +339,7 @@ impl Service {
                             Err(anyhow::anyhow!("探测期间已切换代理，请重新探测"))
                         }
                         Ok(event)=>{
-                            if job.origin==self.page || !matches!(event,Event::Detail(..) | Event::Mesh(_) | Event::MeshLogin(_) | Event::MitmModules(_)) {
+                            if job.origin==self.page || matches!(event, Event::Notice(_)) {
                                 self.emit(event).await;
                             }
                             Ok(())
@@ -1738,7 +1738,16 @@ impl Service {
                     .as_ref()
                     .filter(|_| matches!(request, super::tools::Tool::Probe { .. }))
                     .map(|p| p.selection_seq);
+                use super::mitm::Request::{ReviewScript, RunScript};
+                let local_scripts = match &request {
+                    super::tools::Tool::Mitm(ReviewScript(_) | RunScript(_)) => {
+                        ensure!(self.page == Some(Page::Core), "请在内核设置中检查脚本");
+                        self.catalog.control["mitm"]["script"].clone()
+                    }
+                    _ => Value::Null,
+                };
                 let session = super::tools::Session {
+                    local_scripts,
                     running: self
                         .process
                         .as_ref()

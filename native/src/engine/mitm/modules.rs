@@ -354,6 +354,7 @@ mod tests {
             running: None,
             assets: storage::assets()?,
             current: String::new(),
+            local_scripts: Value::Null,
         };
         let path = temp.path().join("module");
         for (request, input, expected) in [

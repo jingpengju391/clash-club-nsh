@@ -161,6 +161,7 @@ mod tests {
             running: None,
             assets: storage::assets()?,
             current: String::new(),
+            local_scripts: Value::Null,
         };
         let path = root.join("input.yaml");
         let mrs = root.join("output.mrs");

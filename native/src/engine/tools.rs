@@ -29,6 +29,7 @@ pub(super) struct Session {
     pub running: Option<(Api, CoreFiles)>,
     pub assets: PathBuf,
     pub current: String,
+    pub local_scripts: serde_json::Value,
 }
 impl Session {
     pub fn live(&self) -> Result<&(Api, CoreFiles)> {

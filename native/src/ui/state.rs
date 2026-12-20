@@ -591,6 +591,14 @@ impl State {
                 }
             }
             Event::Detail(title, text) => self.panel.set(Some(Panel::Detail(title, text))),
+            Event::ReviewScript(review) => {
+                if self.viewing(Page::Core)
+                    && self.running()
+                    && self.panel.with_untracked(Option::is_none)
+                {
+                    mitm::confirm_script(self, review);
+                }
+            }
             Event::MitmModules(modules) => {
                 if self.viewing(Page::Core) && self.running() {
                     self.modules.set(Some(modules));

@@ -1,5 +1,5 @@
 //! Profile operations work both before startup and against the live private IPC.
-//! A temporary instance never starts listeners or applies the candidate.
+//! Profile validation never starts listeners or applies the candidate.
 use super::{CoreFiles, Process, concord::ConcordRpc, diagnostic::diagnostic, rpc::Rpc};
 use crate::config::{array, string, yaml};
 use anyhow::{Context, Result, bail, ensure};
@@ -77,7 +77,7 @@ fn summarize(mut items: Vec<String>) -> String {
 
 impl Inspector {
     /// Some operations write fixed paths under home even when only inspecting.
-    /// Give them a separate process with no runtime configuration or listeners.
+    /// Give them a separate process with no user configuration or listeners.
     pub(crate) async fn isolated(binary: PathBuf) -> Result<Self> {
         let mut builder = tempfile::Builder::new();
         builder.prefix("concord-tool-");

@@ -12,6 +12,8 @@ use std::{path::PathBuf, sync::Arc};
 
 mod certificate;
 mod modules;
+mod script;
+pub use script::Review;
 
 #[derive(Clone)]
 pub enum Request {
@@ -19,6 +21,8 @@ pub enum Request {
     Validate(PathBuf),
     ReadModule(PathBuf),
     Modules,
+    ReviewScript(String),
+    RunScript(Review),
     Fetch(modules::Target),
 }
 
@@ -38,6 +42,8 @@ impl Request {
             Self::Certificate(request) => request.run(session).await,
             Self::Validate(path) => modules::inspect(session, path, false).await,
             Self::ReadModule(path) => modules::inspect(session, path, true).await,
+            Self::ReviewScript(name) => script::review(session, name).await,
+            Self::RunScript(review) => review.execute(session).await,
             Self::Modules => modules::status(session.live()?.0.ipc()?, None).await,
             Self::Fetch(target) => modules::status(session.live()?.0.ipc()?, Some(target)).await,
         }

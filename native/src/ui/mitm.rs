@@ -55,6 +55,32 @@ fn modules(s: State, offset: Signal<usize>) -> View {
     body
 }
 
+pub(super) fn confirm_script(s: State, review: crate::engine::mitm::Review) {
+    s.confirm(
+        "试运行本机脚本",
+        review.description(),
+        action(Request::RunScript(review)),
+    )
+}
+
+fn script_test(s: State) -> View {
+    let name = signal(String::new());
+    let check = button("核对脚本", move || {
+        s.send(action(Request::ReviewScript(
+            name.get_untracked().trim().to_owned(),
+        )))
+    })
+    .disabled(move || name.with(|n| n.trim().is_empty()));
+    row()
+        .flex_wrap()
+        .child(
+            field("本机脚本", "mitm.script 中的任务名称", name, false)
+                .flex_1()
+                .min_w(px(160.)),
+        )
+        .child(check)
+}
+
 fn certificates(s: State) -> View {
     use crate::engine::mitm::Certificate;
     let request = move |op| action(Request::Certificate(op));
@@ -122,4 +148,5 @@ pub(super) fn settings(s: State) -> View {
         )
         .child(dynamic_view(move || modules(s, offset)))
         .child(when(move || s.running(), move || certificates(s)))
+        .child(when(move || s.running(), move || script_test(s)))
 }
