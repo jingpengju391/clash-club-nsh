@@ -1365,7 +1365,7 @@ fn pkg_permission_is_read_only_and_separate_from_tun() -> Result<(), String> {
     );
     app.wait_for("停止内核")?;
     app.press("label:内核设置 >> nth=0")?;
-    app.wait_for("PKG 已授权")?;
+    app.wait_for("网络服务已授权")?;
     assert!(!app.shows("授权 Smart") && !app.shows("撤销授权"));
     app.press("label:虚拟网卡开关")?;
     app.wait_for("模拟已开启")?;
@@ -1375,10 +1375,10 @@ fn pkg_permission_is_read_only_and_separate_from_tun() -> Result<(), String> {
     app.press("label:虚拟网卡开关")?;
     app.wait_for("模拟已开启")?;
     app.press("停止 Concord")?;
-    app.wait_for("PKG 已授权")?;
+    app.wait_for("网络服务已授权")?;
     app.press("取消自动开启 TUN")?;
     app.wait_for("模拟已关闭")?;
-    assert!(app.shows("PKG 已授权"));
+    assert!(app.shows("网络服务已授权"));
     Ok(())
 }
 

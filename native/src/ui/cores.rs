@@ -24,9 +24,9 @@ fn entry(
     #[cfg(target_os = "macos")]
     if present {
         if state.core_authorized {
-            line = line.child(secondary("PKG 已授权").text_color(good()));
+            line = line.child(secondary("网络服务已授权").text_color(good()));
         } else {
-            line = line.child(secondary("使用 PKG 安装后可开启虚拟网卡"));
+            line = line.child(secondary("开启系统代理或虚拟网卡时授权后台服务"));
         }
         if state.pid.is_some() {
             return line.child(

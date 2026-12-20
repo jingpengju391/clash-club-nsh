@@ -142,18 +142,10 @@ impl CoreFiles {
     }
 
     #[cfg(target_os = "macos")]
-    pub(super) fn authorized(binary: &Path) -> bool {
-        use std::os::unix::fs::MetadataExt;
-        binary.symlink_metadata().is_ok_and(|m| {
-            m.is_file() && m.uid() == 0 && m.mode() & 0o4001 == 0o4001 && m.mode() & 0o022 == 0
-        })
-    }
-
-    #[cfg(target_os = "macos")]
     pub(super) fn check_authorization(&self, cfg: &Value) -> Result<()> {
         ensure!(
-            cfg["tun"]["enable"] != true || Self::authorized(&self.binary),
-            "内置 Concord 缺少虚拟网卡权限，请使用 macOS PKG 安装 Clash Club 后重试"
+            cfg["tun"]["enable"] != true || super::network::authorized(),
+            "请先在系统设置 → 通用 → 登录项与扩展中允许 Clash Club 在后台运行"
         );
         Ok(())
     }
@@ -345,13 +337,7 @@ impl Process {
         if cfg["tun"]["enable"] == true && (self.faulty("tun") || current["tun"]["enable"] != true)
         {
             #[cfg(target_os = "macos")]
-            if CoreFiles::authorized(&self.files.binary) {
-                bail!("内核已授权，但虚拟网卡未启用。请检查网卡设备名和其他 VPN 是否冲突。");
-            }
-            #[cfg(target_os = "macos")]
-            anyhow::bail!(
-                "虚拟网卡未启用。请使用已获 TUN 权限的内核，并检查其他 VPN 是否占用网卡。系统代理助手仅负责代理设置。"
-            );
+            bail!("虚拟网卡未启用，请检查网络服务授权、设备名及其他 VPN 的路由冲突");
             #[cfg(not(target_os = "macos"))]
             anyhow::bail!("虚拟网卡未启用，请检查系统权限");
         }

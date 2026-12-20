@@ -469,7 +469,7 @@ fn tun(s: State) -> View {
     let exclude = signal(join(cfg, "route-exclude-address"));
     scrolled(stack()
         .child(section("TUN")
-            .child(setting("虚拟网卡","需要内核具备配置虚拟网卡和系统路由的权限",network_toggle(s, Page::Tun, "虚拟网卡")))
+            .child(setting("虚拟网卡","通过虚拟网卡和系统路由接管流量",network_toggle(s, Page::Tun, "虚拟网卡")))
             .child(setting("拥塞控制","跟随配置时沿用订阅或内核默认值",row().flex_wrap().children(["","cubic","reno","bbr"].map(|cc|chip(if cc.is_empty(){"跟随配置"}else{cc},
                 move||s.config().is_some_and(|c|string(&c.control["tun"],"congestion-controller")==cc),
                 move||s.change(Change::Set(json!({"tun":{"congestion-controller":(!cc.is_empty()).then_some(cc)}}))))))))
@@ -497,6 +497,7 @@ fn proxy(s: State) -> View {
         s.config()
             .is_some_and(|c| c.app["sysProxy"]["mode"] == "auto")
     };
+    let locked = move || !cfg!(target_os = "macos") && s.system_proxy();
     let mode = row().children(
         [("manual", "手动代理"), ("auto", "PAC")].map(|(key, title)| {
             chip(
@@ -504,14 +505,18 @@ fn proxy(s: State) -> View {
                 move || pac() == (key == "auto"),
                 move || s.change(Change::Settings(json!({"sysProxy":{"mode":key}}))),
             )
-            .disabled(move || s.system_proxy())
+            .disabled(locked)
         }),
     );
     let status = dynamic(move || {
         if s.system_proxy() {
             setting(
                 "代理开关",
-                "关闭后可更改代理方式和配置。",
+                if cfg!(target_os = "macos") {
+                    "切换方式或保存配置后立即生效。"
+                } else {
+                    "关闭后可更改代理方式和配置。"
+                },
                 network_toggle(s, Page::Proxy, "系统代理"),
             )
         } else if !s.config().is_some_and(|c| c.has_profile()) {
@@ -553,7 +558,7 @@ fn proxy(s: State) -> View {
                     ))
                     .child(when(
                         || cfg!(target_os = "macos"),
-                        || secondary("macOS 的手动代理和 PAC 均由独立的系统代理助手设置。助手随 PKG 安装。"),
+                        || secondary("macOS 的手动代理和 PAC 由随 PKG 安装的网络服务设置。"),
                     )),
             )
             .child(
@@ -578,7 +583,7 @@ fn proxy(s: State) -> View {
                                         json!({"sysProxy":{"pacScript":script.get_untracked()}}),
                                     ))
                                 })
-                                .disabled(move || s.system_proxy()),
+                                .disabled(locked),
                             ),
                         )
                 })
@@ -597,7 +602,7 @@ fn proxy(s: State) -> View {
                                         json!({"sysProxy":{"bypass":csv(&bypass.get_untracked())}}),
                                     ))
                                 })
-                                .disabled(move || s.system_proxy()),
+                                .disabled(locked),
                             ),
                         )
                 }),
