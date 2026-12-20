@@ -52,22 +52,22 @@ impl Entrance {
             .bind_transform(nsh_core::TransformKind::ScaleX, &progress)
     }
 
-    // Reveal the original samples without moving them along the time axis.
-    pub fn chart(self, width: f32, height: f32) -> Painter {
-        let painter = Painter::new();
+    // Move the clip and counter-translate the chart so samples stay in place.
+    // An animated Painter clip redraws every frame and switches NSH on macOS
+    // to the much more expensive high-frequency canvas drawing path.
+    pub fn chart(self, drawing: nsh_core::element::CanvasView) -> impl IntoElement {
         let Some(progress) = self.0 else {
-            return painter;
+            return drawing.into_element();
         };
-        let edge = progress.mul(width);
-        painter
-            .begin_path()
-            .move_to(0., 0.)
-            .line_to(&edge, 0.)
-            .line_to(&edge, height)
-            .line_to(0., height)
-            .close_path()
-            .clip()
-            .begin_path()
+        let width = animated_value(0.);
+        let offset = progress.sub(1.).mul(&width);
+        view()
+            .size_full()
+            .overflow_hidden()
+            .on_layout(move |b: &Bounds<Points>| width.set(b.size.width.0))
+            .bind_translate_x(&offset)
+            .child(drawing.bind_translate_x(&offset.mul(-1.)))
+            .into_element()
     }
 }
 

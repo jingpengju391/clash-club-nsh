@@ -2182,6 +2182,73 @@ fn sunset_route_buttons_select_test_and_recover_from_failed_changes() -> Result<
 }
 
 #[test]
+fn chart_reveal_clips_without_moving_samples_on_resize() -> Result<(), String> {
+    #[component]
+    fn ChartFixture() -> impl IntoElement {
+        crate::app_window()
+            .id("chart")
+            .default_size(size(px(400.), px(200.)))
+            .open(true)
+            .content(probe)
+    }
+    fn probe() -> impl IntoElement {
+        let hit = signal(-1);
+        let drawing = nsh_core::element::canvas(Painter::new())
+            .size_full()
+            .on_press(move |event: &nsh_core::PressEvent| {
+                hit.set(event.position.x.0.round() as i32)
+            });
+        // Press through fixed targets to hit-test the animated clip.
+        let target = |name: &'static str| {
+            view()
+                .absolute()
+                .size(px(50.))
+                .label(name)
+                .pointer_events(PointerEvents::None)
+                .on_press(|| ())
+        };
+        view()
+            .size_full()
+            .on_press(move || hit.set(-1))
+            .child(Entrance::stage(3).chart(drawing))
+            .child(target("left").left(px(0.)))
+            .child(target("right").right(px(0.)))
+            .child(
+                label(move || format!("sample {}", hit.get()))
+                    .absolute()
+                    .bottom(px(0.)),
+            )
+    }
+
+    for reduced in [false, true] {
+        let mut config = fixture_config(
+            Root::of::<ChartFixture>(),
+            nsh_core::platform::Os::MacOs,
+            400.,
+            200.,
+        );
+        config.environment.reduce_motion = reduced;
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("label:left")?;
+        app.pause_clock()?;
+        app.run_for(Duration::from_millis(150))?;
+        for width in [400., 800.] {
+            app.set_viewport(size(px(width), px(200.)))?;
+            app.press("label:left")?;
+            assert!(app.shows("sample 25"));
+            app.press("label:right")?;
+            let expected = if reduced { width as i32 - 25 } else { -1 };
+            assert!(app.shows(&format!("sample {expected}")));
+        }
+        app.run_for(Duration::from_millis(400))?;
+        app.press("label:right")?;
+        assert!(app.shows("sample 775"));
+    }
+    Ok(())
+}
+
+#[test]
 fn navigation_and_search_stay_interactive_during_transitions() -> Result<(), String> {
     for reduce_motion in [false, true] {
         let mut config = EngineConfig::new(Root::of::<RouteFixture>());

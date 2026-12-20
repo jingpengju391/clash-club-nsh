@@ -68,28 +68,20 @@ fn graph(
     series: impl Fn() -> Vec<(u64, u64)> + 'static,
 ) -> View {
     let size = signal((0f32, 0f32));
+    let drawing = nsh_core::element::canvas(move || {
+        let (w, h) = size.get();
+        if w < 2. || h < 10. {
+            return Painter::new();
+        }
+        paint(&style, colors.map(resolved), &series(), w, h)
+    })
+    .size_full();
     view()
         .w_full()
         .overflow_hidden()
         .flex_shrink_0()
         .on_layout(move |b: &Bounds<Points>| size.set((b.size.width.0, b.size.height.0)))
-        .child(
-            nsh_core::element::canvas(move || {
-                let (w, h) = size.get();
-                if w < 2. || h < 10. {
-                    return Painter::new();
-                }
-                paint(
-                    entrance.chart(w, h),
-                    &style,
-                    colors.map(resolved),
-                    &series(),
-                    w,
-                    h,
-                )
-            })
-            .size_full(),
-        )
+        .child(entrance.chart(drawing))
 }
 
 fn disk(p: Painter, x: f32, y: f32, r: f32, color: Hsla) -> Painter {
@@ -173,15 +165,8 @@ fn layer_path(
     })
 }
 
-fn paint(
-    painter: Painter,
-    style: &Plot,
-    colors: [Hsla; 3],
-    data: &[(u64, u64)],
-    w: f32,
-    h: f32,
-) -> Painter {
-    let mut p = backdrop(style, painter, colors, w, h);
+fn paint(style: &Plot, colors: [Hsla; 3], data: &[(u64, u64)], w: f32, h: f32) -> Painter {
+    let mut p = backdrop(style, Painter::new(), colors, w, h);
     let area = match style {
         Plot::Area => Some(0),
         Plot::UploadArea => Some(1),
