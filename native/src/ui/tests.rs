@@ -181,7 +181,13 @@ fn fixture(width: f32, height: f32) -> Headless {
 }
 
 fn fixture_on(root: Root, os: nsh_core::platform::Os, width: f32, height: f32) -> Headless {
-    Headless::start(fixture_config(root, os, width, height)).unwrap()
+    let config = fixture_config(root, os, width, height);
+    let viewport = config.viewport;
+    let mut app = Headless::start(config).unwrap();
+    // NSH opens the desktop window at its own default size before it can be resized.
+    app.first_render().unwrap();
+    app.set_viewport(viewport).unwrap();
+    app
 }
 
 fn fixture_config(root: Root, os: nsh_core::platform::Os, width: f32, height: f32) -> EngineConfig {

@@ -1,6 +1,6 @@
 # Clash Club
 
-`mod` 分支的桌面入口采用 NSH 0.10.0 的 Rust 组件。窗口、托盘、订阅管理和 Mihomo 控制均由原生程序负责。启动内核后，应用通过私有 Unix socket 或 Windows 命名管道与独立的 Mihomo 进程通信。原生包不需要 Node.js 或网页管理服务。JavaScript 覆写在编译配置时按需使用 QuickJS。整窗主题插件也使用 QuickJS，导入后由原生组件渲染。
+`mod` 分支的桌面入口采用 NSH 0.10.1 的 Rust 组件。窗口、托盘、订阅管理和 Mihomo 控制均由原生程序负责。启动内核后，应用通过私有 Unix socket 或 Windows 命名管道与独立的 Mihomo 进程通信。原生包不需要 Node.js 或网页管理服务。JavaScript 覆写在编译配置时按需使用 QuickJS。整窗主题插件也使用 QuickJS，导入后由原生组件渲染。
 
 ## Windows x64 安装
 
