@@ -18,6 +18,14 @@ const EXE: &str = if cfg!(windows) {
 };
 use crate::config::core::BINARY;
 
+const TSNET: &str = if cfg!(windows) {
+    "concord_tsnet.dll"
+} else if cfg!(target_os = "macos") {
+    "libconcord_tsnet.dylib"
+} else {
+    "libconcord_tsnet.so"
+};
+
 fn entries(dir: &Path, files: &[&str], dirs: &[&str]) -> Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -74,9 +82,18 @@ fn installation(exe: &Path, data: &Path) -> Result<Installation> {
         entries(
             &contents,
             &["Info.plist"],
-            &["MacOS", "Resources", "_CodeSignature"],
+            &["MacOS", "Resources", "_CodeSignature", "Library"],
         )?;
-        entries(&bin, &[EXE], &[])?;
+        entries(&bin, &[EXE, "club-network"], &[])?;
+        let library = contents.join("Library");
+        if library.is_dir() {
+            entries(&library, &[], &["LaunchDaemons"])?;
+            entries(
+                &library.join("LaunchDaemons"),
+                &["org.clash.club.network.plist"],
+                &[],
+            )?;
+        }
         entries(&contents.join("_CodeSignature"), &["CodeResources"], &[])?;
         contents.join("Resources")
     } else {
@@ -99,7 +116,11 @@ fn installation(exe: &Path, data: &Path) -> Result<Installation> {
         &["LICENSE", "AppIcon.icns", "service-icons-LICENSE.md"],
         &["files", "sidecar"],
     )?;
-    entries(&resources.join("sidecar"), &[BINARY], &[])?;
+    entries(
+        &resources.join("sidecar"),
+        &[BINARY, TSNET, "LICENSE", "THIRD_PARTY_NOTICES.md"],
+        &[],
+    )?;
     // Older installations may still contain Model.bin and geoip.dat.
     entries(
         &resources.join("files"),
@@ -249,6 +270,31 @@ mod tests {
         staged.validate()?;
         fs::write(&staged.path, b"changed")?;
         assert!(staged.validate().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn accept_bundled_components_but_reject_extra_files() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let exe = fixture(tmp.path())?;
+        let data = tmp.path().join("data");
+        let bin = exe.parent().unwrap();
+        let sidecar = if cfg!(target_os = "macos") {
+            let contents = bin.parent().unwrap();
+            let daemons = contents.join("Library/LaunchDaemons");
+            fs::create_dir_all(&daemons)?;
+            fs::write(daemons.join("org.clash.club.network.plist"), b"plist")?;
+            fs::write(bin.join("club-network"), b"helper")?;
+            contents.join("Resources/sidecar")
+        } else {
+            bin.join("resources/sidecar")
+        };
+        for name in [TSNET, "LICENSE", "THIRD_PARTY_NOTICES.md"] {
+            fs::write(sidecar.join(name), b"fixture")?;
+        }
+        installation(&exe, &data)?;
+        fs::write(sidecar.join("notes.txt"), b"keep")?;
+        assert!(installation(&exe, &data).is_err());
         Ok(())
     }
 

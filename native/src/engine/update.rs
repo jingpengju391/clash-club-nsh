@@ -16,7 +16,7 @@ use std::{
 };
 use tokio::{sync::mpsc::Sender, task::JoinHandle};
 
-const REPO: &str = "kalicyh/clash-party-nsh";
+const REPO: &str = "kalicyh/clash-club-nsh";
 pub const VERSION: &str = env!("CLASH_CLUB_VERSION");
 
 pub fn releases_url() -> String {
@@ -241,6 +241,9 @@ mod tests {
     #[test]
     fn only_newer_stable_tags_from_this_repository() -> Result<()> {
         let url = |tag: &str| format!("https://github.com/{REPO}/releases/tag/{tag}");
+        let release = "https://github.com/kalicyh/clash-club-nsh/releases/tag/v3.5.0";
+        assert_eq!(newer(release, "3.4.1")?, Some(Version::new(3, 5, 0)));
+        assert_eq!(newer(release, "3.7.0")?, None);
         let current = "3.9.1";
         assert_eq!(
             newer(&url("v3.10.0"), current)?,
