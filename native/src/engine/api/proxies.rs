@@ -5,6 +5,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+#[derive(Debug, Deserialize)]
+pub struct Selection {
+    pub changed: bool,
+    pub seq: u64,
+}
+
 #[derive(Deserialize)]
 struct Changes {
     #[serde(default)]
@@ -136,14 +142,15 @@ impl Api {
         Ok(groups)
     }
 
-    pub async fn select(&self, group: &str, name: &str) -> Result<()> {
-        self.ipc()?
-            .call("proxy.select", json!({"group":group,"proxy":name}))
-            .await?;
-        Ok(())
+    pub async fn select(&self, group: &str, name: &str) -> Result<Selection> {
+        Ok(serde_json::from_value(
+            self.ipc()?
+                .call("proxy.select", json!({"group":group,"proxy":name}))
+                .await?,
+        )?)
     }
 
-    pub async fn unfix(&self, group: &str) -> Result<()> {
+    pub async fn unfix(&self, group: &str) -> Result<Selection> {
         self.select(group, "").await
     }
 }
@@ -152,6 +159,36 @@ impl Api {
 mod tests {
     use super::*;
     use crate::engine::loopback::start;
+    #[tokio::test]
+    #[ignore = "requires bundled Concord"]
+    async fn loopback_fixing_current_choice_changes_intent_only() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (core, _) = start(dir.path(), json!({"proxy-groups":[
+            {"name":"Smart","type":"smart","proxies":["DIRECT","REJECT"],"url":"http://127.0.0.1:1","interval":0},
+            {"name":"Auto","type":"url-test","proxies":["DIRECT","REJECT"],"url":"http://127.0.0.1:1","interval":0}
+        ],"rules":["MATCH,DIRECT"]})).await?;
+        let api = &core.api;
+        for group in ["Smart", "Auto"] {
+            let now = api.topology().await?.proxies[group].now.clone();
+            let fixed = api.select(group, &now).await?;
+            assert!(!fixed.changed);
+            assert_eq!(api.select(group, &now).await?.seq, fixed.seq);
+            assert_eq!(
+                api.topology().await?.proxies[group].fixed.as_ref(),
+                Some(&now)
+            );
+            let reset = api.unfix(group).await?;
+            assert!(!reset.changed);
+            assert!(reset.seq > fixed.seq);
+            assert_eq!(api.unfix(group).await?.seq, reset.seq);
+            assert_eq!(
+                api.topology().await?.proxies[group].fixed.as_deref(),
+                Some("")
+            );
+        }
+        core.stop().await
+    }
+
     #[tokio::test]
     #[ignore = "requires bundled Concord"]
     async fn loopback_proxy_delta_selection_and_reset() -> Result<()> {

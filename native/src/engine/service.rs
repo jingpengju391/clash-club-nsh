@@ -1590,9 +1590,12 @@ impl Service {
                 self.fetch(kind, self.catalog.item(kind, &id)?.clone(), false, ticket)?
             }
             SelectProxy(group, name) => {
-                self.api()?.select(&group, &name).await?;
+                let selection = self.api()?.select(&group, &name).await?;
+                // Pinning the current automatic choice changes intent even without a route change.
                 self.process.as_mut().unwrap().save_selections().await?;
-                if let Err(error) = self.close_previous(&group).await {
+                if selection.changed
+                    && let Err(error) = self.close_previous(&group).await
+                {
                     self.emit(Event::Failure(format!(
                         "已切换节点，但无法关闭旧连接。{error:#}"
                     )))
@@ -1769,6 +1772,45 @@ fn merge_settings(to: &mut Value, patch: Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires prepared Concord sidecar"]
+    async fn loopback_reselect_preserves_unrelated_connections() -> Result<()> {
+        use crate::engine::loopback::{pair, start};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let tmp = tempfile::tempdir()?;
+        let (core, port) = start(
+            tmp.path(),
+            json!({
+                "proxy-groups":[{"name":"A","type":"select","proxies":["DIRECT","REJECT"]},
+                                {"name":"B","type":"select","proxies":["DIRECT","REJECT"]}],
+                "rules":["MATCH,B"]
+            }),
+        )
+        .await?;
+        let ws = Workspace::open(tmp.path().to_owned())?;
+        let (tx, _events) = mpsc::channel(48);
+        let (client, _) = Client::capture();
+        let mut s = Service::new(ws, storage::assets()?, tx, client.views.subscribe())?;
+        s.process = Some(core);
+        s.page = None;
+        let select = |name: &str| Action::SelectProxy("A".into(), name.to_owned());
+        s.handle(select("DIRECT")).await?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut client, mut peer) = pair(port, &listener).await?;
+            client.write_all(b"x").await?;
+            assert_eq!(peer.read_u8().await?, b'x');
+            s.handle(select("DIRECT")).await?;
+            peer.write_all(b"y").await?;
+            assert_eq!(client.read_u8().await?, b'y');
+            s.handle(select("REJECT")).await?;
+            assert_eq!(client.read(&mut [0]).await.unwrap_or_default(), 0);
+            anyhow::Ok(())
+        })
+        .await??;
+        s.stop().await
+    }
 
     #[tokio::test]
     #[ignore = "requires prepared Concord sidecar"]
