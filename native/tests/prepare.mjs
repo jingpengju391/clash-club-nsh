@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   copyFileSync,
@@ -13,9 +12,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
-import { gzipSync } from 'node:zlib'
 
-const lock = new URL('../../scripts/native-smart.json', import.meta.url)
+const lock = new URL('../../scripts/native-concord.json', import.meta.url)
 
 test('Concord pins each supported target to its release and both SHA-256 values', () => {
   const { sources, targets } = JSON.parse(readFileSync(lock, 'utf8'))
@@ -32,6 +30,8 @@ test('Concord pins each supported target to its release and both SHA-256 values'
   }
   for (const asset of Object.values(targets)) {
     assert.ok(sources[asset.source].version)
+    assert.match(asset.name, /^concord-/)
+    assert.equal(asset.sha256, asset.binarySha256)
     assert.match(asset.sha256, /^[a-f0-9]{64}$/)
     assert.match(asset.binarySha256, /^[a-f0-9]{64}$/)
   }
@@ -56,20 +56,12 @@ test('native setup needs no JS packages and preserves existing assets on failure
   const pins = JSON.parse(readFileSync(lock, 'utf8'))
   const asset = pins.targets[process.platform + '-x64']
   const { repository, version, tag = version } = pins.sources[asset.source]
-  const direct = asset.name.startsWith('concord-')
-  const zipFile = direct ? asset.name : `${asset.name}-${version}.${win ? 'zip' : 'gz'}`
-  const downloadURL = `https://github.com/${repository}/releases/download/${tag}/${zipFile}`
+  const downloadURL = `https://github.com/${repository}/releases/download/${tag}/${asset.name}`
   const targetFile = win ? 'concord.exe' : 'concord'
-  let archive = direct ? Buffer.from(payload) : gzipSync(payload)
-  if (win && !direct) {
-    const exe = asset.name + '.exe'
-    writeFileSync(exe, payload)
-    execFileSync('tar', ['-acf', zipFile, exe])
-    archive = readFileSync(zipFile)
-  }
-  asset.sha256 = createHash('sha256').update(archive).digest('hex')
+  let binary = Buffer.from(payload)
+  asset.sha256 = createHash('sha256').update(binary).digest('hex')
   asset.binarySha256 = createHash('sha256').update(payload).digest('hex')
-  writeFileSync('native-smart.json', JSON.stringify(pins))
+  writeFileSync('native-concord.json', JSON.stringify(pins))
   let fail = false
   t.mock.method(console, 'log', () => {})
   t.mock.method(console, 'error', () => {})
@@ -78,7 +70,7 @@ test('native setup needs no JS packages and preserves existing assets on failure
     assert.doesNotMatch(url, /sub-store|nodejs\.org/i)
     assert.doesNotMatch(url, /github\.com\/metacubex\/mihomo\/releases\//i)
     assert.doesNotMatch(url, /version\.txt$/)
-    if (url === downloadURL) return new Response(archive)
+    if (url === downloadURL) return new Response(binary)
     assert.doesNotMatch(url, /\.(gz|zip)$/)
     if (fail && url.endsWith('/country-lite.mmdb')) return new Response(null, { status: 503 })
     return new Response(payload)
@@ -105,16 +97,16 @@ test('native setup needs no JS packages and preserves existing assets on failure
 
   fail = false
   asset.binarySha256 = '0'.repeat(64)
-  writeFileSync('native-smart.json', JSON.stringify(pins))
+  writeFileSync('native-concord.json', JSON.stringify(pins))
   await assert.rejects(import(entry + '?wrong-binary'), /SHA-256 mismatch for concord-/)
   assert.equal(readFileSync(join('extra/sidecar', targetFile), 'utf8'), payload)
 
-  archive = Buffer.from('corrupt archive')
+  binary = Buffer.from('corrupt binary')
   await assert.rejects(import(entry + '?corrupt'), /SHA-256 mismatch for concord-/)
   assert.deepEqual(readdirSync('extra/sidecar'), cores)
   assert.equal(readFileSync(join('extra/sidecar', targetFile), 'utf8'), payload)
 
   delete asset.sha256
-  writeFileSync('native-smart.json', JSON.stringify(pins))
+  writeFileSync('native-concord.json', JSON.stringify(pins))
   await assert.rejects(import(entry + '?missing'), /Invalid Concord pin/)
 })

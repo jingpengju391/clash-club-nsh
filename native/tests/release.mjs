@@ -22,7 +22,7 @@ function releaseFixture(t) {
   const script = join(dir, 'scripts', 'native.mjs')
   mkdirSync(join(dir, 'scripts'))
   mkdirSync(join(native, 'src'), { recursive: true })
-  for (const file of ['native.mjs', 'native-smart.json']) {
+  for (const file of ['native.mjs', 'native-concord.json']) {
     copyFileSync(new URL('../../scripts/' + file, import.meta.url), join(dir, 'scripts', file))
   }
   copyFileSync(new URL('../version.rs', import.meta.url), join(native, 'version.rs'))
@@ -141,7 +141,7 @@ test(
     })
     assert.notEqual(stale.status, 0)
     assert.match(stale.stderr, /SHA-256 mismatch for concord/)
-    const lock = join(dir, 'scripts', 'native-smart.json')
+    const lock = join(dir, 'scripts', 'native-concord.json')
     const pins = JSON.parse(readFileSync(lock, 'utf8'))
     pins.targets['darwin-' + process.arch].binarySha256 = createHash('sha256')
       .update(readFileSync(join(sidecar, 'concord')))

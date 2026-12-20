@@ -2,8 +2,6 @@ import fs from 'fs'
 import path from 'path'
 import { createHash } from 'node:crypto'
 import { pipeline } from 'node:stream/promises'
-import zlib from 'zlib'
-import { execFileSync } from 'child_process'
 
 const cwd = process.cwd()
 const platform = process.platform
@@ -23,9 +21,9 @@ function resolveTargetArch() {
 }
 const arch = resolveTargetArch()
 
-function nativeSmart() {
+function concordPin() {
   const { sources, targets } = JSON.parse(
-    fs.readFileSync(new URL('./native-smart.json', import.meta.url), 'utf8')
+    fs.readFileSync(new URL('./native-concord.json', import.meta.url), 'utf8')
   )
   const target = `${platform}-${arch}`
   const asset = targets[target]
@@ -33,17 +31,12 @@ function nativeSmart() {
   const { name, sha256, binarySha256, source } = asset
   const { repository, version, tag = version } = sources[source]
   if (!version || !/^[a-f0-9]{64}$/.test(sha256) || !/^[a-f0-9]{64}$/.test(binarySha256)) {
-    throw new Error(`Invalid Concord pin for "${target}" in scripts/native-smart.json`)
+    throw new Error(`Invalid Concord pin for "${target}" in scripts/native-concord.json`)
   }
-  const win = platform === 'win32'
-  const direct = name.startsWith('concord-')
-  const zipFile = direct ? name : `${name}-${version}.${win ? 'zip' : 'gz'}`
   return {
-    name: 'concord',
-    targetFile: win ? 'concord.exe' : 'concord',
-    exeFile: direct ? name : win ? name + '.exe' : name,
-    zipFile,
-    downloadURL: `https://github.com/${repository}/releases/download/${tag}/${zipFile}`,
+    targetFile: platform === 'win32' ? 'concord.exe' : 'concord',
+    name,
+    downloadURL: `https://github.com/${repository}/releases/download/${tag}/${name}`,
     sha256,
     binarySha256
   }
@@ -60,45 +53,20 @@ async function verifySha256(file, expected) {
   }
 }
 
-const smartPin = nativeSmart()
+const pin = concordPin()
 
 async function resolveSidecar(binInfo) {
-  const { name, targetFile, zipFile, exeFile, downloadURL } = binInfo
-
+  const { name, targetFile, downloadURL, sha256, binarySha256 } = binInfo
   const sidecarDir = path.join(cwd, 'extra', 'sidecar')
-  const sidecarPath = path.join(sidecarDir, targetFile)
-
   fs.mkdirSync(sidecarDir, { recursive: true })
   const tempDir = fs.mkdtempSync(path.join(sidecarDir, '.prepare-'))
-  const tempZip = path.join(tempDir, zipFile)
-  const tempExe = path.join(tempDir, exeFile)
-
+  const file = path.join(tempDir, name)
   try {
-    if (!fs.existsSync(tempZip)) {
-      await downloadFile(downloadURL, tempZip)
-    }
-
-    await verifySha256(tempZip, binInfo.sha256)
-
-    if (zipFile.endsWith('.zip')) {
-      execFileSync('tar', ['-xf', tempZip, '-C', tempDir, exeFile])
-      await verifySha256(tempExe, binInfo.binarySha256)
-      fs.renameSync(tempExe, sidecarPath)
-      console.log(`[INFO]: "${name}" unzip finished`)
-    } else if (zipFile === exeFile) {
-      await verifySha256(tempZip, binInfo.binarySha256)
-      if (process.platform !== 'win32') fs.chmodSync(tempZip, 0o755)
-      fs.renameSync(tempZip, sidecarPath)
-    } else {
-      await pipeline(
-        fs.createReadStream(tempZip),
-        zlib.createGunzip(),
-        fs.createWriteStream(tempExe)
-      )
-      await verifySha256(tempExe, binInfo.binarySha256)
-      fs.chmodSync(tempExe, 0o755)
-      fs.renameSync(tempExe, sidecarPath)
-    }
+    await downloadFile(downloadURL, file)
+    await verifySha256(file, sha256)
+    if (sha256 !== binarySha256) throw new Error('SHA-256 mismatch for ' + name)
+    if (platform !== 'win32') fs.chmodSync(file, 0o755)
+    fs.renameSync(file, path.join(sidecarDir, targetFile))
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true })
   }
@@ -166,7 +134,7 @@ const resolveHelper = () =>
   })
 
 const tasks = [
-  { name: 'concord', func: () => resolveSidecar(smartPin), retry: 5 },
+  { name: 'concord', func: () => resolveSidecar(pin), retry: 5 },
   { name: 'mmdb', func: resolveMmdb, retry: 5 },
   { name: 'metadb', func: resolveMetadb, retry: 5 },
   { name: 'geosite', func: resolveGeosite, retry: 5 },

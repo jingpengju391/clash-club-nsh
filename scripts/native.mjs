@@ -105,7 +105,7 @@ async function fileSha256(file) {
 
 async function sidecars(dir, arch) {
   const { targets } = JSON.parse(
-    readFileSync(new URL('./native-smart.json', import.meta.url), 'utf8')
+    readFileSync(new URL('./native-concord.json', import.meta.url), 'utf8')
   )
   const pin = targets[`${process.platform}-${arch}`]
   const sidecar = join(dir, 'sidecar')
