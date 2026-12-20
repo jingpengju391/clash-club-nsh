@@ -254,7 +254,10 @@ pub(super) fn preview(s: State, kind: Preview) -> View {
                     .child(
                         row()
                             .gap(px(6.))
-                            .child(tag(string(tun, "stack"), accent()))
+                            .child(tag(
+                                tun["congestion-controller"].as_str().unwrap_or("跟随配置"),
+                                accent(),
+                            ))
                             .child(tag(
                                 format!(
                                     "MTU {}",

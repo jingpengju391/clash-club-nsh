@@ -141,7 +141,7 @@ fn apply_rules(profile: &mut Value, edits: &Value) -> Result<()> {
     Ok(())
 }
 
-fn smart(profile: &mut Value, app: &Value) -> Result<()> {
+fn smart(profile: &mut Value) -> Result<()> {
     let mut groups = array(profile, "proxy-groups").to_vec();
     let mut changes = HashMap::new();
     let mut fallback = None;
@@ -149,8 +149,6 @@ fn smart(profile: &mut Value, app: &Value) -> Result<()> {
         profile["profile"].is_null() || profile["profile"].is_object(),
         "无效的 profile"
     );
-    profile["profile"]["smart-collector-size"] =
-        json!(app["smartCollectorSize"].as_u64().unwrap_or(100));
     for group in &mut groups {
         if matches!(string(group, "type"), "url-test" | "load-balance") {
             let old = string(group, "name").to_owned();
@@ -185,13 +183,6 @@ fn smart(profile: &mut Value, app: &Value) -> Result<()> {
         }
     }
     for g in &mut groups {
-        if g["type"] == "smart" {
-            g["uselightgbm"] = json!(app["smartCoreUseLightGBM"] == true);
-            g["collectdata"] = json!(app["smartCoreCollectData"] == true);
-            if g["policy-priority"].is_null() {
-                g["policy-priority"] = json!("")
-            }
-        }
         if let Some(nodes) = g.get_mut("proxies").and_then(Value::as_array_mut) {
             for name in nodes {
                 if let Some(new) = name.as_str().and_then(|s| changes.get(s)) {
@@ -267,6 +258,12 @@ fn merge_control(
             if seen.insert(s.to_ascii_lowercase()) {
                 exclude.push(s.to_owned())
             }
+        }
+    }
+    if let Some(tun) = control.get_mut("tun").and_then(Value::as_object_mut) {
+        tun.shift_remove("stack");
+        if tun.get("congestion-controller").is_some_and(Value::is_null) {
+            tun.shift_remove("congestion-controller");
         }
     }
     merge(profile, control, false)?;
@@ -382,7 +379,18 @@ impl Draft {
         let use_smart =
             c.core() == super::core::Core::Smart.id() && c.app["enableSmartOverride"] != false;
         if use_smart {
-            smart(&mut profile, &c.app)?
+            smart(&mut profile)?
+        }
+        let policies = &c.app["smartPolicies"][id];
+        if let Some(groups) = profile["proxy-groups"].as_array_mut() {
+            for group in groups.iter_mut().filter(|g| g["type"] == "smart") {
+                let policy = &policies[string(group, "name")];
+                for key in ["policy-priority", "tolerance"] {
+                    if !policy[key].is_null() {
+                        group[key] = policy[key].clone();
+                    }
+                }
+            }
         }
         merge_control(&mut profile, c.control.clone(), &c.app, use_smart, guard)?;
         Ok((profile, guard && c.app["controlDns"] == true))
@@ -489,9 +497,30 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn smart_overrides_leave_subscription_defaults_intact() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ws = Workspace::open(dir.path().into())?;
+        let mut d = Catalog::load(&ws)?.draft();
+        let id=d.add(Kind::Profile,json!({"name":"demo"}),"proxy-groups: [{name: A, type: smart, proxies: [DIRECT], tolerance: 10}]\ntun: {congestion-controller: reno}\nrules: ['MATCH,A']".into())?;
+        d.catalog.app["smartPolicies"][&id]["A"] =
+            json!({"policy-priority":"DIRECT:2","tolerance":35});
+        let cfg = d.compile(&ws)?;
+        assert_eq!(cfg["proxy-groups"][0]["tolerance"], 35);
+        assert_eq!(cfg["proxy-groups"][0]["policy-priority"], "DIRECT:2");
+        assert!(cfg["proxy-groups"][0].get("uselightgbm").is_none());
+        assert_eq!(cfg["tun"]["congestion-controller"], "reno");
+        d.catalog.app["smartPolicies"][&id]["A"] = Value::Null;
+        d.catalog.control["tun"]["congestion-controller"] = json!("bbr");
+        let cfg = d.compile(&ws)?;
+        assert_eq!(cfg["proxy-groups"][0]["tolerance"], 10);
+        assert_eq!(cfg["tun"]["congestion-controller"], "bbr");
+        Ok(())
+    }
+
+    #[test]
     fn smart_updates_names_and_references() -> Result<()> {
         let mut profile = json!({"proxy-groups":[{"name":"A","type":"url-test"},{"name":"B","type":"select","proxies":["A"]}],"rules":["MATCH,A","MATCH,DIRECT"]});
-        smart(&mut profile, &json!({}))?;
+        smart(&mut profile)?;
         assert_eq!(profile["proxy-groups"][1]["proxies"][0], "A(Smart Group)");
         assert_eq!(
             profile["rules"],

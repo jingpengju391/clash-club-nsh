@@ -47,6 +47,7 @@ pub enum Page {
 #[derive(Clone)]
 pub struct Status {
     pub config: Arc<Catalog>,
+    pub smart_groups: Arc<[Value]>,
     pub rule_preview: Arc<[Rule]>,
     pub installed: Vec<Core>,
     pub version: Option<String>,

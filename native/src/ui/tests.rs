@@ -29,6 +29,7 @@ fn running_state() -> State {
     .unwrap();
     s.receive(Event::Ready(Status {
         config: Arc::new(d.catalog),
+        smart_groups:Arc::default(),
         rule_preview: Rule::preview(&json!({"rules":["DOMAIN-SUFFIX,example.org,DIRECT", "GEOIP,CN,DIRECT,no-resolve", "MATCH,Test group"]})),
         installed: vec![crate::config::core::Core::Smart],
         version: Some("fixture".into()),
@@ -720,7 +721,7 @@ fn theme_pages_cards_open_native_destinations_and_fit_the_window() -> Result<(),
             ("域名嗅探", "启用嗅探"),
             ("内核设置", "监听端口"),
             ("系统代理", "代理开关"),
-            ("虚拟网卡", "协议栈"),
+            ("虚拟网卡", "拥塞控制"),
         ] {
             app.press(&format!("label:前往{target}"))?;
             app.wait_for(content)?;

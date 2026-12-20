@@ -87,6 +87,72 @@ fn edit_control(s: State) -> View {
         .child(button("检查配置", move || s.send(Action::Check)))
 }
 
+fn smart_settings(s: State) -> View {
+    let groups = s.status.with(|st| {
+        st.as_ref()
+            .map(|v| v.smart_groups.clone())
+            .unwrap_or_default()
+    });
+    if groups.is_empty() {
+        return view();
+    }
+    let id = s.config().unwrap().current().to_owned();
+    let mut panel = section("Smart 组").child(secondary(
+        "倍率越大越优先。容差内保留原节点。实际出口请查看连接。",
+    ));
+    for g in groups.iter() {
+        let name = string(g, "name").to_owned();
+        let priority = signal(string(g, "policy-priority").to_owned());
+        let tolerance = signal(g["tolerance"].as_u64().unwrap_or(0).to_string());
+        let profile = id.clone();
+        let reset = profile.clone();
+        let key = name.clone();
+        let apply = move || {
+            let Ok(ms) = tolerance.get_untracked().trim().parse::<u16>() else {
+                s.error("容差应在 0 到 65535 毫秒之间".into());
+                return;
+            };
+            let value = priority.get_untracked();
+            for pair in value.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+                if !pair.rsplit_once(':').is_some_and(|(pattern, n)| {
+                    !pattern.trim().is_empty()
+                        && n.trim()
+                            .parse::<f64>()
+                            .is_ok_and(|v| v.is_finite() && v > 0.)
+                }) {
+                    s.error("请使用 匹配模式:正数 格式，例如 ^East$:1.5".into());
+                    return;
+                }
+            }
+            let policy = json!({"policy-priority":value.trim(),"tolerance":ms});
+            s.change(Change::Settings(
+                json!({"smartPolicies":{(profile.clone()):{(name.clone()):policy}}}),
+            ))
+        };
+        let restore = move || {
+            s.change(Change::Settings(
+                json!({"smartPolicies":{(reset.clone()):{(key.clone()):null}}}),
+            ))
+        };
+        panel = panel
+            .child(heading(string(g, "name").to_owned()))
+            .child(
+                row()
+                    .child(
+                        field("优先权重", "正则:倍率，多个用英文分号隔开", priority, false)
+                            .flex_1(),
+                    )
+                    .child(field("容差 (ms)", "0", tolerance, false).w(px(108.))),
+            )
+            .child(
+                row()
+                    .child(primary_button("应用策略", apply))
+                    .child(button("恢复订阅值", restore)),
+            );
+    }
+    panel
+}
+
 fn core(s: State) -> View {
     let c = s.config().unwrap();
     let ports = [
@@ -104,7 +170,7 @@ fn core(s: State) -> View {
     scrolled(
         stack()
             .child(
-                section("Mihomo")
+                section("Concord")
                     .child(cores::choices(s))
                     .child(when(
                         move || {
@@ -112,33 +178,18 @@ fn core(s: State) -> View {
                                 .is_some_and(|c| c.core() == crate::config::core::Core::Smart.id())
                         },
                         move || {
-                            view()
-                                .gap_2()
-                                .child(flag(
-                                    s,
-                                    "Smart 自动覆写",
-                                    "自动转换测速和负载均衡组",
-                                    "enableSmartOverride",
-                                    true,
-                                ))
-                                .child(flag(
-                                    s,
-                                    "LightGBM",
-                                    "使用智能分组模型",
-                                    "smartCoreUseLightGBM",
-                                    true,
-                                ))
-                                .child(flag(
-                                    s,
-                                    "收集模型数据",
-                                    "由 Smart 内核记录",
-                                    "smartCoreCollectData",
-                                    true,
-                                ))
+                            view().gap_2().child(flag(
+                                s,
+                                "Smart 自动覆写",
+                                "自动转换测速和负载均衡组",
+                                "enableSmartOverride",
+                                true,
+                            ))
                         },
                     ))
                     .child(edit_control(s)),
             )
+            .child(smart_settings(s))
             .child(
                 section("监听端口")
                     .child(secondary("端口设为 0 时关闭对应入口。"))
@@ -240,9 +291,9 @@ fn tun(s: State) -> View {
     scrolled(stack()
         .child(section("TUN")
             .child(setting("虚拟网卡","需要内核具备配置虚拟网卡和系统路由的权限",toggle("虚拟网卡",move||s.switch_on(Page::Tun),move||toggle_tun(s)).disabled(move || s.feedback.switch_pending(Page::Tun))))
-            .child(setting("协议栈","",row().children(["mixed","system","gvisor"].map(|stack|chip(stack,
-                move||s.config().is_some_and(|c|c.control["tun"]["stack"]==stack),
-                move||s.change(Change::Set(json!({"tun":{"stack":stack}}))))))))
+            .child(setting("拥塞控制","跟随配置时沿用订阅或内核默认值",row().flex_wrap().children(["","cubic","reno","bbr"].map(|cc|chip(if cc.is_empty(){"跟随配置"}else{cc},
+                move||s.config().is_some_and(|c|string(&c.control["tun"],"congestion-controller")==cc),
+                move||s.change(Change::Set(json!({"tun":{"congestion-controller":(!cc.is_empty()).then_some(cc)}}))))))))
             .child(nested(s,"tun","auto-route","自动路由","由 Mihomo 维护路由表"))
             .child(nested(s,"tun","auto-detect-interface","自动检测出口","跟随默认网络接口")))
         .child(section("接口配置")

@@ -135,6 +135,7 @@ pub(super) struct Service {
     pub catalog: Catalog,
     pub assets: PathBuf,
     pub process: Option<Process>,
+    smart_groups: Arc<[Value]>,
     rule_preview: Arc<[Rule]>,
     pub revision: u64,
     removal: Option<crate::config::Removal>,
@@ -232,6 +233,7 @@ impl Service {
             revision: 1,
             removal: None,
             process: None,
+            smart_groups: Arc::default(),
             rule_preview: Arc::default(),
             page: Some(Page::Overview),
             show_routes: false,
@@ -392,6 +394,11 @@ impl Service {
         self.emit(self.portrait_event()).await;
         self.emit(Event::Ready(Status {
             config: Arc::new(self.catalog.clone()),
+            smart_groups: if self.process.is_some() {
+                self.smart_groups.clone()
+            } else {
+                Arc::default()
+            },
             rule_preview: if self.process.is_some() {
                 self.rule_preview.clone()
             } else {
@@ -530,6 +537,11 @@ impl Service {
         Ok((files, text))
     }
 
+    fn preview_config(&mut self, cfg: &Value) {
+        self.rule_preview = Rule::preview(cfg);
+        self.smart_groups=array(cfg,"proxy-groups").iter().filter(|g|g["type"]=="smart").map(|g|json!({"name":g["name"],"policy-priority":g["policy-priority"],"tolerance":g["tolerance"]})).collect();
+    }
+
     fn standby(&self) -> bool {
         self.process.as_ref().is_some_and(|p| p.standby)
     }
@@ -579,7 +591,7 @@ impl Service {
             )
             .await?,
         );
-        self.rule_preview = Rule::preview(&cfg);
+        self.preview_config(&cfg);
         self.dns_guarded = guarded;
         self.sync();
         self.status().await;
@@ -1125,7 +1137,7 @@ impl Service {
                 process.standby = standby;
             }
             tx.commit()?;
-            self.rule_preview = Rule::preview(&cfg);
+            self.preview_config(&cfg);
             self.dns_guarded = guarded;
         } else {
             if reload {
@@ -1166,8 +1178,7 @@ impl Service {
                     "core",
                     "enableSmartCore",
                     "enableSmartOverride",
-                    "smartCoreUseLightGBM",
-                    "smartCoreCollectData",
+                    "smartPolicies",
                     "diffWorkDir",
                     "controlDns",
                     "controlSniff",

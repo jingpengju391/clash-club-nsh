@@ -451,6 +451,11 @@ fn header(layout: Layout, name: String, live: bool) -> View {
                 .map(|v| {
                     if v.pending_members {
                         format!("{}   ·   节点集待加载", v.kind)
+                    } else if v.kind.eq_ignore_ascii_case("smart") && !v.now.is_empty() {
+                        match v.fixed.as_deref().filter(|x| !x.is_empty()) {
+                            Some(pin) => format!("Smart · 已固定 {pin}"),
+                            None => format!("Smart · 默认候选 {}", v.now),
+                        }
                     } else if v.now.is_empty() {
                         v.kind.clone()
                     } else {
