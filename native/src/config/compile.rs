@@ -1,6 +1,7 @@
 use super::{Document, Draft, Kind, array, parse, string, validate_profile};
 use crate::storage::Workspace;
 use anyhow::{Context, Result, ensure};
+use ipnet::IpNet;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -235,6 +236,47 @@ fn smart(profile: &mut Value) -> Result<()> {
     Ok(())
 }
 
+fn exclude_proxy_servers(profile: &Value, exclude: &mut Vec<String>) {
+    // Concord appends both legacy lists. Index their union for lookups, but
+    // leave every explicit prefix (and any invalid input) for the core.
+    let configured = exclude.iter().map(String::as_str).chain(
+        ["inet4-route-exclude-address", "inet6-route-exclude-address"]
+            .into_iter()
+            .flat_map(|key| array(&profile["tun"], key))
+            .filter_map(Value::as_str),
+    );
+    let covered = IpNet::aggregate(
+        &configured
+            .filter_map(|s| {
+                let s = s.trim();
+                s.parse()
+                    .ok()
+                    .or_else(|| s.parse::<IpAddr>().ok().map(IpNet::from))
+            })
+            .collect(),
+    );
+    let hosts = array(profile, "proxies")
+        .iter()
+        .filter_map(|p| {
+            string(p, "server")
+                .trim_matches(['[', ']'])
+                .parse::<IpAddr>()
+                .ok()
+        })
+        .filter(|ip| {
+            let end = covered.partition_point(|net| net.network() <= *ip);
+            end == 0 || !covered[end - 1].contains(ip)
+        })
+        .map(IpNet::from)
+        .collect();
+    // Only coalesce complete ranges. A gap must still go through the TUN.
+    exclude.extend(
+        IpNet::aggregate(&hosts)
+            .into_iter()
+            .map(|net| net.to_string()),
+    );
+}
+
 fn merge_control(
     profile: &mut Value,
     mut control: Value,
@@ -270,6 +312,7 @@ fn merge_control(
             }
         }
     }
+    drop(seen);
     if let Some(tun) = control.get_mut("tun").and_then(Value::as_object_mut) {
         tun.shift_remove("stack");
         if tun.get("congestion-controller").is_some_and(Value::is_null) {
@@ -282,19 +325,9 @@ fn merge_control(
     }
     merge(profile, control, false)?;
     if smart && profile["tun"]["enable"] == true {
-        for p in array(profile, "proxies") {
-            if let Ok(ip) = string(p, "server")
-                .trim_matches(['[', ']'])
-                .parse::<IpAddr>()
-            {
-                let cidr = format!("{ip}/{}", if ip.is_ipv4() { 32 } else { 128 });
-                if !seen.contains(&ip.to_string()) && seen.insert(cidr.clone()) {
-                    exclude.push(cidr)
-                }
-            }
-        }
+        exclude_proxy_servers(profile, &mut exclude);
     }
-    profile["tun"][EXCLUDE] = json!(exclude);
+    profile["tun"][EXCLUDE] = Value::from(exclude);
     if !control_dns && profile["dns"]["enable"] != true {
         profile["tun"]["dns-hijack"] = json!([])
     }
@@ -439,6 +472,54 @@ mod tests {
             json!(["10.0.0.0/8", "10.1.0.0/16", "192.168.0.0/16"])
         );
         assert!(out.get("external-controller").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn smart_tun_only_adds_uncovered_proxy_addresses() -> Result<()> {
+        let mut profile = json!({
+            "tun": {
+                "route-exclude-address": ["10.0.0.0/8", "10.1.0.0/16", "invalid"],
+                "inet4-route-exclude-address": ["192.0.2.0/31"],
+                "inet6-route-exclude-address": ["2001:DB8:1::/64"]
+            },
+            "proxies": [
+                {"server":"10.2.0.1"}, {"server":"192.0.2.1"}, {"server":"192.0.2.2"},
+                {"server":"192.0.2.4"}, {"server":"192.0.2.7"}, {"server":"192.0.2.6"},
+                {"server":"192.0.2.5"}, {"server":"192.0.2.5"}, {"server":"proxy.test"},
+                {"server":"[2001:db8:1::1]"}, {"server":"[2001:DB8::3]"},
+                {"server":"2001:db8::2"}, {"server":"2001:db8::3"}, {"server":"2001:db8::9"}
+            ]
+        });
+        let control = json!({"tun":{"enable":true, "route-exclude-address":["2001:db8::8/127"]}});
+        merge_control(&mut profile, control, &json!({}), true, false)?;
+        assert_eq!(
+            profile["tun"][EXCLUDE],
+            json!([
+                "10.0.0.0/8",
+                "10.1.0.0/16",
+                "invalid",
+                "2001:db8::8/127",
+                "192.0.2.2/32",
+                "192.0.2.4/30",
+                "2001:db8::2/127"
+            ])
+        );
+        assert_eq!(
+            profile["tun"]["inet6-route-exclude-address"][0],
+            "2001:DB8:1::/64"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn proxy_exclusions_require_both_smart_and_tun() -> Result<()> {
+        for (smart, tun) in [(true, false), (false, true), (false, false)] {
+            let mut profile = json!({"proxies":[{"server":"192.0.2.1"}]});
+            let control = json!({"tun":{"enable":tun, "route-exclude-address":["10.0.0.0/8"]}});
+            merge_control(&mut profile, control, &json!({}), smart, false)?;
+            assert_eq!(profile["tun"][EXCLUDE], json!(["10.0.0.0/8"]));
+        }
         Ok(())
     }
 
