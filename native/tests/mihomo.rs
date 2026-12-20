@@ -48,6 +48,11 @@ async fn private_ipc_change_reload_and_shutdown() -> Result<()> {
         );
     }
     core.reload().await?;
+    assert_eq!(core.api.proxies().await?.proxies["测试 / A"].now, "REJECT");
+    let files = core.files.clone();
+    core.stop().await?;
+    let core = Process::start(files).await?;
+    assert_eq!(core.api.proxies().await?.proxies["测试 / A"].now, "REJECT");
     let api = &core.api;
     assert_eq!(
         api.get::<serde_json::Value>("/configs").await?["mode"],
@@ -72,5 +77,18 @@ async fn private_ipc_change_reload_and_shutdown() -> Result<()> {
     let old = core.api.clone();
     core.stop().await?;
     assert!(old.version().await.is_err());
+    let mut other = draft.catalog.clone();
+    other.profiles["current"] = json!("other");
+    let other = CoreFiles::locate(&ws, &assets()?, &other)?;
+    let other = Process::start(other).await?;
+    assert_eq!(other.api.proxies().await?.proxies["测试 / A"].now, "DIRECT");
+    other.stop().await?;
+    let files = CoreFiles::locate(&ws, &assets()?, &draft.catalog)?;
+    let mut cfg = draft.compile(&ws)?;
+    cfg["proxy-groups"][0]["proxies"] = json!(["DIRECT"]);
+    files.write_config(&files.check(&cfg).await?)?;
+    let core = Process::start(files).await?;
+    assert_eq!(core.api.proxies().await?.proxies["测试 / A"].now, "DIRECT");
+    core.stop().await?;
     Ok(())
 }

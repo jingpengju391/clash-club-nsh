@@ -1027,6 +1027,7 @@ impl Service {
             };
             // Stage on disk before interrupting a working connection. A full
             // disk or invalid candidate must leave the existing client alone.
+            self.process.as_mut().unwrap().save_selections().await?;
             let tx = self.ws.stage(&draft.changes)?;
             if activate && was_standby {
                 self.progress(CoreProgress::Activating);
@@ -1084,7 +1085,9 @@ impl Service {
                 }
             } else {
                 let process = self.process.as_mut().unwrap();
+                let previous = std::mem::replace(&mut process.files, files);
                 if let Err(e) = process.reload_verified(&cfg, mixed).await {
+                    process.files = previous;
                     tx.rollback()?;
                     let mut old = self.catalog.control.clone();
                     if was_standby {
@@ -1431,6 +1434,7 @@ impl Service {
             }
             SelectProxy(group, name) => {
                 self.api()?.select(&group, &name).await?;
+                self.process.as_mut().unwrap().save_selections().await?;
                 if let Err(error) = self.close_previous(&group).await {
                     self.emit(Event::Failure(format!(
                         "已切换节点，但无法关闭旧连接。{error:#}"
@@ -1441,6 +1445,7 @@ impl Service {
             }
             Unfix(group) => {
                 self.api()?.unfix(&group).await?;
+                self.process.as_mut().unwrap().save_selections().await?;
                 self.refresh_after_change("已取消固定节点").await;
             }
             Delay(names) => self.delay(names)?,
@@ -1649,7 +1654,8 @@ mod tests {
         );
         assert_eq!(s.catalog.core(), Core::Smart.id());
         let live: Value = api.get("/configs").await?;
-        assert_eq!(live["mixed-port"], 0);
+        assert_eq!(live["mixed-port"], addr.port());
+        assert!(s.process.as_ref().unwrap().faulty("mixed"));
         assert_eq!(live["port"], http.port());
         tokio::net::TcpStream::connect(http).await?;
         assert!(api.proxies().await?.groups().contains(&"Local".to_owned()));
@@ -1658,7 +1664,8 @@ mod tests {
         assert!(s.listening());
         assert!(!s.mixed_available());
         let live: Value = api.get("/configs").await?;
-        assert_eq!(live["mixed-port"], 0);
+        assert_eq!(live["mixed-port"], addr.port());
+        assert!(s.process.as_ref().unwrap().faulty("mixed"));
         assert_eq!(live["port"], http.port());
         assert_eq!(live["mode"], "global");
         assert_eq!(live["tun"]["enable"], false);
@@ -1694,7 +1701,10 @@ mod tests {
                     anyhow::bail!("missing proxy groups during activation")
                 };
                 assert_eq!(groups.proxies["Local"].now, "REJECT");
-                assert_eq!(api.get::<Value>("/configs").await?["mixed-port"], 0);
+                assert_eq!(
+                    api.get::<Value>("/configs").await?["mixed-port"],
+                    addr.port()
+                );
                 Ok(())
             }),
         )
@@ -1726,7 +1736,10 @@ mod tests {
             "{error:#}"
         );
         assert!(!s.mixed_available() && s.proxy.is_none());
-        assert_eq!(api.get::<Value>("/configs").await?["mixed-port"], 0);
+        assert_eq!(
+            api.get::<Value>("/configs").await?["mixed-port"],
+            addr.port()
+        );
         assert_eq!(api.proxies().await?.proxies["Local"].now, "REJECT");
         other.set_nonblocking(true)?;
         assert_eq!(
@@ -1743,7 +1756,10 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert_eq!(api.get::<Value>("/configs").await?["mixed-port"], 0);
+        assert_eq!(
+            api.get::<Value>("/configs").await?["mixed-port"],
+            addr.port()
+        );
         #[cfg(target_os = "macos")]
         super::super::proxy::with_test_proxy(async {
             assert!(s.enable_proxy(false).await.is_err());
@@ -1796,7 +1812,8 @@ mod tests {
         let live: Value = api.get("/configs").await?;
         assert_eq!(live["mixed-port"], addr.port());
         assert_eq!(live["port"], http.port());
-        assert_eq!(live["socks-port"], 0);
+        assert_eq!(live["socks-port"], socks.local_addr()?.port());
+        assert!(s.process.as_ref().unwrap().faulty("socks"));
         assert_eq!(api.proxies().await?.proxies["Local"].now, "REJECT");
         // A listening socket alone does not prove Smart is serving the mixed port.
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -1838,14 +1855,16 @@ mod tests {
             Ok::<_, std::io::Error>(())
         })
         .await
-        .context("hidden Smart log did not reach disk")??;
+        .with_context(|| {
+            format!(
+                "hidden Smart log did not reach disk {:?}",
+                std::fs::read_to_string(&log_file)
+            )
+        })??;
         #[cfg(target_os = "macos")]
         {
             let log = std::fs::read_to_string(&log_file)?;
-            assert!(
-                log.contains("[stdout]") && log.contains("address already in use"),
-                "{log}"
-            );
+            assert!(log.contains("[listener] mixed address_in_use"), "{log}");
         }
         s.handle(Action::View(Some(Page::Logs))).await?;
         let history = tokio::time::timeout(Duration::from_secs(1), s.logs.next()).await?;

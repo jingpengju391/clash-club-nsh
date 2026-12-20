@@ -158,6 +158,7 @@ pub async fn initiate_handshake<S: AsyncRead + AsyncWrite + Unpin>(
 pub struct ConcordRpc {
     stream: IpcStream,
     next_id: u64,
+    methods: Vec<String>,
     #[cfg(unix)]
     _socket_dir: tempfile::TempDir,
 }
@@ -257,10 +258,23 @@ impl ConcordRpc {
         let mut rpc = Self {
             stream,
             next_id: 1,
+            methods: Vec::new(),
             #[cfg(unix)]
             _socket_dir: socket_dir,
         };
-        rpc.call(
+        let hello = rpc.hello().await?;
+        if let Some(methods) = hello.get("methods") {
+            rpc.methods = serde_json::from_value(methods.clone())?;
+        }
+        Ok((child, rpc))
+    }
+
+    pub fn supports(&self, method: &str) -> bool {
+        self.methods.iter().any(|m| m == method)
+    }
+
+    pub async fn hello(&mut self) -> Result<Value> {
+        self.call(
             "core.hello",
             json!({
                 "protocol": { "min": 1, "max": 1 },
@@ -271,9 +285,7 @@ impl ConcordRpc {
                 "capabilities": []
             }),
         )
-        .await?;
-
-        Ok((child, rpc))
+        .await
     }
 
     pub async fn call(&mut self, method: &str, params: Value) -> Result<Value> {

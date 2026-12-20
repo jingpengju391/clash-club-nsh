@@ -112,7 +112,7 @@ impl CoreOutput {
         self.write("exit", &status.to_string()).await;
     }
 
-    async fn write(&self, source: &str, text: &str) {
+    pub(super) async fn write(&self, source: &str, text: &str) {
         let writer = self.0.lock().unwrap().clone();
         if let Some((limit, tx)) = writer {
             let now = chrono::Local::now().format("%F %T");
@@ -164,10 +164,10 @@ impl Logs {
         }
         self.stop();
         let Some(options) = options else { return };
-        // macOS already writes the same messages from stdout and stderr.
+        // Embedded Concord sends connection logs through the controller even on macOS.
         let writer = options
             .file_limit
-            .filter(|_| !cfg!(target_os = "macos"))
+            .filter(|_| !cfg!(target_os = "macos") || api.embedded())
             .map(|limit| {
                 let sender = self
                     .writer

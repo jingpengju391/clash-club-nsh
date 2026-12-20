@@ -175,7 +175,9 @@ impl Proxies {
     pub fn routes(&self, mode: &str) -> Option<RouteGroup> {
         let selectable = |name: &str| {
             self.proxies.get(name).is_some_and(|p| {
-                !p.hidden && p.kind.eq_ignore_ascii_case("Selector") && !p.all.is_empty()
+                (!p.hidden || name == "GLOBAL")
+                    && p.kind.eq_ignore_ascii_case("Selector")
+                    && !p.all.is_empty()
             })
         };
         let name = match mode {
@@ -399,6 +401,10 @@ impl Api {
                 secret: secret.into(),
             },
         }
+    }
+
+    pub(super) fn embedded(&self) -> bool {
+        matches!(self.endpoint, Endpoint::Tcp { .. })
     }
 
     fn secret(&self) -> &str {

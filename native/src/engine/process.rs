@@ -28,6 +28,7 @@ pub struct CoreFiles {
     pub binary: PathBuf,
     pub dir: PathBuf,
     pub is_concord: bool,
+    selections: Option<PathBuf>,
 }
 
 impl CoreFiles {
@@ -68,6 +69,20 @@ impl CoreFiles {
             binary,
             dir,
             is_concord,
+            selections: if is_concord
+                && !c.current().is_empty()
+                && c.control["profile"]["store-selected"] != false
+            {
+                Some(child(
+                    &ws.root,
+                    &format!(
+                        "selections/{}.json",
+                        crate::storage::checked_id(c.current())?
+                    ),
+                )?)
+            } else {
+                None
+            },
         })
     }
 
@@ -165,9 +180,31 @@ impl CoreFiles {
         Ok(text)
     }
 
-    fn overlay(&self) -> Result<Value> {
+    fn apply_params(&self) -> Result<Value> {
         let text = fs::read_to_string(self.config()).context("无法读取运行配置")?;
         let mut cfg = crate::config::parse(&text)?;
+        let mut selection = json!({});
+        if cfg["profile"]["store-selected"] != false
+            && let Some(path) = &self.selections
+            && path.try_exists()?
+        {
+            let mut saved: std::collections::BTreeMap<String, String> =
+                serde_json::from_slice(&fs::read(path)?)?;
+            saved.retain(|name, node| {
+                name == "GLOBAL"
+                    || crate::config::array(&cfg, "proxy-groups").iter().any(|g| {
+                        g["name"] == *name
+                            && (g["include-all"] == true
+                                || g["include-all-proxies"] == true
+                                || g["include-all-providers"] == true
+                                || !crate::config::array(g, "use").is_empty()
+                                || crate::config::array(g, "proxies")
+                                    .iter()
+                                    .any(|p| p == node.as_str()))
+                    })
+            });
+            selection = json!(saved);
+        }
         if let Some(map) = cfg.as_object_mut() {
             for key in [
                 "proxies",
@@ -180,7 +217,9 @@ impl CoreFiles {
                 map.shift_remove(key);
             }
         }
-        Ok(cfg)
+        Ok(
+            json!({"profile":{"path":dunce::simplified(&self.config())},"overlay":cfg,"selection":selection}),
+        )
     }
 
     #[cfg(target_os = "macos")]
@@ -206,6 +245,7 @@ pub struct Process {
     pub version: String,
     pub(super) standby: bool,
     pub(super) mixed_ready: bool,
+    pub(super) faults: Vec<Value>,
     #[cfg(unix)]
     _socket_dir: Option<tempfile::TempDir>,
 }
@@ -219,17 +259,30 @@ pub(super) enum MixedPort {
 }
 
 impl Process {
+    pub(super) async fn save_selections(&mut self) -> Result<()> {
+        if let Some(path) = &self.files.selections
+            && let Some(rpc) = &mut self.rpc
+            && rpc.supports("config.general")
+        {
+            let general = rpc.call("config.general", json!({})).await?;
+            let selected = &general["selections"];
+            ensure!(selected.is_object(), "无法读取内核选点");
+            let data = serde_json::to_vec(selected)?;
+            if fs::read(path).ok().as_ref() != Some(&data) {
+                atomic_write(path, &data)?;
+            }
+        }
+        Ok(())
+    }
+
     pub async fn reload(&mut self) -> Result<()> {
+        self.save_selections().await?;
+        self.apply_files().await
+    }
+
+    async fn apply_files(&mut self) -> Result<()> {
         if let Some(rpc) = &mut self.rpc {
-            let overlay = self.files.overlay()?;
-            rpc.call(
-                "config.apply",
-                json!({
-                    "profile": { "path": dunce::simplified(&self.files.config()) },
-                    "overlay": overlay
-                }),
-            )
-            .await?;
+            rpc.call("config.apply", self.files.apply_params()?).await?;
         } else {
             self.api.reload(&self.files.config()).await?;
         }
@@ -237,13 +290,52 @@ impl Process {
     }
 
     pub(super) async fn reload_verified(&mut self, cfg: &Value, mixed: MixedPort) -> Result<()> {
-        self.reload().await?;
+        self.apply_files().await?;
         self.verify(cfg, mixed).await
+    }
+
+    pub(super) fn faulty(&self, service: &str) -> bool {
+        self.faults.iter().any(|f| f["service"] == service)
+    }
+
+    async fn refresh_faults(&mut self) -> Result<()> {
+        if let Some(rpc) = &mut self.rpc
+            && rpc.supports("engine.state")
+        {
+            let state = rpc.hello().await?["engine"].take();
+            ensure!(state["state"] == "running", "内核尚未运行");
+            let faults = crate::config::array(&state, "faults");
+            #[cfg(target_os = "macos")]
+            if let Some(log) = &self.output {
+                for fault in faults.iter().filter(|f| !self.faults.contains(f)) {
+                    log.write(
+                        "listener",
+                        &format!(
+                            "{} {}",
+                            crate::config::string(fault, "service"),
+                            crate::config::string(fault, "reason")
+                        ),
+                    )
+                    .await;
+                }
+            }
+            self.faults = faults.to_vec();
+        }
+        Ok(())
     }
 
     pub(super) async fn verify(&mut self, cfg: &Value, mixed: MixedPort) -> Result<()> {
         self.mixed_ready = false;
         let port = u16::try_from(cfg["mixed-port"].as_u64().unwrap_or(0))?;
+        self.refresh_faults().await?;
+        if mixed == MixedPort::RetryOnce
+            && port != 0
+            && self.faulty("mixed")
+            && let Some(rpc) = &mut self.rpc
+        {
+            rpc.call("config.patch", json!({"mixedPort":port})).await?;
+            self.refresh_faults().await?;
+        }
         let mut current: Value = self.api.get("/configs").await?;
         // Mihomo reports zero on a failed bind. Retry only this listener, keeping
         // the current groups, routes and other working listeners intact.
@@ -251,7 +343,8 @@ impl Process {
             self.api.patch(json!({"mixed-port": port})).await?;
             current = self.api.get("/configs").await?;
         }
-        if cfg["tun"]["enable"] == true && current["tun"]["enable"] != true {
+        if cfg["tun"]["enable"] == true && (self.faulty("tun") || current["tun"]["enable"] != true)
+        {
             #[cfg(target_os = "macos")]
             if CoreFiles::authorized(&self.files.binary) {
                 bail!("内核已授权，但虚拟网卡未启用。请检查网卡设备名和其他 VPN 是否冲突。");
@@ -265,7 +358,7 @@ impl Process {
         }
         // A TCP connection alone could reach another client. Check our private
         // controller first, even when the previous snapshot reported success.
-        let bound = port != 0 && current["mixed-port"] == port;
+        let bound = port != 0 && !self.faulty("mixed") && current["mixed-port"] == port;
         let loopback = !current["allow-lan"]
             .as_bool()
             .unwrap_or(cfg["allow-lan"] == true)
@@ -357,19 +450,9 @@ impl Process {
                 json!({ "home": dunce::simplified(&files.dir) }),
             )
             .await?;
-            let overlay = files.overlay()?;
-            rpc.call(
-                "config.apply",
-                json!({
-                    "profile": { "path": dunce::simplified(&files.config()) },
-                    "overlay": overlay,
-                    "host": {
-                        "externalController": addr.to_string(),
-                        "secret": secret
-                    }
-                }),
-            )
-            .await?;
+            let mut params = files.apply_params()?;
+            params["host"] = json!({"externalController":addr.to_string(),"secret":secret});
+            rpc.call("config.apply", params).await?;
             rpc.call("engine.start", json!({})).await?;
             (child, Some(rpc), Api::tcp(addr, secret))
         } else {
@@ -420,6 +503,7 @@ impl Process {
             version: String::new(),
             standby: false,
             mixed_ready: false,
+            faults: Vec::new(),
             #[cfg(unix)]
             _socket_dir: dir,
         };
