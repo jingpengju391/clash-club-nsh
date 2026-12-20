@@ -130,12 +130,14 @@ impl Rpc {
                 .send(Message::Request(id, req, Pending { response, events }))
                 .await
                 .context("内核已断开")?;
-            let cancel = Cancel {
+            let mut cancel = Cancel {
                 out: self.out.clone(),
                 id,
             };
             let mut msg = reply.await.context("内核已断开")?;
             if let Some(error) = msg.get("error") {
+                // Error replies complete the request without creating a subscription.
+                cancel.id = 0;
                 // An active download shares the same completion event with new callers.
                 if method == "geo.update"
                     && error["code"] == -32012
@@ -303,6 +305,33 @@ mod tests {
         })
         .await??;
         task.await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_unfinished_requests_send_cancel() -> Result<()> {
+        let (io, mut peer) = tokio::io::duplex(4096);
+        let (rpc, task) = Rpc::connect(io);
+        timeout(Duration::from_secs(2), async {
+            let rpc = rpc.clone();
+            let op = tokio::spawn(async move {
+                assert!(rpc.call("first", json!({})).await.is_err());
+                rpc.call("second", json!({})).await
+            });
+            let req: Value = serde_json::from_slice(&read_frame(&mut peer).await?)?;
+            let reply = json!({"id":req["id"],"error":{"message":"rejected"}});
+            write_frame(&mut peer, &serde_json::to_vec(&reply)?).await?;
+            let next: Value = serde_json::from_slice(&read_frame(&mut peer).await?)?;
+            assert_eq!(next["method"], "second");
+            op.abort();
+            let cancel: Value = serde_json::from_slice(&read_frame(&mut peer).await?)?;
+            assert_eq!(cancel["method"], "$/cancel");
+            assert_eq!(cancel["params"]["id"], next["id"]);
+            anyhow::Ok(())
+        })
+        .await??;
+        drop(peer);
+        timeout(Duration::from_secs(2), task).await??;
         Ok(())
     }
 
