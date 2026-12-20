@@ -1,4 +1,5 @@
 use super::*;
+mod capture;
 use crate::engine::{mitm::Request, tools::Tool};
 
 fn action(request: Request) -> Action {
@@ -149,4 +150,5 @@ pub(super) fn settings(s: State) -> View {
         .child(dynamic_view(move || modules(s, offset)))
         .child(when(move || s.running(), move || certificates(s)))
         .child(when(move || s.running(), move || script_test(s)))
+        .child(capture::controls(s))
 }

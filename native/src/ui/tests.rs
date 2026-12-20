@@ -2637,3 +2637,18 @@ fn https_diagnostic_actions_require_confirmation() -> Result<(), String> {
     app.wait_for("查看模块状态")?;
     Ok(())
 }
+
+#[test]
+fn http_test_requires_a_valid_port_and_explicit_consent() -> Result<(), String> {
+    let mut app = fixture(1120., 1100.);
+    app.wait_for("停止内核")?;
+    app.press("label:内核设置 >> nth=0")?;
+    app.wait_for("开始回环测试")?;
+    assert!(!app.screen().enabled("开始回环测试")?);
+    app.type_text("label:本机 HTTP 服务端口", "8081")?;
+    app.press("开始回环测试")?;
+    app.wait_for("记录本机 HTTP 测试")?;
+    app.press("label:返回 >> nth=0")?;
+    app.wait_for("开始回环测试")?;
+    Ok(())
+}

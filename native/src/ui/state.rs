@@ -64,6 +64,7 @@ pub(crate) struct State {
     pub diagnostics: Signal<Vec<String>>,
     pub mesh: Signal<crate::engine::mesh::Status>,
     pub modules: Signal<Option<Arc<crate::engine::mitm::Modules>>>,
+    pub http_test: Signal<Option<Arc<crate::engine::mitm::capture::Report>>>,
     pub preflight: Signal<String>,
     pub preview_serial: Signal<u64>,
     pub profile_preview: Signal<String>,
@@ -132,6 +133,7 @@ impl State {
             diagnostics: signal(vec![]),
             mesh: signal(Default::default()),
             modules: signal(None),
+            http_test: signal(None),
             preflight: signal(String::new()),
             preview_serial: signal(0),
             profile_preview: signal(String::new()),
@@ -255,6 +257,7 @@ impl State {
         self.paused.set(false);
         self.mesh.set(Default::default());
         self.modules.set(None);
+        self.http_test.set(None);
         self.dns_activity.set(DnsIndex::default());
         self.diagnostics.set(vec![]);
         match self.page.get_untracked() {
@@ -591,6 +594,11 @@ impl State {
                 }
             }
             Event::Detail(title, text) => self.panel.set(Some(Panel::Detail(title, text))),
+            Event::LocalHttp(report) => {
+                if report.is_none() || self.viewing(Page::Core) {
+                    self.http_test.set(report);
+                }
+            }
             Event::ReviewScript(review) => {
                 if self.viewing(Page::Core)
                     && self.running()

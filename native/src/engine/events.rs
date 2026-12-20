@@ -153,6 +153,7 @@ pub enum Action {
     DnsQuery(String, String),
     Maintain(super::maintenance::Maintenance),
     Tool(super::tools::Tool),
+    LocalHttp(super::mitm::capture::Command),
 }
 
 impl Action {
@@ -218,6 +219,7 @@ pub enum Event {
     MeshLogin(String),
     MitmModules(Arc<super::mitm::Modules>),
     ReviewScript(super::mitm::Review),
+    LocalHttp(Option<Arc<super::mitm::capture::Report>>),
     DnsActivity(super::diagnostics::DnsBatch),
     Connections(Arc<Connections>),
     Speed(Speed),

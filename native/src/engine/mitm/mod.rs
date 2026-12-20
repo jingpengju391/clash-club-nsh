@@ -10,6 +10,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 
+pub mod capture;
 mod certificate;
 mod modules;
 mod script;

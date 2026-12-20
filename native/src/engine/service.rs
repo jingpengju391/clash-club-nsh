@@ -160,6 +160,7 @@ pub(super) struct Service {
     delay: Option<JoinHandle<()>>,
     geo: Option<GeoJob>,
     tool: Option<super::tools::Job>,
+    http_test: Option<super::mitm::capture::Recorder>,
     app_update: Updater,
     updating: HashSet<String>,
     retry_at: HashMap<String, i64>,
@@ -252,6 +253,7 @@ impl Service {
             delay: None,
             geo: None,
             tool: None,
+            http_test: None,
             updating: HashSet::new(),
             retry_at: HashMap::new(),
             download_tx,
@@ -347,6 +349,13 @@ impl Service {
                         Err(e)=>Err(e)
                     };
                     self.complete(job.ticket,result).await;
+                }
+                report=async { self.http_test.as_mut().unwrap().next().await },if self.http_test.is_some()=>{
+                    match report {
+                        Some(Ok(report))=>self.emit(Event::LocalHttp(Some(report))).await,
+                        Some(Err(e))=>self.respond(Err(e)).await,
+                        None=>self.end_http_test().await,
+                    }
                 }
                 Some(job)=self.download_rx.recv()=>{
                     let ticket=job.ticket;
@@ -949,7 +958,14 @@ impl Service {
         }
     }
 
+    async fn end_http_test(&mut self) {
+        if self.http_test.take().is_some() {
+            self.emit(Event::LocalHttp(None)).await;
+        }
+    }
+
     async fn cancel_tool(&mut self) {
+        self.end_http_test().await;
         if let Some(job) = self.tool.take() {
             let ticket = job.ticket;
             drop(job);
@@ -1015,6 +1031,9 @@ impl Service {
         }
         if !show_routes {
             self.probes.cancel();
+        }
+        if page != Some(Page::Core) {
+            self.end_http_test().await;
         }
         self.page = page;
         self.show_routes = show_routes;
@@ -1731,6 +1750,22 @@ impl Service {
             }
             Profile(request) => self.profile_request(request).await?,
             Maintain(action) => self.maintain(action).await?,
+            LocalHttp(command) => {
+                use super::mitm::capture::{Command, Recorder};
+                match command {
+                    Command::Start(port) => {
+                        ensure!(self.page == Some(Page::Core), "请在内核设置中开始测试");
+                        ensure!(self.http_test.is_none(), "已存在测试会话，请先结束");
+                        self.http_test = Some(Recorder::start(self.assets.clone(), port)?);
+                    }
+                    Command::Read(id, query) => self
+                        .http_test
+                        .as_ref()
+                        .context("会话已结束")?
+                        .request(id, query)?,
+                    Command::Stop => self.end_http_test().await,
+                }
+            }
             Tool(request) => {
                 ensure!(self.tool.is_none(), "请等待上一次内核工具操作完成");
                 let selection = self
@@ -2209,6 +2244,50 @@ mod tests {
         }
         assert!(found);
         s.stop().await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires prepared Concord sidecar"]
+    async fn loopback_mitm_leaving_core_settings_stops_the_test_proxy() -> Result<()> {
+        use super::super::mitm::capture::Command;
+        use tokio::net::{TcpListener, TcpStream};
+        let tmp = tempfile::tempdir()?;
+        let ws = Workspace::open(tmp.path().to_owned())?;
+        let server = TcpListener::bind("127.0.0.1:0").await?;
+        let target = server.local_addr()?.port();
+        let (tx, mut events) = mpsc::channel(48);
+        let (client, rx) = Client::capture();
+        let mut s = Service::new(ws, storage::assets()?, tx, client.views.subscribe())?;
+        s.catalog.app["autoCheckUpdate"] = json!(false);
+        s.catalog.app["autoStartCore"] = json!(false);
+        let exercise = async move {
+            for page in [Some(Page::Proxies), None] {
+                client.send(Action::View(Some(Page::Core)))?;
+                client.send(Action::LocalHttp(Command::Start(target)))?;
+                let port = loop {
+                    match events.recv().await.unwrap() {
+                        Event::LocalHttp(Some(report)) => break report.port,
+                        Event::Failure(message) => anyhow::bail!(message),
+                        _ => {}
+                    }
+                };
+                let address = ("127.0.0.1", port);
+                drop(TcpStream::connect(address).await?);
+                client.send(Action::View(page))?;
+                while !matches!(events.recv().await.unwrap(), Event::LocalHttp(None)) {}
+                while TcpStream::connect(address).await.is_ok() {
+                    tokio::time::sleep(Duration::from_millis(15)).await;
+                }
+            }
+            anyhow::Ok(())
+        };
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let ((), result) = tokio::join!(s.run(rx), exercise);
+            result
+        })
+        .await??;
+        assert!(s.http_test.is_none());
+        Ok(())
     }
 
     #[tokio::test]
