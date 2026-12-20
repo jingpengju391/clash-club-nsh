@@ -1,33 +1,20 @@
 # MCP
 
-在「设置 → MCP」启用服务。默认地址为 `http://127.0.0.1:28765/mcp`，端口和 Token 在该页面配置。客户端使用 Streamable HTTP，并在请求中发送 `Authorization: Bearer <Token>`。
+在「应用设置 → MCP」启用服务。默认地址为 `http://127.0.0.1:28765/mcp`，端口和 Token 在该页面配置。客户端通过 HTTP POST 发送 JSON-RPC 请求，并在请求中添加 `Authorization: Bearer <Token>`。
 
 服务默认只读。「允许 MCP 编辑和操作」开启后，默认每次写入或运行操作还需要本机确认；取消或无法显示确认窗口均不执行。确认窗口默认选择取消。
 
-「MCP 操作免确认」（`mcpAutoApprove`）默认关闭，需在应用设置中开启 MCP 和写权限后才能操作该开关。开启后，已获写权限的客户端可直接执行编辑、重载、重启等 MCP 操作。鉴权、参数校验、编辑版本检查、并发限制和执行前的权限/取消复查仍然生效；只开启免确认不能获得写权限。关闭免确认后，后续操作恢复本机确认；尚未执行的免确认操作在执行前检测到此变化会返回 `APPROVAL_REQUIRED`。已经显示的确认窗口仍以本次用户选择为准。Agent 配置导入的本机确认不受此开关影响。
+「MCP 操作免确认」（`mcpAutoApprove`）默认关闭，需在应用设置中开启 MCP 和写权限后才能操作该开关。开启后，已获写权限的客户端可直接执行编辑、重载、重启等 MCP 操作。鉴权、参数校验、编辑版本检查、并发限制和执行前的权限/取消复查仍然生效；只开启免确认不能获得写权限。关闭免确认后，后续操作恢复本机确认；尚未执行的免确认操作在执行前检测到此变化会返回 `APPROVAL_REQUIRED`。已经显示的确认窗口仍以本次用户选择为准。
 
 客户端参数、工具 annotations 或 `confirm=true` 都不能开启写权限或免确认。`get_state.permissions.localConfirmationRequired` 返回当前是否需要本机确认，写工具描述也会说明此策略。
 
 此接口面向原生 MCP 客户端，只监听 IPv4 loopback，检查 Host，并拒绝含 Origin 的浏览器请求。Token 不能代替应用内的写权限和确认策略；拥有 Token 的客户端可以读取下述公开状态，也可以使用应用中已经保存的测速地址进行测速。
 
-## Agent 一键导入
+## 客户端配置
 
-在「设置 → MCP → 一键导入 Agent」选择客户端。导入前会先保存当前端口和 Token；必须已启用 MCP。
+启用服务后，在「应用设置 → MCP」点击 Codex、Claude Code、Cursor 或 VS Code，复制配置片段并合并到同一台电脑上的客户端配置中。Codex 使用 TOML，其他三种使用 JSON。应用不会自动修改第三方配置文件。
 
-| 客户端      | 导入方式                                                                                                                                     |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Cursor      | 调用原生 `cursor://…/mcp/install` 协议，在 Cursor 确认安装                                                                                   |
-| VS Code     | 调用原生 `vscode:mcp/install` 协议，在 VS Code 确认安装                                                                                      |
-| Claude Code | 本机确认后，在 `~/.claude.json` 的 `mcpServers.clash-party` 添加或替换 HTTP 服务；设置了 `CLAUDE_CONFIG_DIR` 时使用该目录下的 `.claude.json` |
-| Codex       | 本机确认后，在 `~/.codex/config.toml` 的 `mcp_servers.clash-party` 添加或替换 HTTP 服务；设置了 `CODEX_HOME` 时使用该目录下的 `config.toml`  |
-
-配置只包含本机 MCP 地址和 Bearer 鉴权头，不会开启 MCP 写权限。导入接口仅接受上述客户端标识，不接受自定义链接、命令、路径或配置内容，也不会作为 MCP 工具暴露。Cursor / VS Code 的安装链接直接交给本机协议处理程序，不经过网页跳转；需预先安装客户端并注册其协议处理程序。Token 随安装配置交给所选客户端，请只导入可信客户端。
-
-Claude Code / Codex 导入会保留其他配置；Codex 使用 TOML AST 定位编辑，保留其他部分的注释和格式。目标 `clash-party` 项会整体替换，旧的命令、环境变量、鉴权和禁用设置不会残留。文件导入会显示路径并要求本机确认，默认取消。配置损坏、结构不支持、文件链接、超过 8 MiB、权限不足及检测到的并发修改均会返回明确错误。写入使用同目录临时文件和原子发布，新文件及更新后的文件使用 `0600` 权限（Windows 使用系统 ACL）。
-
-导入前请关闭 Codex / Claude Code，完成后重新启动；其他进程在最终检查与原子替换之间的写入仍无法完全排除。更换 MCP 端口或 Token 后需重新导入。导入的客户端须在同一台电脑上运行，远程或云端 Agent 无法通过自身的 `127.0.0.1` 访问此服务。
-
-实现格式参考：[Cursor 安装链接](https://cursor.com/docs/mcp/install-links)、[VS Code MCP 开发文档](https://code.visualstudio.com/api/extension-guides/ai/mcp)、[Claude Code MCP](https://code.claude.com/docs/en/mcp)、[Claude Code 配置目录](https://code.claude.com/docs/en/claude-directory)、[Codex MCP 配置](https://developers.openai.com/codex/mcp/)。
+片段包含本机地址和 Bearer 令牌，只应交给可信客户端。更换端口或令牌后需重新复制。写权限和免确认选项由应用单独控制。
 
 ## 工具
 
@@ -108,38 +95,35 @@ Claude Code / Codex 导入会保留其他配置；Codex 使用 TOML AST 定位�
 {
   "error": {
     "code": "CONFLICT",
-    "message": "The target changed. Read it again and use the new revision."
+    "message": "The target changed. Read it again and retry."
   }
 }
 ```
 
-| 错误码                                            | 处理方式                                                                        |
-| ------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `READ_ONLY`                                       | 在应用设置中开启写权限                                                          |
-| `USER_DENIED`、`APPROVAL_UNAVAILABLE`             | 用户拒绝或无法显示本机确认；不执行                                              |
-| `APPROVAL_REQUIRED`                               | 执行前免确认已被关闭，重试并在应用内确认                                        |
-| `UNAUTHORIZED`                                    | 服务关闭或 Token 已变化，重新连接                                               |
-| `BUSY`                                            | 另一个 MCP 操作正在确认/执行，等待完成                                          |
-| `CANCELLED`                                       | 确认后、执行前发现请求已取消/断开，不执行；已经开始的应用操作按原有事务流程完成 |
-| `CONFLICT`                                        | 状态变化，重新读取目标版本                                                      |
-| `NOT_FOUND`、`INVALID_ARGUMENT`、`DUPLICATE_NAME` | 重新检查目标、参数或名称                                                        |
-| `VALIDATION_FAILED`                               | 配置编译或内核校验失败，不发布                                                  |
-| `APPLY_FAILED_ROLLED_BACK`、`ROLLBACK_FAILED`     | 应用失败，分别表示已恢复或恢复失败                                              |
-| `TIMEOUT`、`NETWORK_ERROR`、`CORE_UNAVAILABLE`    | 检查网络或内核运行状态                                                          |
-| `UPSTREAM_AUTH_FAILED`、`PERMISSION_DENIED`       | 检查应用内保存的上游凭据或本机权限                                              |
-| `RESULT_TOO_LARGE`                                | 减少列表分页大小                                                                |
-| `BACKEND_ERROR`                                   | 应用端未分类失败，检查应用状态后再试                                            |
+| 错误码                                            | 处理方式                                 |
+| ------------------------------------------------- | ---------------------------------------- |
+| `READ_ONLY`                                       | 在应用设置中开启写权限                   |
+| `USER_DENIED`、`APPROVAL_UNAVAILABLE`             | 用户拒绝或无法显示本机确认；不执行       |
+| `APPROVAL_REQUIRED`                               | 执行前免确认已被关闭，重试并在应用内确认 |
+| `UNAUTHORIZED`                                    | 服务关闭或 Token 已变化，重新连接        |
+| `BUSY`                                            | 另一个 MCP 操作正在确认/执行，等待完成   |
+| `CONFLICT`                                        | 状态变化，重新读取目标版本               |
+| `NOT_FOUND`、`INVALID_ARGUMENT`、`DUPLICATE_NAME` | 重新检查目标、参数或名称                 |
+| `VALIDATION_FAILED`                               | 配置编译或内核校验失败，不发布           |
+| `TIMEOUT`、`NETWORK_ERROR`、`CORE_UNAVAILABLE`    | 检查网络或内核运行状态                   |
+| `RESULT_TOO_LARGE`                                | 减少列表分页大小                         |
+| `BACKEND_ERROR`                                   | 应用端未分类失败，检查应用状态后再试     |
 
-schema 校验失败由 MCP SDK 返回参数错误，不会进入本机确认或业务操作。HTTP 层分别返回 401/403（鉴权/来源）、404/405（路径/方法）、400/413/415（请求体）、429（并发上限）等状态。
+参数校验在本机确认前完成。未知工具返回 JSON-RPC 错误 `-32602`，已知工具收到无效参数时返回 `INVALID_ARGUMENT`。HTTP 层用 401 或 403 拒绝无效凭据或来源，404 或 405 表示路径或方法错误，400、408、413、415 分别表示请求格式错误、读取超时、请求体过大和媒体类型错误。
 
-MCP 错误和审计日志不会直接输出后端异常对象、请求参数、订阅 URL、节点凭据或文件路径；审计记录工具名、成功与失败码。
+## 验证
 
-## 安全验证
+[服务测试](../native/tests/service.rs)通过回环 HTTP 验证读取权限、确认与拒绝、断开连接和编辑冲突。[协议测试](../native/src/engine/mcp/protocol.rs)检查 Host、Origin 和 Bearer 令牌。[界面测试](../native/src/ui/mcp.rs)验证生成的客户端配置片段。
 
-`src/main/mcp/protocol.test.ts` 使用内存传输和真实 loopback HTTP 传输的官方 SDK 客户端，覆盖工具发现、参数校验、来源检查、权限撤回、确认/取消、并发限制、编辑版本冲突、凭据不回显和错误分类。业务依赖及本机确认窗口在该测试中 mock。
+准备好内核后，在仓库根目录运行以下命令，使用临时工作区和本地合成配置验证 Concord 版本、成员分页、代理组选择、集合摘要、规则开关和版本冲突。
 
-`src/main/local/store.test.ts` 使用临时目录和真实 YAML 编译/文件写入，覆盖配置作用域隔离、界面切换期间写入目标固定、失败校验不发布及运行时重载退出编辑作用域。内核校验和重载在该测试中 mock。
+```sh
+cargo test --locked --manifest-path native/Cargo.toml --test service -- --ignored loopback_mcp_runtime_tools
+```
 
-`src/main/mcp/agents.test.ts` 使用临时目录和真实 JSON/TOML 编辑，覆盖导入链接编码、客户端白名单、鉴权配置、配置保留、损坏/链接/大文件拒绝、确认取消、设置撤回、并发冲突及文件权限。协议启动器和本机确认窗口在测试中 mock，不会导入开发者正在使用的 Agent。
-
-这些自动检查不代替实际 Electron 确认窗口、真实运行内核和第三方 MCP 客户端的人工验收。
+以上测试不启动第三方客户端，也不操作桌面确认窗口。

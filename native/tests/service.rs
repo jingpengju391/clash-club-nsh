@@ -1,5 +1,5 @@
-//! Offline actor and HTTP contract tests. The workspace has no sidecars and
-//! all network requests use ephemeral loopback listeners with synthetic data.
+//! Offline actor and HTTP contract tests with synthetic data and loopback listeners.
+//! Only the explicitly ignored Concord test requires a bundled sidecar.
 use anyhow::{Context, Result, ensure};
 use clash_party_native::{
     config::{Catalog, Kind},
@@ -117,6 +117,82 @@ impl Http {
             .await?["structuredContent"]
             .clone())
     }
+}
+
+#[tokio::test]
+#[ignore = "requires bundled Concord"]
+async fn loopback_mcp_runtime_tools() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let http = Http {
+        port: TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port(),
+        token: uuid::Uuid::new_v4().simple().to_string(),
+    };
+    let ws = Workspace::open(dir.path().into())?;
+    let catalog = Catalog::load(&ws)?;
+    let mut draft = catalog.draft();
+    let app = &mut draft.catalog.app;
+    app["mcpEnabled"] = json!(true);
+    app["mcpPort"] = json!(http.port);
+    app["mcpToken"] = json!(http.token);
+    app["mcpAllowWrites"] = json!(true);
+    app["mcpAutoApprove"] = json!(true);
+    app["enableTrafficLogger"] = json!(false);
+    for key in ["mixed-port", "socks-port", "port"] {
+        draft.catalog.control[key] = json!(0);
+    }
+    draft.add(Kind::Profile,json!({"name":"offline"}), "dns: {enable: false}\nproxy-groups: [{name: A, type: select, proxies: [DIRECT, REJECT]}]\nrules: ['MATCH,DIRECT']\n".into())?;
+    draft.save_indices(&catalog)?;
+    ws.stage(&draft.changes)?.commit()?;
+    drop(ws);
+    let (client, mut events) =
+        Client::start(dir.path().into(), clash_party_native::storage::assets()?)?;
+    status(&mut events).await?;
+    let running = status(&mut events).await?;
+    let version = http.call("get_core_version", json!({})).await?;
+    assert_eq!(
+        version["result"]["version"].as_str(),
+        Some(running.version.context("missing version")?.as_str())
+    );
+    let members = http
+        .call(
+            "list_group_members",
+            json!({"group":"A","limit":1,"offset":1}),
+        )
+        .await?;
+    assert_eq!(members["result"]["total"], 2);
+    assert_eq!(members["result"]["items"][0]["name"], "REJECT");
+    assert!(members["result"]["items"][0]["alive"].is_boolean());
+    let providers = http.call("list_providers", json!({"kind":"proxy"})).await?;
+    assert_eq!(providers["result"]["items"][0]["name"], "default");
+    assert_eq!(providers["result"]["items"][0]["type"], "Proxy");
+    let selection = http
+        .call("select_proxy", json!({"group":"A","proxy":"REJECT"}))
+        .await?;
+    assert_eq!(selection["result"]["success"], true);
+    let groups = http.call("list_proxy_groups", json!({})).await?;
+    assert!(
+        groups["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["name"] == "A" && g["selected"] == "REJECT")
+    );
+    let rules = http.call("list_rules", json!({})).await?;
+    let edit = json!({"index":0,"revision":rules["result"]["revision"],"enabled":false});
+    assert_eq!(
+        http.call("set_rule_enabled", edit.clone()).await?["result"]["success"],
+        true
+    );
+    assert_eq!(
+        http.call("set_rule_enabled", edit).await?["error"]["code"],
+        "CONFLICT"
+    );
+    assert_eq!(
+        http.call("list_rules", json!({})).await?["result"]["items"][0]["disabled"],
+        true
+    );
+    client.shutdown().await;
+    Ok(())
 }
 
 #[tokio::test]
