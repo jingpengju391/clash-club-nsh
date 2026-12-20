@@ -6,6 +6,7 @@ mod live;
 mod logs;
 #[cfg(test)]
 mod loopback;
+pub mod maintenance;
 mod mcp;
 pub mod portrait;
 pub mod probe;

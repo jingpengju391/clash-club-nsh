@@ -147,12 +147,12 @@ pub(super) struct Service {
     dns_guarded: bool,
     pub(super) mcp: super::mcp::Bridge,
     pub(super) proxy: Option<Lease>,
-    streams: Streams,
+    pub(super) streams: Streams,
     live: Option<super::live::Live>,
     logs: super::logs::Logs,
     sample_tx: mpsc::Sender<Sample>,
     sample_rx: mpsc::Receiver<Sample>,
-    portrait: super::portrait::Logbook,
+    pub(super) portrait: super::portrait::Logbook,
     usage: Option<Recorder>,
     last_insights: i64,
     record_from: i64,
@@ -536,7 +536,7 @@ impl Service {
         }
     }
 
-    async fn sync(&mut self) {
+    pub(super) async fn sync(&mut self) {
         let record = self.catalog.app["enableTrafficLogger"] == true;
         let rpc = self
             .process
@@ -1676,6 +1676,7 @@ impl Service {
                 self.emit(Event::Notice("已重新加载配置".into())).await;
             }
             Profile(request) => self.profile_request(request).await?,
+            Maintain(action) => self.maintain(action).await?,
             Check => {
                 ensure!(self.catalog.has_profile(), "请先添加并选中订阅，再检查配置");
                 let cfg = self.catalog.draft().compile(&self.ws)?;
@@ -1948,6 +1949,89 @@ fn merge_settings(to: &mut Value, patch: Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires prepared Concord sidecar"]
+    async fn loopback_explicit_network_maintenance_and_traffic_reset() -> Result<()> {
+        use super::super::{loopback, maintenance::Maintenance::*};
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+            time::timeout,
+        };
+        let dir = tempfile::tempdir()?;
+        let (core, port) = loopback::start(dir.path(), json!({"rules":["MATCH,DIRECT"]})).await?;
+        let ws = Workspace::open(dir.path().to_owned())?;
+        let (client, _) = Client::capture();
+        let (tx, _rx) = mpsc::channel(32);
+        let mut s = Service::new(ws, storage::assets()?, tx, client.views.subscribe())?;
+        s.process = Some(core);
+        s.record_state();
+        let server = TcpListener::bind("127.0.0.1:0").await?;
+        let (mut a, mut b) = loopback::pair(port, &server).await?;
+        for action in [
+            ClearDns,
+            FlushFakeIp,
+            ResetResolvers,
+            Network {
+                servers: "127.0.0.1:53".into(),
+                interface: false,
+            },
+        ] {
+            s.handle(Action::Maintain(action)).await?;
+        }
+        // TCP receipt can precede the relay publishing its counters.
+        async fn wait_for_upload(s: &Service, bytes: u64) -> Result<()> {
+            let mut feed = s
+                .api()?
+                .ipc()?
+                .subscribe("traffic.watch", json!({"intervalMs":100}))
+                .await?;
+            timeout(Duration::from_secs(3), async {
+                let mut totals = feed.snapshot.take();
+                while totals["totalUp"].as_u64().unwrap_or_default() < bytes {
+                    totals = feed.next().await?.pop().context("缺少流量样本")?;
+                }
+                anyhow::Ok(())
+            })
+            .await??;
+            Ok(())
+        }
+        a.write_all(&[9; 4096]).await?;
+        timeout(Duration::from_secs(2), b.read_exact(&mut [0; 4096])).await??;
+        wait_for_upload(&s, 4096).await?;
+        s.handle(Action::Maintain(ResetTraffic)).await?;
+        let before = s.portrait.snapshot();
+        assert!(before.upload >= 4096);
+        let totals = s
+            .api()?
+            .ipc()?
+            .subscribe("traffic.watch", json!({}))
+            .await?;
+        assert_eq!(totals.snapshot["totalUp"], 0);
+        a.write_all(&[9; 128]).await?;
+        timeout(Duration::from_secs(2), b.read_exact(&mut [0; 128])).await??;
+        wait_for_upload(&s, 128).await?;
+        s.handle(Action::Maintain(ResetTraffic)).await?;
+        assert!(s.portrait.snapshot().upload >= before.upload + 128);
+        s.handle(Action::Maintain(Network {
+            servers: String::new(),
+            interface: true,
+        }))
+        .await?;
+        assert_eq!(
+            timeout(Duration::from_secs(2), b.read(&mut [0; 1])).await??,
+            0
+        );
+        for action in [
+            ReleaseMemory,
+            Pressure { critical: false },
+            Pressure { critical: true },
+        ] {
+            s.handle(Action::Maintain(action)).await?;
+        }
+        s.stop().await
+    }
 
     #[tokio::test]
     #[ignore = "requires prepared Concord sidecar"]

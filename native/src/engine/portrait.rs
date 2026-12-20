@@ -155,6 +155,19 @@ impl Logbook {
         true
     }
 
+    pub fn reset_counters(&mut self) {
+        if let Some(f) = &mut self.flight {
+            self.totals.upload = self
+                .totals
+                .upload
+                .saturating_add(std::mem::take(&mut f.upload));
+            self.totals.download = self
+                .totals
+                .download
+                .saturating_add(std::mem::take(&mut f.download));
+        }
+    }
+
     pub fn sample(&mut self, summary: Summary) {
         if let Some(f) = &mut self.flight {
             f.upload = f.upload.max(summary.upload_total);

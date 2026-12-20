@@ -400,7 +400,7 @@ pub struct Speed {
 }
 
 impl Api {
-    fn ipc(&self) -> Result<&super::process::rpc::Rpc> {
+    pub(super) fn ipc(&self) -> Result<&super::process::rpc::Rpc> {
         self.rpc.as_ref().context("内核未连接")
     }
 

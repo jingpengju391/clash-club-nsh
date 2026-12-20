@@ -151,6 +151,7 @@ pub enum Action {
     Upload,
     Restore,
     DnsQuery(String, String),
+    Maintain(super::maintenance::Maintenance),
 }
 
 impl Action {

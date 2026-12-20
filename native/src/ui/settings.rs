@@ -209,6 +209,95 @@ fn capabilities(s: State) -> View {
     })
 }
 
+fn maintenance(s: State) -> View {
+    use crate::engine::maintenance::Maintenance::*;
+    let mut actions = row().flex_wrap();
+    for (title, message, operation) in [
+        (
+            "重置流量计数",
+            "只重置当前内核的上传和下载计数。流量记录与使用画像将继续累计。",
+            ResetTraffic,
+        ),
+        (
+            "释放内存",
+            "内核将重置出站会话并尝试释放空闲内存，现有连接可能中断。",
+            ReleaseMemory,
+        ),
+        (
+            "内存压力警告",
+            "向内核报告警告级压力并回收缓冲池。信号持续约 60 秒，无法手动提前解除。",
+            Pressure { critical: false },
+        ),
+        (
+            "严重内存压力",
+            "向内核报告严重压力。将回收资源并限制部分功能，连接可能中断。信号持续约 60 秒，无法手动提前解除。",
+            Pressure { critical: true },
+        ),
+    ] {
+        actions = actions.child(button(title, move || {
+            s.confirm(title, message, Action::Maintain(operation.clone()))
+        }));
+    }
+    section("内核维护").child(actions)
+}
+
+fn network_tools(s: State) -> View {
+    use crate::engine::maintenance::Maintenance::*;
+    let servers = signal(String::new());
+    section("DNS 与网络维护")
+        .child(
+            row()
+                .flex_wrap()
+                .child(button("清除 DNS 缓存", move || {
+                    s.send(Action::Maintain(ClearDns))
+                }))
+                .child(button("重置上游连接", move || {
+                    s.send(Action::Maintain(ResetResolvers))
+                }))
+                .child(button("清空 Fake IP", move || {
+                    s.confirm(
+                        "清空 Fake IP 映射",
+                        "已缓存的地址可能暂时无法访问，应用需要重新解析域名。",
+                        Action::Maintain(FlushFakeIp),
+                    )
+                })),
+        )
+        .child(field(
+            "临时系统 DNS",
+            "可选，IP:端口，多个用逗号分隔",
+            servers,
+            false,
+        ))
+        .child(secondary(
+            "仅通知当前内核，留空保留现有 DNS。重启内核可恢复系统自动识别。",
+        ))
+        .child(
+            row()
+                .flex_wrap()
+                .children([false, true].map(move |interface| {
+                    let label = if interface {
+                        "切换网络并断开连接"
+                    } else {
+                        "刷新网络信息"
+                    };
+                    button(label, move || {
+                        s.confirm(
+                            label,
+                            if interface {
+                                "关闭内核全部连接、重置出站会话和 DNS 缓存，并更新网络信息。"
+                            } else {
+                                "刷新内核的网络接口信息、DNS 上游连接和解析缓存。"
+                            },
+                            Action::Maintain(Network {
+                                servers: servers.get_untracked(),
+                                interface,
+                            }),
+                        )
+                    })
+                })),
+        )
+}
+
 fn core(s: State) -> View {
     let c = s.config().unwrap();
     let node = signal(String::new());
@@ -278,6 +367,7 @@ fn core(s: State) -> View {
                     )
                 },
             ))
+            .child(when(move || s.running(), move || maintenance(s)))
             .child(smart_settings(s))
             .child(
                 section("监听端口")
@@ -579,6 +669,9 @@ fn dns(s: State) -> View {
                             json!({"dns":{"nameserver":csv(&nameservers.get_untracked())}}),
                         ))
                     }))),
+            )
+            .child(
+                when(move||s.running(),move||network_tools(s)),
             )
             .child(
                 section("DNS 查询")
