@@ -1205,7 +1205,12 @@ impl Service {
             self.retry_at.insert(id.clone(), now() + 5 * 60_000);
         }
         let mut d = self.catalog.draft();
-        let updated = job.result?.apply(&mut d, job.kind)?;
+        let mut download = job.result?;
+        if job.kind == Kind::Profile {
+            self.convert_profile(&mut download.item, &mut download.text)
+                .await?;
+        }
+        let updated = download.apply(&mut d, job.kind)?;
         let active = match job.kind {
             Kind::Profile => d.catalog.current() == updated,
             Kind::Override => true,
@@ -1480,7 +1485,10 @@ impl Service {
                 d.catalog.item(Kind::Profile, &id)?;
                 d.catalog.profiles["current"] = json!(id);
             }
-            Change::Add(kind, item, text) => {
+            Change::Add(kind, mut item, mut text) => {
+                if kind == Kind::Profile {
+                    self.convert_profile(&mut item, &mut text).await?;
+                }
                 let id = d.add(kind, item, text)?;
                 reload = if kind == Kind::Profile {
                     d.catalog.current() == id
@@ -1667,6 +1675,7 @@ impl Service {
                 self.apply(self.catalog.draft(), true).await?;
                 self.emit(Event::Notice("已重新加载配置".into())).await;
             }
+            Profile(request) => self.profile_request(request).await?,
             Check => {
                 ensure!(self.catalog.has_profile(), "请先添加并选中订阅，再检查配置");
                 let cfg = self.catalog.draft().compile(&self.ws)?;
@@ -1939,6 +1948,99 @@ fn merge_settings(to: &mut Value, patch: Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires prepared Concord sidecar"]
+    async fn loopback_profile_import_preview_and_private_exports() -> Result<()> {
+        use crate::engine::profiles::Request;
+        use age::secrecy::ExposeSecret;
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let tmp = tempfile::tempdir()?;
+        let ws = Workspace::open(tmp.path().to_owned())?;
+        let (tx, mut events) = mpsc::channel(48);
+        let (client, _) = Client::capture();
+        let mut s = Service::new(ws, storage::assets()?, tx, client.views.subscribe())?;
+        let text = STANDARD
+            .encode("trojan://private@127.0.0.1:1234#one\nsocks5://127.0.0.1:2345#one\ninvalid\n");
+        s.handle(Action::Profile(Request::Preview {
+            serial: 42,
+            text: text.clone(),
+            key: String::new(),
+        }))
+        .await?;
+        let Some(Event::ProfilePreview(42, note)) = events.recv().await else {
+            anyhow::bail!("missing preview")
+        };
+        assert!(
+            note.contains("节点 2 个") && note.contains("第 3 行") && !note.contains("private"),
+            "{note}"
+        );
+        s.change(Change::Add(Kind::Profile, json!({"name":"example"}), text))
+            .await?;
+        let id = s.catalog.current().to_owned();
+        let doc = crate::config::Document::Profile(id.clone());
+        let stored = s.catalog.read(&s.ws, &doc)?;
+        let parsed = crate::config::parse(&stored)?;
+        assert_ne!(parsed["proxies"][0]["name"], parsed["proxies"][1]["name"]);
+        assert!(
+            s.change(Change::Write(Editor {
+                document: doc.clone(),
+                text: "<html>".into(),
+                revision: s.revision
+            }))
+            .await
+            .is_err()
+        );
+        assert_eq!(stored, s.catalog.read(&s.ws, &doc)?);
+        for links in [true, false] {
+            let path = tmp
+                .path()
+                .join(if links { "links.txt" } else { "expanded.yaml" });
+            let req = Request::Export {
+                id: id.clone(),
+                path: path.clone(),
+                links,
+            };
+            s.handle(Action::Profile(req.clone())).await?;
+            let file = std::fs::read_to_string(path)?;
+            if links {
+                assert!(file.contains("trojan://") && file.lines().count() == 2);
+            } else {
+                assert_eq!(crate::config::parse(&file)?["rules"], parsed["rules"]);
+            }
+            assert!(s.handle(Action::Profile(req)).await.is_err());
+        }
+        let inspector = s.inspector().await?;
+        #[allow(deprecated)]
+        let sk = age::x25519::Identity::generate();
+        let ciphertext = age::encrypt_and_armor(&sk.to_public(), stored.as_bytes())?;
+        let item = json!({"ageSecretKey":sk.to_string().expose_secret()});
+        assert_eq!(inspector.plain(&ciphertext, &item).await?, stored);
+        assert!(inspector.plain(&ciphertext, &json!({})).await.is_err());
+        let sk = age::pq::Identity::generate();
+        let ciphertext = age::encrypt_and_armor(&sk.to_public(), stored.as_bytes())?;
+        let item = json!({"ageSecretKey":sk.to_string().expose_secret()});
+        assert_eq!(
+            crate::config::parse(&inspector.plain(&ciphertext, &item).await?)?,
+            parsed
+        );
+        let core_files = CoreFiles::locate(&s.ws, &s.assets, &s.catalog)?;
+        let mut cfg = parsed;
+        isolate(&mut cfg);
+        cfg["dns"] = json!({"enable":false});
+        core_files.write_config(&yaml(&cfg)?)?;
+        s.process = Some(Process::start(core_files).await?);
+        s.handle(Action::Profile(Request::Definition("one".into())))
+            .await?;
+        let mut found = false;
+        while let Ok(e) = events.try_recv() {
+            if let Event::Detail(_, body) = e {
+                found = body.contains("private");
+            }
+        }
+        assert!(found);
+        s.stop().await
+    }
 
     #[tokio::test]
     #[ignore = "requires prepared Concord sidecar"]

@@ -211,6 +211,7 @@ fn capabilities(s: State) -> View {
 
 fn core(s: State) -> View {
     let c = s.config().unwrap();
+    let node = signal(String::new());
     let ports = [
         "mixed-port",
         "port",
@@ -252,6 +253,29 @@ fn core(s: State) -> View {
                                 .gap_2()
                                 .children(s.diagnostics.get().into_iter().map(secondary))
                         }))
+                },
+            ))
+            .child(when(
+                move || s.running(),
+                move || {
+                    section("节点诊断").child(
+                        row()
+                            .child(field("节点名称", "运行配置中的节点名称", node, false).flex_1())
+                            .child(
+                                button("查看定义", move || {
+                                    s.confirm(
+                                        "查看节点定义",
+                                        "将显示此节点的明文配置，可能包含密码和密钥。",
+                                        Action::Profile(
+                                            crate::engine::profiles::Request::Definition(
+                                                node.get_untracked().trim().to_owned(),
+                                            ),
+                                        ),
+                                    )
+                                })
+                                .disabled(move || node.with(|n| n.trim().is_empty())),
+                            ),
+                    )
                 },
             ))
             .child(smart_settings(s))

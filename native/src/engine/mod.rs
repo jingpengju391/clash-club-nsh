@@ -10,6 +10,7 @@ mod mcp;
 pub mod portrait;
 pub mod probe;
 pub mod process;
+pub mod profiles;
 mod proxy;
 pub mod service;
 mod streams;

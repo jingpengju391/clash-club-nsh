@@ -1,7 +1,10 @@
 use super::{Catalog, Document, Draft, Kind, string, user_agent};
 use crate::storage::DOCUMENT_LIMIT;
 use anyhow::{Context, Result, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
+};
 use futures_util::StreamExt;
 use reqwest::{
     Client, RequestBuilder, Response,
@@ -86,33 +89,62 @@ async fn fetch_text(request: RequestBuilder) -> Result<(HeaderMap, String)> {
     Ok((headers, text))
 }
 
-fn is_encoded_proxy_list(text: &str) -> bool {
-    let Ok(bytes) = STANDARD.decode(text.trim_start_matches('\u{feff}').trim()) else {
-        return false;
+/// Recognize only lists of standalone links. An embedded URL in YAML, a
+/// provider's error page or a redirect must never replace a valid profile.
+pub(crate) fn link_text(text: &str) -> Option<std::borrow::Cow<'_, str>> {
+    use std::borrow::Cow;
+    let text = text.trim_start_matches('\u{feff}');
+    let lines = if text.contains("://") {
+        Cow::Borrowed(text)
+    } else {
+        if text.contains(':') || text.trim_start().starts_with("-----BEGIN AGE") {
+            return None;
+        }
+        let compact = text.split_ascii_whitespace().collect::<String>();
+        let raw = [STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD]
+            .iter()
+            .find_map(|codec| codec.decode(&compact).ok())?;
+        Cow::Owned(String::from_utf8(raw).ok()?)
     };
-    let Ok(decoded) = std::str::from_utf8(&bytes) else {
-        return false;
-    };
-    decoded
+    let mut found = 0;
+    let mut standalone = false;
+    for line in lines
         .lines()
-        .find(|line| !line.trim().is_empty())
-        .is_some_and(|line| {
-            line.trim().split_once("://").is_some_and(|(scheme, _)| {
-                matches!(
-                    scheme,
-                    "ss" | "ssr"
-                        | "vmess"
-                        | "vless"
-                        | "trojan"
-                        | "hysteria"
-                        | "hysteria2"
-                        | "hy2"
-                        | "tuic"
-                        | "wireguard"
-                        | "wg"
-                )
-            })
-        })
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        if line.starts_with(['<', '{', '[']) || line.contains(": ") || line.ends_with(':') {
+            return None;
+        }
+        let Some((scheme, body)) = line.split_once("://") else {
+            continue;
+        };
+        if !scheme
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.'))
+        {
+            return None;
+        }
+        let scheme = scheme.to_ascii_lowercase();
+        if matches!(scheme.as_str(), "http" | "https") {
+            // Subscription webpages and source URLs are not HTTP proxies.
+            standalone |= body.contains('#') || body.contains('@');
+            let authority = body.split(['/', '?', '#']).next()?;
+            if !authority
+                .rsplit_once(':')
+                .is_some_and(|(_, port)| port.parse::<u16>().is_ok_and(|n| n != 0))
+                || body
+                    .strip_prefix(authority)
+                    .is_some_and(|tail| tail.starts_with('/') && tail != "/")
+            {
+                return None;
+            }
+        } else {
+            standalone = true;
+        }
+        found += 1;
+    }
+    (standalone || found > 1).then_some(lines)
 }
 
 fn header(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -203,10 +235,20 @@ impl Download {
         ))
         .await?;
         // Some providers serve node links for the Party UA and full profiles for Mihomo.
-        if kind == Kind::Profile && custom_agent.is_none() && is_encoded_proxy_list(&text) {
+        if kind == Kind::Profile
+            && custom_agent.is_none()
+            && !text.contains("://")
+            && link_text(&text).is_some()
+        {
             let remaining = timeout.saturating_sub(started.elapsed());
-            ensure!(!remaining.is_zero(), "订阅下载超时");
-            (headers, text) = fetch_text(request("Mihomo").timeout(remaining)).await?;
+            if !remaining.is_zero()
+                && let Ok((new_headers, candidate)) =
+                    fetch_text(request("Mihomo").timeout(remaining)).await
+                && profile(&candidate, &item).is_ok_and(|v| super::validate_profile(&v).is_ok())
+            {
+                headers = new_headers;
+                text = candidate;
+            }
         }
         read_metadata(&mut item, &headers);
         if string(&item, "name").trim().is_empty() {
@@ -234,6 +276,62 @@ impl Download {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn link_detection_keeps_profiles_and_error_pages_out() {
+        let raw = "trojan://test@127.0.0.1:443#A\ninvalid\nsocks5://127.0.0.1:1234";
+        for encoded in [
+            raw.to_string(),
+            STANDARD.encode(raw),
+            URL_SAFE_NO_PAD.encode(raw),
+        ] {
+            assert_eq!(link_text(&encoded).as_deref(), Some(raw));
+        }
+        for bad in [
+            "proxies: []\nurl: https://example.invalid",
+            "bad",
+            "<html>\ntrojan://a@127.0.0.1:443",
+            "https://example.invalid",
+            "https://example.invalid:1234/error",
+            "https://example.invalid:1234",
+            "-----BEGIN AGE ENCRYPTED FILE-----",
+        ] {
+            assert!(link_text(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn retry_retains_first_valid_links_and_headers() -> Result<()> {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+        let dir = tempfile::tempdir()?;
+        let ws = crate::storage::Workspace::open(dir.path().into())?;
+        let c = Catalog::load(&ws)?;
+        let server = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/feed", server.local_addr()?);
+        let links = STANDARD.encode("socks5://127.0.0.1:9999#A");
+        let first = links.clone();
+        let task = tokio::spawn(async move {
+            for (ua, body, quota) in [
+                ("mihomo.party", first.as_str(), 123),
+                ("Mihomo", "<html>error</html>", 9),
+            ] {
+                let (mut socket, _) = server.accept().await?;
+                let mut buf = [0; 2048];
+                let n = socket.read(&mut buf).await?;
+                assert!(String::from_utf8_lossy(&buf[..n]).contains(ua));
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nSubscription-Userinfo: total={quota}\r\nConnection: close\r\n\r\n{body}").as_bytes()).await?;
+            }
+            Ok::<_, std::io::Error>(())
+        });
+        let d = Download::fetch(&c, Kind::Profile, json!({"url":url})).await?;
+        assert_eq!(d.text, links);
+        assert_eq!(d.item["extra"]["total"], 123);
+        task.await??;
+        Ok(())
+    }
+
     #[test]
     fn encrypted_yaml_roundtrip() -> Result<()> {
         use age::secrecy::ExposeSecret;

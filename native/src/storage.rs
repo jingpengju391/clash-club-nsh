@@ -108,6 +108,18 @@ pub fn read_text(path: &Path) -> Result<String> {
     String::from_utf8(read_limited(path, DOCUMENT_LIMIT)?).context("文件不是 UTF-8 文本")
 }
 
+/// Explicit exports can contain credentials. Create a private file and never
+/// follow a pre-existing destination or replace an application document.
+pub(crate) fn export_new(path: &Path, data: &[u8]) -> Result<()> {
+    let parent = path.parent().context("缺少导出目录")?;
+    let mut temp = NamedTempFile::new_in(parent).context("无法创建导出文件")?;
+    temp.write_all(data)?;
+    temp.as_file().sync_all()?;
+    temp.persist_noclobber(path)
+        .map_err(|_| anyhow::anyhow!("导出失败，请选择未使用的文件名"))?;
+    sync_dir(parent)
+}
+
 pub fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
     let parent = path.parent().context("缺少父目录")?;
     private_dir(parent)?;

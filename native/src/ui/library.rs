@@ -27,6 +27,16 @@ pub(super) fn pick(
     });
 }
 
+pub(super) fn save_as(s: State, name: &'static str, done: impl FnOnce(PathBuf) + 'static) {
+    spawn(async move {
+        match pick_save_path(SaveDialog::new().title("另存为新文件").file_name(name)).await {
+            Ok(Some(p)) => done(p),
+            Ok(None) => {}
+            Err(e) => s.error(e),
+        }
+    });
+}
+
 pub(super) fn backup(s: State) {
     spawn(async move {
         let filename = chrono::Local::now()
@@ -75,6 +85,9 @@ fn metadata(item: &Value, kind: Kind) -> String {
                 .format("%m-%d %H:%M 更新")
                 .to_string(),
         );
+    }
+    if let Some(note) = item["linkImport"].as_str() {
+        parts.push(note.to_owned());
     }
     let extra = &item["extra"];
     if let Some(total) = extra["total"].as_u64().filter(|n| *n > 0) {
@@ -138,6 +151,24 @@ fn more_actions(s: State, kind: Kind, item: &Value, position: usize, c: &Catalog
     }
     if kind == Kind::Profile {
         let key = id.clone();
+        let profile = id.clone();
+        actions = actions.child(button("内核解析", move || {
+            s.send(Action::Profile(crate::engine::profiles::Request::Inspect(
+                profile.clone(),
+            )))
+        }));
+        for (links, title, name) in [
+            (true, "导出分享链接", "nodes.txt"),
+            (false, "导出展开的 YAML", "profile.yaml"),
+        ] {
+            let profile = id.clone();
+            actions=actions.child(button(title,move||{
+                let id=profile.clone();
+                save_as(s,name,move|path|{
+                    s.confirm(title,if links {"将使用明文保存节点链接和凭据。仅导出内核支持分享格式的静态节点，请妥善保管。"}else{"将明文保存订阅及密钥，展开 YAML 引用。副本不包含应用覆写和 DNS 保护，请勿直接分享。"},Action::Profile(crate::engine::profiles::Request::Export{id,path,links}));
+                });
+            }));
+        }
         actions = actions.child(button("规则覆写", move || {
             s.send(Action::Read(Document::Rules(key.clone())))
         }));

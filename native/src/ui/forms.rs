@@ -465,6 +465,14 @@ fn add(s: State, kind: Kind, compact: Signal<bool>) -> View {
     let identity = blank();
     let advanced = signal(false);
     effect(move || compact.set(remote.get() && !advanced.get()));
+    if profile {
+        effect(move || {
+            local.with(|_| ());
+            identity.with(|_| ());
+            remote.get();
+            s.reset_preview();
+        });
+    }
     let save = move || {
         let mut item = json!({"name":s.name.get_untracked()});
         if !profile {
@@ -519,6 +527,9 @@ fn add(s: State, kind: Kind, compact: Signal<bool>) -> View {
             if local.with_untracked(|v| v.trim().is_empty()) {
                 s.error("请读取文件或粘贴配置内容。".into());
                 return;
+            }
+            if profile && !identity.with_untracked(String::is_empty) {
+                item["ageSecretKey"] = json!(identity.get_untracked());
             }
             s.change(Change::Add(kind, item, local.get_untracked()))
         }
@@ -658,9 +669,51 @@ fn add(s: State, kind: Kind, compact: Signal<bool>) -> View {
                             row()
                                 .child(secondary("配置内容"))
                                 .child(spacer())
+                                .child(when(
+                                    move || profile,
+                                    move || {
+                                        button("预览解析", move || {
+                                            s.reset_preview();
+                                            s.send(Action::Profile(
+                                                crate::engine::profiles::Request::Preview {
+                                                    serial: s.preview_serial.get_untracked(),
+                                                    text: local.get_untracked(),
+                                                    key: identity.get_untracked(),
+                                                },
+                                            ))
+                                        })
+                                    },
+                                ))
                                 .child(button("读取文件", move || read_file(s, false))),
                         )
-                        .child(area("配置内容", "粘贴配置内容", local))
+                        .child(when(
+                            move || {
+                                profile
+                                    && local.with(|text| {
+                                        text.trim_start_matches('\u{feff}')
+                                            .trim_start()
+                                            .starts_with("-----BEGIN AGE")
+                                    })
+                            },
+                            move || field("age 私钥", "用于本地解密", identity, true),
+                        ))
+                        .child(when(
+                            move || profile && !s.profile_preview.with(String::is_empty),
+                            move || {
+                                scroll()
+                                    .max_h(px(98.))
+                                    .child(secondary(move || s.profile_preview.get()))
+                            },
+                        ))
+                        .child(area(
+                            "配置内容",
+                            if profile {
+                                "粘贴 YAML、分享链接或 Base64 订阅"
+                            } else {
+                                "粘贴配置内容"
+                            },
+                            local,
+                        ))
                 }),
             ),
     )

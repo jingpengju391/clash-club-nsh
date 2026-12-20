@@ -69,6 +69,8 @@ embed-resource = "3.0.7"
 libc = "0.2"
 
 [dev-dependencies]
+# Generate classic age fixtures for Concord interoperability tests only.
+age = { version = "0.13", default-features = false, features = ["legacy"] }
 nsh-engine = { version = "=0.10.1", default-features = false }
 nsh-testing = "=0.10.1"
 qrcode = { version = "0.14", default-features = false }

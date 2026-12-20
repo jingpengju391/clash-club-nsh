@@ -61,6 +61,8 @@ pub(crate) struct State {
     pub summary: Signal<Summary>,
     pub diagnostics: Signal<Vec<String>>,
     pub preflight: Signal<String>,
+    pub preview_serial: Signal<u64>,
+    pub profile_preview: Signal<String>,
     pub dns_activity: Signal<Option<(u64, String)>>,
     pub history: Signal<VecDeque<Speed>>,
     pub groups: Signal<Arc<Proxies>>,
@@ -125,6 +127,8 @@ impl State {
             summary: signal(Summary::default()),
             diagnostics: signal(vec![]),
             preflight: signal(String::new()),
+            preview_serial: signal(0),
+            profile_preview: signal(String::new()),
             dns_activity: signal(None),
             history: live(VecDeque::new()),
             groups: live(Arc::default()),
@@ -387,7 +391,12 @@ impl State {
             action,
         }));
     }
+    pub fn reset_preview(self) {
+        self.preview_serial.update(|v| *v = v.wrapping_add(1));
+        self.profile_preview.set(String::new());
+    }
     pub fn close(self) {
+        self.reset_preview();
         self.feedback.submitting.set(None);
         self.feedback.form_notice.set(None);
         self.panel.set(None);
@@ -563,6 +572,12 @@ impl State {
                 })
             }
             Event::Preflight(report) => self.preflight.set(report),
+            Event::ProfilePreview(serial, report) => {
+                if self.preview_serial.get_untracked() == serial {
+                    self.profile_preview.set(report);
+                }
+            }
+            Event::Detail(title, text) => self.panel.set(Some(Panel::Detail(title, text))),
             Event::Diagnostics(lines) => {
                 if self.viewing(Page::Core) {
                     self.diagnostics.set(lines);
