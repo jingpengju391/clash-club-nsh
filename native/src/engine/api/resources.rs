@@ -196,7 +196,25 @@ mod tests {
     #[ignore = "requires bundled Concord"]
     async fn loopback_provider_counts_and_rule_flags() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let (core,_)=start(dir.path(),json!({"proxy-providers":{"local":{"type":"inline","payload":[{"name":"trial","type":"http","server":"127.0.0.1","port":1}]}},"proxy-groups":[{"name":"A","type":"select","use":["local"]}],"rules":["MATCH,DIRECT"]})).await?;
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work)?;
+        let nodes = work.join("nodes.yaml");
+        let rules = work.join("rules.yaml");
+        std::fs::write(
+            &nodes,
+            "proxies: [{name: trial, type: http, server: 127.0.0.1, port: 1}]",
+        )?;
+        std::fs::write(&rules, "payload: ['test.invalid']")?;
+        let (core, _) = start(
+            dir.path(),
+            json!({
+                "proxy-providers":{"same":{"type":"file","path":"./nodes.yaml"}},
+                "rule-providers":{"same":{"type":"file","behavior":"domain","path":"./rules.yaml"}},
+                "proxy-groups":[{"name":"A","type":"select","use":["same"]}],
+                "rules":["RULE-SET,same,DIRECT","MATCH,DIRECT"]
+            }),
+        )
+        .await?;
         let api = &core.api;
         let reference: serde_json::Value = api.get("/providers/proxies").await?;
         let providers = api.providers(true).await?;
@@ -209,6 +227,25 @@ mod tests {
             default.updated,
             reference["providers"]["default"]["updatedAt"]
         );
+        let counts = |rows: &[Provider]| {
+            let count = |kind: &str| {
+                rows.iter()
+                    .find(|p| p.kind == kind && p.name == "same")
+                    .unwrap()
+                    .count
+            };
+            (count("proxies"), count("rules"))
+        };
+        assert_eq!(counts(&providers), (1, 1));
+        std::fs::write(
+            &nodes,
+            "proxies: [{name: trial, type: http, server: 127.0.0.1, port: 1}, {name: second, type: http, server: 127.0.0.1, port: 2}]",
+        )?;
+        api.refresh_provider("proxies", "same").await?;
+        assert_eq!(counts(&api.providers(false).await?), (2, 1));
+        std::fs::write(&rules, "payload: ['test.invalid','extra.invalid']")?;
+        api.refresh_provider("rules", "same").await?;
+        assert_eq!(counts(&api.providers(false).await?), (2, 2));
         assert!(!api.rules().await?[0].is_disabled());
         api.toggle_rule(0, true).await?;
         assert!(api.rules().await?[0].is_disabled());
