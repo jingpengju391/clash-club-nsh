@@ -2,6 +2,9 @@ pub(super) mod owners;
 use super::*;
 use crate::engine::{
     api::Connections,
+    events::Provider,
+    providers::Request,
+    tools::Tool,
     usage::{Dimension, Range},
 };
 
@@ -584,6 +587,88 @@ pub(super) fn rules(s: State) -> View {
         }))
 }
 
+fn provider_action(s: State, request: Request) -> Action {
+    Action::Tool(Tool::Provider {
+        profile: s
+            .config()
+            .map_or_else(String::new, |c| c.current().to_owned()),
+        request,
+    })
+}
+
+pub(super) fn provider(s: State, p: Provider) -> View {
+    let proxy = p.kind == "proxies";
+    let name = p.name.clone();
+    let initial = provider_action(s, Request::Health(p.name.clone()));
+    let restore = provider_action(
+        s,
+        Request::Load {
+            kind: p.kind.clone(),
+            name: p.name.clone(),
+            source: None,
+        },
+    );
+    let mut panel = view()
+        .flex_1()
+        .gap_3()
+        .child(heading(p.name.clone()).truncate())
+        .child(secondary(format!(
+            "{} · {} · {} 项",
+            if proxy { "节点集" } else { "规则集" },
+            p.driver,
+            p.count
+        )));
+    if proxy {
+        panel = panel.child(row().child(button("健康检查", move || {
+            s.confirm(
+                "检查集合节点",
+                format!("将按「{name}」配置的测速地址检查集合中的节点。"),
+                initial.clone(),
+            );
+        })));
+    }
+    if p.format.eq_ignore_ascii_case("mrs") {
+        panel = panel.child(secondary(
+            "MRS 为二进制规则集，请从来源更新或使用规则集工具导出文本。",
+        ));
+    } else if matches!(p.driver.as_str(), "File" | "HTTP") {
+        let profile = s
+            .config()
+            .map_or_else(String::new, |c| c.current().to_owned());
+        let load = move || {
+            let (name, kind, profile) = (p.name.clone(), p.kind.clone(), profile.clone());
+            library::pick(s, "选择集合文本文件", false, move |path| {
+                let request = Request::Load {
+                    kind,
+                    name: name.clone(),
+                    source: Some(path),
+                };
+                let message = format!("确认将所选文件载入「{name}」？请仅使用可信文件。");
+                s.confirm(
+                    "替换集合内容",
+                    message,
+                    Action::Tool(Tool::Provider { profile, request }),
+                );
+            })
+        };
+        let undo = move || {
+            s.confirm(
+                "恢复集合内容",
+                "将用当前订阅保留的上一份内容替换集合缓存。",
+                restore.clone(),
+            )
+        };
+        let description =
+            "本地载入会替换集合缓存并立即生效。仅保留上一份文本内容，来源更新可能再次替换缓存。";
+        panel = panel.child(secondary(description)).child(
+            row()
+                .child(button("载入本地文件", load))
+                .child(button("恢复上一份", undo)),
+        );
+    }
+    panel.child(row().justify_end().child(button("关闭", move || s.close())))
+}
+
 pub(super) fn providers(s: State) -> View {
     only_running(s, move || {
         let rows = computed(move || {
@@ -613,6 +698,13 @@ pub(super) fn providers(s: State) -> View {
             .child(
                 toolbar(s, "搜索名称、类型或来源")
                     .child(button("刷新列表", move || s.send(Action::Refresh)))
+                    .child(button("清理副本", move || {
+                        s.confirm(
+                            "清理当前订阅的集合副本",
+                            "删除本地载入前保留的所有恢复副本。运行中的集合和其他订阅不受影响。",
+                            provider_action(s, Request::Clear),
+                        );
+                    }))
                     .child(button("更新地理数据", move || {
                         s.send(Action::UpdateGeo)
                     })),
@@ -623,7 +715,7 @@ pub(super) fn providers(s: State) -> View {
                         table_header()
                             .child(secondary("资源与来源").flex_1())
                             .child(secondary("更新时间").w(px(158.)))
-                            .child(secondary("操作").w(px(81.))),
+                            .child(secondary("操作").w(px(157.))),
                     )
                     .child(
                         list(
@@ -673,22 +765,30 @@ pub(super) fn providers(s: State) -> View {
                                     )
                                     .child(dynamic(move || {
                                         let p = get();
-                                        // Mihomo's inline Update only changes its timestamp.
+                                        let mut actions = row().w(px(157.)).justify_end();
+                                        let default = p.kind == "proxies" && p.name == "default";
                                         if p.kind == "proxies"
-                                            && p.driver.eq_ignore_ascii_case("inline")
+                                            && (default || p.driver.eq_ignore_ascii_case("inline"))
                                         {
-                                            return button("管理订阅", move || {
-                                                s.goto(Page::Profiles)
-                                            })
-                                            .w(px(81.));
-                                        }
-                                        button("更新", move || {
-                                            s.send(Action::UpdateProvider(
+                                            actions = actions
+                                                .child(button("管理订阅", move || {
+                                                    s.goto(Page::Profiles)
+                                                }));
+                                        } else {
+                                            let update = Action::UpdateProvider(
                                                 p.kind.clone(),
                                                 p.name.clone(),
-                                            ))
-                                        })
-                                        .w(px(81.))
+                                            );
+                                            actions = actions.child(button("更新", move || {
+                                                s.send(update.clone())
+                                            }));
+                                        }
+                                        if !default {
+                                            actions = actions.child(button("管理", move || {
+                                                s.panel.set(Some(Panel::Provider(p.clone())))
+                                            }));
+                                        }
+                                        actions
                                     }))
                             },
                         )

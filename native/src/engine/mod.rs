@@ -12,6 +12,7 @@ pub mod portrait;
 pub mod probe;
 pub mod process;
 pub mod profiles;
+pub mod providers;
 mod proxy;
 pub mod service;
 mod streams;

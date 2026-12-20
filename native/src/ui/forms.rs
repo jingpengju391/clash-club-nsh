@@ -11,6 +11,7 @@ pub(super) fn overlay(s: State, value: Panel) -> View {
     let (title, width, height) = match &value {
         Panel::Confirm { title, .. } => (title.clone(), 500., 268.),
         Panel::Services => ("服务状态".into(), 740., 716.),
+        Panel::Provider(p) => (p.name.clone(), 590., 368.),
         Panel::Detail(title, ..) => (title.clone(), 720., 510.),
         Panel::Rename(..) => ("重命名".into(), 470., 232.),
         Panel::WebDav => ("WebDAV 设置".into(), 620., 540.),
@@ -283,6 +284,7 @@ fn panel(s: State, panel: Panel, compact: Signal<bool>) -> View {
         }
         Panel::Detail(title, text) => detail(s, title, text),
         Panel::Services => themes::service_panel(s),
+        Panel::Provider(p) => activity::provider(s, p),
         Panel::WebDav => webdav(s),
         Panel::WireGuard => wg(s),
     }

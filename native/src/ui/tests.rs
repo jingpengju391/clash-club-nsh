@@ -1452,6 +1452,13 @@ fn native_lists_filter_pause_and_clear() -> Result<(), String> {
     app.press("外部资源")?;
     app.wait_for("LocalProvider")?;
     app.wait_for("更新")?;
+    app.type_text("label:筛选", "LocalProvider")?;
+    app.press("管理")?;
+    app.wait_for("载入本地文件")?;
+    app.press("恢复上一份")?;
+    app.wait_for("恢复集合内容")?;
+    app.press("返回")?;
+    app.press("清除")?;
     app.press("管理订阅")?;
     app.wait_for("新建聚合")?;
     app.press("日志")?;

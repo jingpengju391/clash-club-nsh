@@ -91,6 +91,7 @@ impl Api {
                 name: string(row, "name").into(),
                 kind: kind.into(),
                 driver: string(row, "vehicleType").into(),
+                format: string(row, "format").into(),
                 count: row["count"].as_u64().context("集合缺少数量")? as usize,
                 updated: row["updatedAt"]
                     .as_i64()
@@ -120,6 +121,7 @@ impl Api {
                     name: "default".into(),
                     kind: "proxies".into(),
                     driver: "Compatible".into(),
+                    format: String::new(),
                     count,
                     updated: ZERO_TIME.into(),
                 },

@@ -1720,7 +1720,11 @@ impl Service {
                     origin: self.page,
                     ticket,
                     selection,
-                    task: tokio::spawn(request.run(api)),
+                    task: tokio::spawn(request.run(
+                        api,
+                        p.files.clone(),
+                        self.catalog.current().to_owned(),
+                    )),
                 });
             }
             Check => {

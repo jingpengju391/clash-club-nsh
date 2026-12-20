@@ -4,18 +4,30 @@
 use super::{
     api::Api,
     events::{Event, Page},
+    process::CoreFiles,
 };
 use anyhow::Result;
 use tokio::task::JoinHandle;
 
 #[derive(Clone)]
 pub enum Tool {
-    Probe { proxy: String, services: bool },
+    Probe {
+        proxy: String,
+        services: bool,
+    },
+    Provider {
+        profile: String,
+        request: super::providers::Request,
+    },
 }
 
 impl Tool {
-    pub(super) async fn run(self, api: Api) -> Result<Event> {
+    pub(super) async fn run(self, api: Api, files: CoreFiles, current: String) -> Result<Event> {
         match self {
+            Self::Provider { profile, request } => {
+                anyhow::ensure!(profile == current, "订阅已切换，请重新选择集合");
+                request.run(&api, files.dir, profile).await
+            }
             Self::Probe { proxy, services } => {
                 super::probe::selected(api.ipc()?, proxy, services).await
             }

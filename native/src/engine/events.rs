@@ -175,6 +175,7 @@ pub struct Provider {
     pub name: String,
     pub kind: String,
     pub driver: String,
+    pub format: String,
     pub count: usize,
     pub updated: String,
 }

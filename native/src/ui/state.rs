@@ -27,6 +27,7 @@ pub(super) enum Panel {
     },
     Detail(String, String),
     Services,
+    Provider(Provider),
     WebDav,
     UserAgent(Option<String>),
 }
