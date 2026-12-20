@@ -146,6 +146,24 @@ test(
     pins.targets['darwin-' + process.arch].binarySha256 = createHash('sha256')
       .update(readFileSync(join(sidecar, 'concord')))
       .digest('hex')
+    const library = pins.targets['darwin-' + process.arch].library
+    execFileSync('cc', ['-dynamiclib', '-x', 'c', '-', '-o', join(sidecar, library)], {
+      input: 'int fixture(void) { return 1; }'
+    })
+    execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', join(sidecar, library)])
+    for (const name of ['LICENSE', 'THIRD_PARTY_NOTICES.md'])
+      writeFileSync(join(sidecar, name), 'fixture')
+    writeFileSync(lock, JSON.stringify(pins))
+    const staleLibrary = spawnSync(process.execPath, [script, 'package'], {
+      cwd: dir,
+      env,
+      encoding: 'utf8'
+    })
+    assert.notEqual(staleLibrary.status, 0)
+    assert.match(staleLibrary.stderr, /SHA-256 mismatch for libconcord_tsnet/)
+    pins.targets['darwin-' + process.arch].librarySha256 = createHash('sha256')
+      .update(readFileSync(join(sidecar, library)))
+      .digest('hex')
     writeFileSync(lock, JSON.stringify(pins))
     const output = execFileSync(process.execPath, [script, 'package'], {
       cwd: dir,
@@ -156,6 +174,15 @@ test(
     assert.ok(executable, 'Missing Cargo executable path')
     const app = join(dir, 'dist', 'native', 'Clash Club.app')
     execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', app])
+    const bundled = join(app, 'Contents', 'Resources', 'sidecar')
+    assert.deepEqual(readFileSync(join(bundled, library)), readFileSync(join(sidecar, library)))
+    const entitlements = (file) =>
+      execFileSync('/usr/bin/codesign', ['-d', '--entitlements', '-', file], { encoding: 'utf8' })
+    assert.match(
+      entitlements(join(bundled, 'concord')),
+      /com.apple.security.cs.disable-library-validation/
+    )
+    assert.doesNotMatch(entitlements(app), /disable-library-validation/)
     const infoPlist = JSON.parse(
       execFileSync('/usr/bin/plutil', [
         '-convert',

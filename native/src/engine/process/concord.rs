@@ -189,6 +189,7 @@ impl ConcordRpc {
 
         let mut cmd = Command::new(binary);
         cmd.arg(&address)
+            .env_remove("CONCORD_TSNET_LIB")
             .current_dir(dunce::simplified(dir))
             .stdin(Stdio::piped())
             .stdout(if capture_output {

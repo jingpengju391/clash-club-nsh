@@ -91,8 +91,9 @@ function signingIdentity() {
   return matches[0]?.[1] ?? '-'
 }
 const identity = signingIdentity()
-function sign(binary, hardened = false, id) {
+function sign(binary, hardened = false, id, entitlements) {
   const options = hardened ? ['--options', 'runtime'] : []
+  if (entitlements) options.push('--entitlements', entitlements)
   if (id) options.push('--identifier', id)
   if (identity === '-') options.push('--timestamp=none')
   run('/usr/bin/codesign', ['--force', '--sign', identity, ...options, binary])
@@ -110,10 +111,19 @@ async function sidecars(dir, arch) {
   const pin = targets[`${process.platform}-${arch}`]
   const sidecar = join(dir, 'sidecar')
   mkdirSync(sidecar, { recursive: true })
-  const bin = join(sidecar, bundledCore)
-  copy(join(root, 'extra', 'sidecar', bundledCore), bin, true)
-  if ((await fileSha256(bin)) !== pin?.binarySha256) {
-    throw new Error(`SHA-256 mismatch for ${bundledCore}. Run nub run prepare:native`)
+  if (!pin) throw new Error('Missing Concord target for ' + arch)
+  for (const [name, hash] of [
+    [bundledCore, pin.binarySha256],
+    [pin.library, pin.librarySha256]
+  ]) {
+    const bin = join(sidecar, name)
+    copy(join(root, 'extra', 'sidecar', name), bin, name === bundledCore)
+    if ((await fileSha256(bin)) !== hash) {
+      throw new Error('SHA-256 mismatch for ' + name + '. Run nub run prepare:native')
+    }
+  }
+  for (const name of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) {
+    copy(join(root, 'extra', 'sidecar', name), join(sidecar, name))
   }
 }
 function resources(dir) {
@@ -210,12 +220,22 @@ function macBundle(output, exe, manifest) {
   const bin = join(contents, 'MacOS')
   mkdirSync(bin, { recursive: true })
   const res = join(contents, 'Resources')
-  sign(join(res, 'sidecar', bundledCore), true, manifest.id + '.core')
+  // Concord checks the exact upstream tsnet bytes before loading. Re-signing
+  // the library would break its embedded pin. Scope the exception to Concord.
+  const library = join(res, 'sidecar', 'libconcord_tsnet.dylib')
+  run('/usr/bin/codesign', ['--verify', '--strict', library])
+  sign(
+    join(res, 'sidecar', bundledCore),
+    true,
+    manifest.id + '.core',
+    join(native, 'macos', 'concord.entitlements')
+  )
   copy(join(root, 'build', 'icon.icns'), join(res, 'AppIcon.icns'))
   const name = 'clash-club'
   copy(exe, join(bin, name), true)
   const arch = run('/usr/bin/lipo', ['-archs', join(bin, name)], native, true)
   run('/usr/bin/lipo', [join(res, 'sidecar', bundledCore), '-verify_arch', arch])
+  run('/usr/bin/lipo', [library, '-verify_arch', arch])
   const fields = {
     CFBundleDevelopmentRegion: 'zh_CN',
     CFBundleDisplayName: manifest.name,

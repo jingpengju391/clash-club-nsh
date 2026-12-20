@@ -1,6 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { pipeline } from 'node:stream/promises'
 
 const cwd = process.cwd()
@@ -9,7 +10,7 @@ const platform = process.platform
 // 目标架构解析优先级：命令行参数 > npm_config_arch 环境变量 > 当前进程架构
 const SUPPORTED_ARCHS = ['x64', 'ia32', 'arm64']
 function resolveTargetArch() {
-  const args = process.argv.slice(2).filter((arg) => arg !== '--native')
+  const args = process.argv.slice(2).filter((arg) => arg !== '--native' && arg !== '--concord-only')
   if (args.length !== 0) {
     return args[0].replace('--', '')
   }
@@ -28,9 +29,14 @@ function concordPin() {
   const target = `${platform}-${arch}`
   const asset = targets[target]
   if (!asset) throw new Error(`Unsupported Concord target "${target}"`)
-  const { name, sha256, binarySha256, source } = asset
+  const { name, sha256, binarySha256, library, librarySha256, source } = asset
   const { repository, version, tag = version } = sources[source]
-  if (!version || !/^[a-f0-9]{64}$/.test(sha256) || !/^[a-f0-9]{64}$/.test(binarySha256)) {
+  if (
+    !version ||
+    !/^concord-[\w.-]+\.(?:tar\.gz|zip)$/.test(name) ||
+    !/^(?:libconcord_tsnet\.(?:so|dylib)|concord_tsnet\.dll)$/.test(library) ||
+    ![sha256, binarySha256, librarySha256].every((hash) => /^[a-f0-9]{64}$/.test(hash))
+  ) {
     throw new Error(`Invalid Concord pin for "${target}" in scripts/native-concord.json`)
   }
   return {
@@ -38,7 +44,9 @@ function concordPin() {
     name,
     downloadURL: `https://github.com/${repository}/releases/download/${tag}/${name}`,
     sha256,
-    binarySha256
+    binarySha256,
+    library,
+    librarySha256
   }
 }
 
@@ -56,7 +64,7 @@ async function verifySha256(file, expected) {
 const pin = concordPin()
 
 async function resolveSidecar(binInfo) {
-  const { name, targetFile, downloadURL, sha256, binarySha256 } = binInfo
+  const { name, targetFile, downloadURL, sha256, binarySha256, library, librarySha256 } = binInfo
   const sidecarDir = path.join(cwd, 'extra', 'sidecar')
   fs.mkdirSync(sidecarDir, { recursive: true })
   const tempDir = fs.mkdtempSync(path.join(sidecarDir, '.prepare-'))
@@ -64,9 +72,36 @@ async function resolveSidecar(binInfo) {
   try {
     await downloadFile(downloadURL, file)
     await verifySha256(file, sha256)
-    if (sha256 !== binarySha256) throw new Error('SHA-256 mismatch for ' + name)
-    if (platform !== 'win32') fs.chmodSync(file, 0o755)
-    fs.renameSync(file, path.join(sidecarDir, targetFile))
+    const files = ['LICENSE', 'THIRD_PARTY_NOTICES.md', library, targetFile]
+    const paths = files.map((entry) => (platform === 'win32' ? entry : './' + entry))
+    execFileSync('tar', ['-xf', file, '-C', tempDir, ...paths])
+    for (const entry of files) {
+      if (!fs.lstatSync(path.join(tempDir, entry)).isFile())
+        throw new Error('Invalid archive entry: ' + entry)
+    }
+    await verifySha256(path.join(tempDir, targetFile), binarySha256)
+    await verifySha256(path.join(tempDir, library), librarySha256)
+    if (platform !== 'win32') {
+      fs.chmodSync(path.join(tempDir, targetFile), 0o755)
+      fs.chmodSync(path.join(tempDir, library), 0o644)
+    }
+    // Verify the complete pair before replacing a working installation.
+    const replaced = []
+    try {
+      for (const entry of files) {
+        const dest = path.join(sidecarDir, entry)
+        const backup = path.join(tempDir, entry + '.old')
+        if (fs.existsSync(dest)) fs.renameSync(dest, backup)
+        replaced.push({ dest, backup })
+        fs.renameSync(path.join(tempDir, entry), dest)
+      }
+    } catch (error) {
+      for (const { dest, backup } of replaced.reverse()) {
+        fs.rmSync(dest, { force: true })
+        if (fs.existsSync(backup)) fs.renameSync(backup, dest)
+      }
+      throw error
+    }
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true })
   }
@@ -141,6 +176,8 @@ const tasks = [
   { name: 'asn', func: resolveASN, retry: 5 },
   { name: 'helper', func: resolveHelper, retry: 5, darwinOnly: true }
 ]
+
+if (process.argv.includes('--concord-only')) tasks.length = 1
 
 async function runTask() {
   const task = tasks.shift()
