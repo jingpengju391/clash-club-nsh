@@ -2093,8 +2093,8 @@ mod tests {
             time::timeout,
         };
         let dir = tempfile::tempdir()?;
-        let (core, port) = loopback::start(dir.path(), json!({"rules":["MATCH,DIRECT"]})).await?;
         let ws = Workspace::open(dir.path().to_owned())?;
+        let (core, port) = loopback::start_in(&ws, json!({"rules":["MATCH,DIRECT"]})).await?;
         let (client, _) = Client::capture();
         let (tx, _rx) = mpsc::channel(32);
         let mut s = Service::new(ws, storage::assets()?, tx, client.views.subscribe())?;
@@ -2306,15 +2306,15 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires prepared Concord sidecar"]
     async fn loopback_geo_pending_allows_refresh_and_stop() -> Result<()> {
-        use crate::engine::loopback::start;
+        use crate::engine::loopback::start_in;
         let tmp = tempfile::tempdir()?;
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}", server.local_addr()?);
-        let (core, _) = start(tmp.path(),json!({
+        let ws = Workspace::open(tmp.path().to_owned())?;
+        let (core, _) = start_in(&ws,json!({
             "geox-url":{"mmdb":format!("{url}/mmdb"),"asn":format!("{url}/asn"),"geosite":format!("{url}/site")},
             "rules":["MATCH,DIRECT"]
         })).await?;
-        let ws = Workspace::open(tmp.path().to_owned())?;
         let (tx, mut events) = mpsc::channel(48);
         let (client, _) = Client::capture();
         let mut s = Service::new(ws, storage::assets()?, tx, client.views.subscribe())?;
@@ -2350,10 +2350,11 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires prepared Concord sidecar"]
     async fn loopback_selection_keeps_watch_and_pins_without_delta() -> Result<()> {
-        use crate::engine::loopback::start;
+        use crate::engine::loopback::start_in;
         let tmp = tempfile::tempdir()?;
-        let (core, _) = start(
-            tmp.path(),
+        let ws = Workspace::open(tmp.path().to_owned())?;
+        let (core, _) = start_in(
+            &ws,
             json!({
                 "proxy-groups":[{"name":"A","type":"select","proxies":["DIRECT","REJECT"]},
                                 {"name":"Smart","type":"smart","proxies":["DIRECT","REJECT"],
@@ -2362,7 +2363,6 @@ mod tests {
             }),
         )
         .await?;
-        let ws = Workspace::open(tmp.path().to_owned())?;
         let (tx, _events) = mpsc::channel(48);
         let (client, _) = Client::capture();
         let mut s = Service::new(ws, storage::assets()?, tx, client.views.subscribe())?;
@@ -2403,7 +2403,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires prepared Concord sidecar"]
     async fn loopback_provider_view_follows_initial_load_and_updates() -> Result<()> {
-        use crate::engine::loopback::start;
+        use crate::engine::loopback::start_in;
         let tmp = tempfile::tempdir()?;
         let file = tmp.path().join("work/nodes.yaml");
         std::fs::create_dir_all(file.parent().unwrap())?;
@@ -2411,8 +2411,9 @@ mod tests {
             &file,
             "proxies: [{name: a, type: http, server: 127.0.0.1, port: 1}]",
         )?;
-        let (core, _) = start(
-            tmp.path(),
+        let ws = Workspace::open(tmp.path().to_owned())?;
+        let (core, _) = start_in(
+            &ws,
             json!({
                 "proxy-providers":{"P":{"type":"file","path":"./nodes.yaml"}},
                 "proxy-groups":[{"name":"A","type":"select","use":["P"]}],
@@ -2420,7 +2421,6 @@ mod tests {
             }),
         )
         .await?;
-        let ws = Workspace::open(tmp.path().to_owned())?;
         let (tx, mut events) = mpsc::channel(48);
         let (client, _) = Client::capture();
         let mut s = Service::new(ws, storage::assets()?, tx, client.views.subscribe())?;
@@ -2456,11 +2456,12 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires prepared Concord sidecar"]
     async fn loopback_reselect_preserves_unrelated_connections() -> Result<()> {
-        use crate::engine::loopback::{pair, start};
+        use crate::engine::loopback::{pair, start_in};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let tmp = tempfile::tempdir()?;
-        let (core, port) = start(
-            tmp.path(),
+        let ws = Workspace::open(tmp.path().to_owned())?;
+        let (core, port) = start_in(
+            &ws,
             json!({
                 "proxy-groups":[{"name":"A","type":"select","proxies":["DIRECT","REJECT"]},
                                 {"name":"B","type":"select","proxies":["DIRECT","REJECT"]}],
@@ -2468,7 +2469,6 @@ mod tests {
             }),
         )
         .await?;
-        let ws = Workspace::open(tmp.path().to_owned())?;
         let (tx, _events) = mpsc::channel(48);
         let (client, _) = Client::capture();
         let mut s = Service::new(ws, storage::assets()?, tx, client.views.subscribe())?;
@@ -2495,11 +2495,11 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires prepared Concord sidecar"]
     async fn loopback_recording_survives_view_changes_and_resync() -> Result<()> {
-        use crate::engine::loopback::{pair, start};
+        use crate::engine::loopback::{pair, start_in};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let tmp = tempfile::tempdir()?;
-        let (core, port) = start(tmp.path(), json!({"rules":["MATCH,DIRECT"]})).await?;
         let ws = Workspace::open(tmp.path().to_owned())?;
+        let (core, port) = start_in(&ws, json!({"rules":["MATCH,DIRECT"]})).await?;
         let (tx, mut events) = mpsc::channel(48);
         let (client, _) = Client::capture();
         let mut s = Service::new(ws, storage::assets()?, tx, client.views.subscribe())?;

@@ -10,9 +10,12 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
 };
-pub async fn start(root: &std::path::Path, mut cfg: Value) -> Result<(Process, u16)> {
-    let ws = Workspace::open(root.to_owned())?;
-    let files = CoreFiles::locate(&ws, &assets()?, &Catalog::load(&ws)?)?;
+pub async fn start(root: &std::path::Path, cfg: Value) -> Result<(Process, u16)> {
+    start_in(&Workspace::open(root.to_owned())?, cfg).await
+}
+
+pub async fn start_in(ws: &Workspace, mut cfg: Value) -> Result<(Process, u16)> {
+    let files = CoreFiles::locate(ws, &assets()?, &Catalog::load(ws)?)?;
     let port = TcpListener::bind("127.0.0.1:0").await?.local_addr()?.port();
     cfg.as_object_mut().unwrap().extend(json!({"mixed-port":port,"allow-lan":false,"dns":{"enable":false},"tun":{"enable":false},"find-process-mode":"off"}).as_object().unwrap().clone());
     files.write_config(&files.check(&cfg).await?)?;
