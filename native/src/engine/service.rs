@@ -158,11 +158,17 @@ pub(super) struct Service {
     record_from: i64,
     report: (Range, Dimension),
     delay: Option<JoinHandle<()>>,
+    geo: Option<GeoJob>,
     app_update: Updater,
     updating: HashSet<String>,
     retry_at: HashMap<String, i64>,
     download_tx: mpsc::Sender<Fetched>,
     download_rx: mpsc::Receiver<Fetched>,
+}
+
+struct GeoJob {
+    ticket: Option<u64>,
+    task: JoinHandle<Result<()>>,
 }
 
 struct Fetched {
@@ -243,6 +249,7 @@ impl Service {
             record_from: now(),
             report: Default::default(),
             delay: None,
+            geo: None,
             updating: HashSet::new(),
             retry_at: HashMap::new(),
             download_tx,
@@ -297,7 +304,7 @@ impl Service {
                     let busy=!action.quiet();
                     if busy{self.emit(Event::Busy(true)).await}
                     let restart = matches!(action, Action::InstallAppUpdate(_));
-                    let download = matches!(action,Action::Fetch(..) | Action::RefreshItem(..));
+                    let deferred = matches!(action,Action::Fetch(..) | Action::RefreshItem(..) | Action::UpdateGeo);
                     self.current_ticket = ticket;
                     let result=self.handle_request(action,ticket).await;
                     self.current_ticket = None;
@@ -305,9 +312,8 @@ impl Service {
                         self.emit(Event::RestartApp).await;
                         break;
                     }
-                    // A queued download hasn't saved anything yet. Its ticket
-                    // belongs to the completion of fetched(), not this turn.
-                    if !download || result.is_err() {
+                    // Queued downloads complete their ticket only after the final result.
+                    if !deferred || result.is_err() {
                         self.complete(ticket,result).await;
                     }
                     if busy{self.emit(Event::Busy(false)).await}
@@ -315,6 +321,12 @@ impl Service {
                 signal=async{self.process.as_mut().unwrap().next_signal().await},if self.process.is_some()=>{
                     let result = self.core_signal(signal, &mut last_recovery).await;
                     self.respond(result).await;
+                }
+                result=async{(&mut self.geo.as_mut().unwrap().task).await},if self.geo.is_some()=>{
+                    let job = self.geo.take().unwrap();
+                    let result = result.context("地理数据更新任务中断").and_then(|r|r);
+                    if result.is_ok() { self.emit(Event::Notice("地理数据已更新".into())).await; }
+                    self.complete(job.ticket,result).await;
                 }
                 Some(job)=self.download_rx.recv()=>{
                     let ticket=job.ticket;
@@ -884,7 +896,23 @@ impl Service {
         Ok(())
     }
 
+    // Cancel the waiter with its own ticket. Concord may still finish the download.
+    async fn cancel_geo(&self, job: Option<GeoJob>) {
+        if let Some(job) = job {
+            job.task.abort();
+            if let Some(id) = job.ticket {
+                self.emit(Event::Completed(
+                    id,
+                    Err("内核配置已切换，已停止等待地理数据更新".into()),
+                ))
+                .await;
+            }
+        }
+    }
+
     async fn stop(&mut self) -> Result<()> {
+        let job = self.geo.take();
+        self.cancel_geo(job).await;
         self.proxy_watch = None;
         self.probes.cancel();
         let proxy = self.release().await;
@@ -1257,6 +1285,13 @@ impl Service {
             // disk or invalid candidate must leave the existing client alone.
             self.process.as_mut().unwrap().save_selections().await?;
             let tx = self.ws.stage(&draft.changes)?;
+            if patch
+                .as_ref()
+                .is_none_or(|fields| fields.get("geoxUrl").is_some())
+            {
+                let job = self.geo.take();
+                self.cancel_geo(job).await;
+            }
             if activate && was_standby {
                 self.progress(CoreProgress::Activating);
             }
@@ -1694,8 +1729,12 @@ impl Service {
                 self.refresh_after_change("已更新外部资源").await;
             }
             UpdateGeo => {
-                self.api()?.update_geo().await?;
-                self.emit(Event::Notice("地理数据已更新".into())).await;
+                ensure!(self.geo.is_none(), "地理数据正在更新");
+                let api = self.api()?.clone();
+                self.geo = Some(GeoJob {
+                    ticket,
+                    task: tokio::spawn(async move { api.update_geo().await }),
+                });
             }
             Usage(range, dimension) => {
                 self.report = (range, dimension);
@@ -1847,6 +1886,50 @@ fn merge_settings(to: &mut Value, patch: Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires prepared Concord sidecar"]
+    async fn loopback_geo_pending_allows_refresh_and_stop() -> Result<()> {
+        use crate::engine::loopback::start;
+        let tmp = tempfile::tempdir()?;
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", server.local_addr()?);
+        let (core, _) = start(tmp.path(),json!({
+            "geox-url":{"mmdb":format!("{url}/mmdb"),"asn":format!("{url}/asn"),"geosite":format!("{url}/site")},
+            "rules":["MATCH,DIRECT"]
+        })).await?;
+        let ws = Workspace::open(tmp.path().to_owned())?;
+        let (tx, mut events) = mpsc::channel(48);
+        let (client, _) = Client::capture();
+        let mut s = Service::new(ws, storage::assets()?, tx, client.views.subscribe())?;
+        s.process = Some(core);
+        s.catalog.app["autoCheckUpdate"] = json!(false);
+        s.catalog.app["autoStartCore"] = json!(false);
+        let (commands, rx) = mpsc::channel(8);
+        let exercise = async {
+            commands.send((Action::UpdateGeo, Some(1))).await.unwrap();
+            let _pending = server.accept().await?;
+            commands.send((Action::UpdateGeo, Some(2))).await.unwrap();
+            commands.send((Action::Refresh, Some(3))).await.unwrap();
+            commands.send((Action::Stop, Some(4))).await.unwrap();
+            for (ticket, ok) in [(2, false), (3, true), (1, false), (4, true)] {
+                loop {
+                    if let Event::Completed(id, result) = events.recv().await.unwrap() {
+                        assert_eq!((id, result.is_ok()), (ticket, ok));
+                        break;
+                    }
+                }
+            }
+            drop(commands);
+            anyhow::Ok(())
+        };
+        tokio::time::timeout(Duration::from_secs(6), async {
+            let ((), result) = tokio::join!(s.run(rx), exercise);
+            result
+        })
+        .await??;
+        Ok(())
+    }
 
     #[tokio::test]
     #[ignore = "requires prepared Concord sidecar"]
