@@ -1,11 +1,10 @@
 #import "Network.h"
 #import "Proxy.h"
-#ifdef CLUB_TUN
 #import "Tun.h"
-#endif
 #import <SystemConfiguration/SystemConfiguration.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
 #import <IOKit/IOMessage.h>
+#include <libproc.h>
 #include <signal.h>
 #include <unistd.h>
 
@@ -17,6 +16,21 @@ static BOOL stopping, cleanupPending;
 static io_connect_t power;
 
 static NSDictionary *error(NSString *message) { return @{@"error":message}; }
+// The signed worker also has a standalone CLI. Only a direct child of the
+// signed GUI may acquire a device. The worker itself is verified per message.
+static BOOL launchedByApp(pid_t pid, uid_t uid) {
+    struct proc_bsdinfo info;
+    if (pid <= 1 ||
+        proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) != sizeof(info) ||
+        info.pbi_uid != uid || info.pbi_ppid <= 1) return NO;
+    NSDictionary *attrs = @{(__bridge NSString *)kSecGuestAttributePid:@(info.pbi_ppid)};
+    SecCodeRef parent = NULL;
+    if (SecCodeCopyGuestWithAttributes(NULL, (__bridge CFDictionaryRef)attrs, 0, &parent)) return NO;
+    OSStatus status = SecCodeCheckValidity(parent, kSecCSDefaultFlags, appRequirement);
+    CFRelease(parent);
+    return status == errSecSuccess;
+}
+
 static BOOL allowed(xpc_object_t message, xpc_connection_t peer, BOOL worker) {
     uid_t uid = 0;
     CFStringRef user = SCDynamicStoreCopyConsoleUser(NULL, &uid, NULL);
@@ -27,8 +41,9 @@ static BOOL allowed(xpc_object_t message, xpc_connection_t peer, BOOL worker) {
     if (SecCodeCreateWithXPCMessage(message, kSecCSDefaultFlags, &code)) return NO;
     OSStatus status = SecCodeCheckValidity(code, kSecCSDefaultFlags,
                                             worker ? workerRequirement : appRequirement);
+    BOOL valid = status == errSecSuccess && (!worker || launchedByApp(xpc_connection_get_pid(peer), uid));
     CFRelease(code);
-    return status == errSecSuccess;
+    return valid;
 }
 
 static void schedule(dispatch_source_t timer, int64_t delay) {
@@ -41,12 +56,10 @@ static void releasePeer(xpc_connection_t peer) {
         cleanupPending = ClubProxyRecover()[@"error"] != nil;
         if (cleanupPending) schedule(changes, NSEC_PER_SEC);
     }
-#ifdef CLUB_TUN
     if (tunOwner && (!peer || peer == tunOwner)) {
         tunOwner = nil;
         ClubTunClose();
     }
-#endif
     if (!proxyOwner && !tunOwner) schedule(idle, 15 * NSEC_PER_SEC);
 }
 
@@ -61,7 +74,6 @@ static NSDictionary *perform(xpc_connection_t peer, xpc_object_t message, int *f
     BOOL tun = [op hasPrefix:@"tun."];
     if (!allowed(message, peer, tun)) return error(@"网络请求身份验证失败");
     if (tun) {
-#ifdef CLUB_TUN
         if (tunOwner && tunOwner != peer) return error(@"虚拟网卡正由另一内核使用");
         if ([op isEqual:@"tun.open"]) {
             NSDictionary *reply = ClubTunOpen(r, fd);
@@ -73,9 +85,6 @@ static NSDictionary *perform(xpc_connection_t peer, xpc_object_t message, int *f
             tunOwner = nil;
             return ClubTunClose();
         }
-#else
-        (void)fd;
-#endif
         return error(@"未建立虚拟网卡会话");
     }
     if (proxyOwner && proxyOwner != peer) return error(@"代理正由另一个会话使用");
@@ -135,12 +144,10 @@ static void reconcile(void) {
         xpc_connection_cancel(proxyOwner);
         releasePeer(proxyOwner);
     }
-#ifdef CLUB_TUN
     if (tunOwner && (user != xpc_connection_get_euid(tunOwner) || ClubTunReconcile()[@"error"])) {
         xpc_connection_cancel(tunOwner);
         releasePeer(tunOwner);
     }
-#endif
 }
 
 static BOOL requirement(NSString *identifier, SecRequirementRef *ref) {
@@ -165,9 +172,7 @@ int main(void) {
         dispatch_resume(changes);
         cleanupPending = ClubProxyRecover()[@"error"] != nil;
         if (cleanupPending) schedule(changes, NSEC_PER_SEC);
-#ifdef CLUB_TUN
         ClubTunRecover();
-#endif
         SCDynamicStoreRef store = SCDynamicStoreCreate(NULL, CFSTR("ClubNetwork"), changed, NULL);
         NSArray *keys = @[@"State:/Network/Global/IPv4", @"State:/Network/Global/IPv6",
                           @"State:/Users/ConsoleUser", @"Setup:/Network/Global/Proxies", @"Setup:"];
