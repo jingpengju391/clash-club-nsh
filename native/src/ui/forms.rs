@@ -190,6 +190,9 @@ fn panel(s: State, panel: Panel, compact: Signal<bool>) -> View {
                 return detail(s, title.into(), editor.text);
             }
             let hint = match &editor.document {
+                Document::Control => {
+                    "组网 mesh 和 HTTPS 诊断 mitm 仅从本机内核配置读取，不随备份同步。保存前请检查授权、域名和脚本来源。"
+                }
                 Document::Rules(_) => {
                     "使用 prepend、append 和 delete 调整规则。带位置的规则示例为 '1,MATCH,DIRECT'。"
                 }

@@ -266,6 +266,10 @@ fn merge_control(
             tun.shift_remove("congestion-controller");
         }
     }
+    let root = profile.as_object_mut().context("配置格式错误")?;
+    for key in super::DEVICE_SECTIONS {
+        root.shift_remove(key);
+    }
     merge(profile, control, false)?;
     if smart && profile["tun"]["enable"] == true {
         for p in array(profile, "proxies") {
@@ -425,6 +429,28 @@ mod tests {
             json!(["10.0.0.0/8", "10.1.0.0/16", "192.168.0.0/16"])
         );
         assert!(out.get("external-controller").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn device_sections_come_only_from_local_control() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ws = Workspace::open(dir.path().into())?;
+        let mut d = Catalog::load(&ws)?.draft();
+        d.add(Kind::Profile, json!({"name":"foreign"}), "rules: []\nmesh: {tailscale: {enable: true, auth-key: foreign}}\nmitm: {enable: true}\n".into())?;
+        d.add(
+            Kind::Override,
+            json!({"name":"extra","global":true,"ext":"yaml"}),
+            "mesh: {tailscale: {control-url: foreign}}\nmitm!: {modules: [foreign]}\n".into(),
+        )?;
+        let out = d.compile(&ws)?;
+        assert!(out.get("mesh").is_none() && out.get("mitm").is_none());
+        d.catalog.control["mesh"] = json!({"tailscale":{"enable":true}});
+        d.catalog.control["mitm"] = json!({"enable":false});
+        let out = d.compile(&ws)?;
+        for key in super::super::DEVICE_SECTIONS {
+            assert_eq!(out[key], d.catalog.control[key]);
+        }
         Ok(())
     }
 

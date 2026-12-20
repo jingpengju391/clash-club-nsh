@@ -23,6 +23,22 @@ use tokio::{
     time::sleep,
 };
 
+// Script output and login challenges may contain credentials. Filter the
+// original message before either the history queue or disk receives it.
+fn public_text(text: &str) -> &str {
+    if text.contains("[MITM]") {
+        "[MITM] 本地诊断内容已隐藏"
+    } else if text.contains("[Tailscale]")
+        || text.contains("[tsnet]")
+        || text.contains("tskey-")
+        || text.contains("login.tailscale.com/")
+    {
+        "[Tailscale] 组网详情已隐藏"
+    } else {
+        text
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Options {
     level: &'static str,
@@ -115,6 +131,7 @@ impl CoreOutput {
     pub(super) async fn write(&self, source: &str, text: &str) {
         let writer = self.0.lock().unwrap().clone();
         if let Some((limit, tx)) = writer {
+            let text = public_text(text);
             let now = chrono::Local::now().format("%F %T");
             let _ = tx.send((limit, format!("{now} [{source}] {text}\n"))).await;
         }
@@ -219,7 +236,10 @@ impl Logs {
                             let log = Log {
                                 time: now.format("%H:%M:%S").to_string(),
                                 level: string(&entry, "level").chars().take(16).collect(),
-                                text: string(&entry, "text").chars().take(2048).collect(),
+                                text: public_text(string(&entry, "text"))
+                                    .chars()
+                                    .take(2048)
+                                    .collect(),
                             };
                             if let Some((limit, tx)) = &writer {
                                 let line = format!(
@@ -332,6 +352,19 @@ impl LogFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn script_output_and_login_links_stay_out_of_log_history() {
+        for line in [
+            "[MITM] script: secret",
+            "[Tailscale] https://login.example/secret",
+            "see https://login.tailscale.com/secret",
+            "tskey-auth-secret",
+        ] {
+            assert!(!public_text(line).contains("secret"));
+        }
+        assert_eq!(public_text("started"), "started");
+    }
     use crate::storage::Workspace;
     use serde_json::json;
 

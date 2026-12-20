@@ -85,9 +85,13 @@ pub fn export(ws: &Workspace, c: &Catalog) -> Result<Vec<u8>> {
     ] {
         app.as_object_mut().unwrap().shift_remove(key);
     }
+    let mut control = c.control.clone();
+    for key in super::DEVICE_SECTIONS {
+        control.as_object_mut().unwrap().shift_remove(key);
+    }
     for (path, v) in INDICES
         .into_iter()
-        .zip([&app, &c.control, &c.profiles, &c.overrides])
+        .zip([&app, &control, &c.profiles, &c.overrides])
     {
         add(path, yaml(v)?)?;
     }
@@ -183,6 +187,12 @@ fn restore(old: &Catalog, mut c: Catalog, mut changes: Changes) -> Result<Draft>
         changes.entry(name).or_insert(None);
     }
     // Restore data, never the previous app's authority to modify the host.
+    for key in super::DEVICE_SECTIONS {
+        c.control.as_object_mut().unwrap().shift_remove(key);
+        if let Some(local) = old.control.get(key) {
+            c.control[key] = local.clone();
+        }
+    }
     c.control["tun"]["enable"] = json!(false);
     c.control["allow-lan"] = json!(false);
     c.app["sysProxy"]["enable"] = json!(false);
@@ -301,6 +311,8 @@ mod tests {
             "rules:\n  - MATCH,DIRECT\n".into(),
         )?;
         d.catalog.control["tun"]["enable"] = json!(true);
+        d.catalog.control["mesh"] = json!({"tailscale":{"enable":true,"auth-key":"never-upload"}});
+        d.catalog.control["mitm"] = json!({"enable":true,"scripts":["never-upload"]});
         d.catalog.app["autoStartCore"] = json!(false);
         d.catalog.app["autoCheckUpdate"] = json!(true);
         d.catalog.app["mcpEnabled"] = json!(true);
@@ -308,7 +320,22 @@ mod tests {
         d.save_indices(&old)?;
         ws.stage(&d.changes)?.commit()?;
         let data = export(&ws, &d.catalog)?;
+        let mut zip = ZipArchive::new(Cursor::new(&data))?;
+        let mut text = String::new();
+        zip.by_name("mihomo.yaml")?.read_to_string(&mut text)?;
+        assert!(!text.contains("never-upload"));
         let restored = import_zip(&data, &old)?;
+        assert!(restored.catalog.control.get("mesh").is_none());
+        assert!(restored.catalog.control.get("mitm").is_none());
+        let local = import_zip(&data, &d.catalog)?;
+        for key in super::super::DEVICE_SECTIONS {
+            assert_eq!(local.catalog.control[key], d.catalog.control[key]);
+        }
+        let mut target = old.clone();
+        target.control["mesh"] = json!({"tailscale":{"enable":false}});
+        let restored_dir = import_dir(tmp.path(), &target)?;
+        assert_eq!(restored_dir.catalog.control["mesh"], target.control["mesh"]);
+        assert!(restored_dir.catalog.control.get("mitm").is_none());
         assert_eq!(restored.catalog.current(), id);
         assert_eq!(restored.catalog.item(Kind::Profile, &id)?["custom"], true);
         assert_eq!(restored.catalog.app["autoStartCore"], true);

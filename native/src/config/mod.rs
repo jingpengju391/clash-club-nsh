@@ -16,6 +16,10 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
+// These two sections can join an account, run scripts or record traffic.
+// They belong to this device's control document, never to a profile or backup.
+pub(super) const DEVICE_SECTIONS: [&str; 2] = ["mesh", "mitm"];
+
 pub fn parse(text: &str) -> Result<Value> {
     let input = text.trim_start_matches('\u{feff}');
     let value: Value = serde_saphyr::from_str(input).map_err(|e| {
