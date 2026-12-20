@@ -8,12 +8,12 @@ const hooksDir = path.join(cwd, '.githooks')
 const hookFiles = ['pre-commit']
 
 if (!fs.existsSync(gitDir)) {
-  console.log('[git-hooks] .git directory not found, skipping hook installation.')
+  process.stdout.write('[git-hooks] .git directory not found, skipping hook installation.\n')
   process.exit(0)
 }
 
 if (!fs.existsSync(hooksDir)) {
-  console.log('[git-hooks] .githooks directory not found, skipping hook installation.')
+  process.stdout.write('[git-hooks] .githooks directory not found, skipping hook installation.\n')
   process.exit(0)
 }
 
@@ -30,7 +30,7 @@ try {
     }
   }
 
-  console.log('[git-hooks] Installed hooks from .githooks.')
+  process.stdout.write('[git-hooks] Installed hooks from .githooks.\n')
 } catch (error) {
   console.error('[git-hooks] Failed to install git hooks.')
   console.error(error instanceof Error ? error.message : error)

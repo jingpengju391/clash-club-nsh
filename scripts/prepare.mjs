@@ -81,7 +81,7 @@ async function resolveResource(binInfo) {
   fs.mkdirSync(resDir, { recursive: true })
   await downloadFile(downloadURL, targetPath)
 
-  console.log(`[INFO]: ${file} finished`)
+  process.stdout.write(`[INFO]: ${file} finished\n`)
 }
 
 async function downloadFile(url, target) {
@@ -102,7 +102,7 @@ async function downloadFile(url, target) {
     fs.rmSync(staging, { recursive: true, force: true })
   }
 
-  console.log(`[INFO]: download finished "${url}"`)
+  process.stdout.write(`[INFO]: download finished "${url}"\n`)
 }
 
 const resolveMmdb = () =>

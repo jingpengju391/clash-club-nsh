@@ -114,4 +114,4 @@ const descriptor = {
   ...(pubkey ? { providerPubKey: pubkey } : {})
 }
 writeFileSync(out, JSON.stringify(descriptor, null, 2) + '\n')
-console.log('wrote', out)
+process.stdout.write(`wrote ${out}\n`)

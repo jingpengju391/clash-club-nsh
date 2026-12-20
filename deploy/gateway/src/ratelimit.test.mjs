@@ -3,8 +3,7 @@ import assert from 'node:assert/strict'
 import { createRateLimiter } from './ratelimit.mjs'
 
 test('allows up to max hits then blocks within the window', () => {
-  let clock = 0
-  const rl = createRateLimiter({ max: 3, windowMs: 1000, now: () => clock })
+  const rl = createRateLimiter({ max: 3, windowMs: 1000, now: () => 0 })
   assert.equal(rl.hit('ip'), true)
   assert.equal(rl.hit('ip'), true)
   assert.equal(rl.hit('ip'), true)

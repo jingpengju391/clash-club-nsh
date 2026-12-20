@@ -85,5 +85,5 @@ try {
   die(e.message)
 }
 if (outFile) writeFileSync(outFile, result.signed + '\n')
-console.log(result.signed)
+process.stdout.write(`${result.signed}\n`)
 console.error(`public key (providerPubKey): ${result.pubKeyB64}`)

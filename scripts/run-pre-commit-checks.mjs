@@ -83,7 +83,7 @@ function restageFiles(files) {
 }
 
 function printDivider() {
-  console.log('========================================')
+  process.stdout.write('========================================\n')
 }
 
 if (!commandExists('nub')) {
@@ -92,11 +92,11 @@ if (!commandExists('nub')) {
 }
 
 printDivider()
-console.log('[pre-commit] Running checks before commit')
+process.stdout.write('[pre-commit] Running checks before commit\n')
 printDivider()
 
 for (const check of checks) {
-  console.log(`\n[pre-commit] ${check.name}`)
+  process.stdout.write(`\n[pre-commit] ${check.name}\n`)
   let result = spawnCommand(`nub ${check.command}`)
 
   if (result.error) {
@@ -106,7 +106,7 @@ for (const check of checks) {
   }
 
   if (result.status !== 0 && check.fixCommand) {
-    console.log(`\n[pre-commit] ${check.name} failed. Running auto-fix...`)
+    process.stdout.write(`\n[pre-commit] ${check.name} failed. Running auto-fix...\n`)
     const fixResult = spawnCommand(`nub ${check.fixCommand}`)
 
     if (fixResult.error) {
@@ -123,7 +123,7 @@ for (const check of checks) {
     }
 
     restageFiles(getStagedFiles())
-    console.log(`[pre-commit] Auto-fix completed. Re-running ${check.name}.`)
+    process.stdout.write(`[pre-commit] Auto-fix completed. Re-running ${check.name}.\n`)
     result = spawnCommand(`nub ${check.command}`)
 
     if (result.error) {
@@ -140,7 +140,7 @@ for (const check of checks) {
     process.exit(result.status ?? 1)
   }
 
-  console.log(`[pre-commit] ${check.name} passed.`)
+  process.stdout.write(`[pre-commit] ${check.name} passed.\n`)
 }
 
-console.log('\n[pre-commit] All checks passed. Proceeding with commit.')
+process.stdout.write('\n[pre-commit] All checks passed. Proceeding with commit.\n')

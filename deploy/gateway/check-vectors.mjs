@@ -46,6 +46,6 @@ for (const v of discoveryVectors) {
   assert.equal(verifyDiscoveryEnvelope(v.signed, v.pubKeyB64).toString('utf-8'), v.payloadJson)
 }
 
-console.log(
-  `check-vectors: OK — ${vectors.length} sign vectors + ${discoveryVectors.length} discovery vectors verified against gateway crypto`
+process.stdout.write(
+  `check-vectors: OK — ${vectors.length} sign vectors + ${discoveryVectors.length} discovery vectors verified against gateway crypto\n`
 )

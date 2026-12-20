@@ -139,8 +139,8 @@ function main() {
   const config = loadConfig()
   const deps = buildDeps(config)
   createServer(deps).listen(config.port, '0.0.0.0', () => {
-    console.log(
-      `cpx-gateway listening on :${config.port} (gateways ${config.gatewayOrigins.join(', ')})`
+    process.stdout.write(
+      `cpx-gateway listening on :${config.port} (gateways ${config.gatewayOrigins.join(', ')})\n`
     )
   })
 }

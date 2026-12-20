@@ -23,7 +23,7 @@ const code = await runAdmin(args, {
   readFile: (p) => readFileSync(p, 'utf-8'),
   writeFile: (p, data, opts) => writeFileSync(p, data, opts),
   readStdin: async () => readFileSync(0, 'utf-8'),
-  out: (s) => console.log(s),
+  out: (s) => process.stdout.write(`${s}\n`),
   err: (s) => console.error(s)
 })
 db?.close()

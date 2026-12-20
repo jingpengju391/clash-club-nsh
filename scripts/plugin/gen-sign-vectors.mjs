@@ -82,4 +82,4 @@ const dir = join(
 )
 mkdirSync(dir, { recursive: true })
 writeFileSync(join(dir, 'sign-vectors.json'), JSON.stringify(out, null, 2) + '\n')
-console.log('wrote', out.length, 'sign vectors')
+process.stdout.write(`wrote ${out.length} sign vectors\n`)

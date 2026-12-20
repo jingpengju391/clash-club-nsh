@@ -103,4 +103,6 @@ const server = http.createServer(async (req, res) => {
   }
   json(404, { error: 'not found' })
 })
-server.listen(8788, '127.0.0.1', () => console.log('demo gateway on http://127.0.0.1:8788'))
+server.listen(8788, '127.0.0.1', () =>
+  process.stdout.write('demo gateway on http://127.0.0.1:8788\n')
+)
