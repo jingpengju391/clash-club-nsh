@@ -239,6 +239,8 @@ cargo test --release --locked --manifest-path native/Cargo.toml --test telemetry
 ```sh
 CLASH_CLUB_RESOURCES="$PWD/extra" cargo test --locked --manifest-path native/Cargo.toml --lib -- --ignored loopback mixed_port_conflict
 CLASH_CLUB_RESOURCES="$PWD/extra" cargo test --locked --manifest-path native/Cargo.toml --test concord --test aggregate --test service -- --ignored
+# 可选。使用拒绝出站的临时组网配置，等待约 30 秒验证登录超时重试，无需账户
+CLASH_CLUB_RESOURCES="$PWD/extra" cargo test --locked --manifest-path native/Cargo.toml --lib -- --ignored isolated_login_retry
 ```
 
 ## 标签发布

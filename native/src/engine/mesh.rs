@@ -293,14 +293,52 @@ mod tests {
         Ok(())
     }
 
+    fn isolated_tailnet() -> Value {
+        json!({"mesh":{"tailscale":{"enable":true,"ephemeral":true,"hostname":"club-local-check",
+            "control-url":"https://127.0.0.1:1","dialer-proxy":"REJECT","state-dir":"ts-state"}},
+            "rules":["MATCH,REJECT"]})
+    }
+
+    #[tokio::test]
+    #[ignore = "waits for the bundled tsnet control server timeout (30 seconds)"]
+    async fn isolated_login_retry_reaches_the_bundled_tailnet() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (core, _) = loopback::start(tmp.path(), isolated_tailnet()).await?;
+        let rpc = core.api.ipc()?;
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut streams = Streams::default();
+        streams.sync(&core.api, &tx, Some(Page::Core), false, false, true);
+        timeout(Duration::from_secs(45), async {
+            let mut retried = false;
+            while let Some(sample) = rx.recv().await {
+                let Sample::Mesh(_, status) = sample else {
+                    continue;
+                };
+                assert!(matches!(status.state.as_str(), "starting" | "needsLogin"));
+                match status.login.as_str() {
+                    "failed" if !retried => {
+                        assert!(matches!(Request::Login.run(rpc).await?, Event::Notice(_)));
+                        retried = true;
+                    }
+                    "fetching" if retried => {
+                        assert!(Request::Login.run(rpc).await.is_err());
+                        return anyhow::Ok(());
+                    }
+                    _ => {}
+                }
+            }
+            anyhow::bail!("mesh.watch ended before login retry")
+        })
+        .await??;
+        streams.stop();
+        core.stop().await
+    }
+
     #[tokio::test]
     #[ignore = "requires bundled Concord and tsnet"]
     async fn loopback_mesh_watch_status_and_page_lifetime() -> Result<()> {
         let tmp = tempfile::tempdir()?;
-        let cfg = json!({"mesh":{"tailscale":{"enable":true,"ephemeral":true,"hostname":"club-local-check",
-            "control-url":"https://127.0.0.1:1","dialer-proxy":"REJECT","state-dir":"ts-state"}},
-            "rules":["MATCH,REJECT"]});
-        let (core, _) = loopback::start(tmp.path(), cfg).await?;
+        let (core, _) = loopback::start(tmp.path(), isolated_tailnet()).await?;
         let rpc = core.api.ipc()?;
         let (tx, mut rx) = mpsc::channel(16);
         let mut streams = Streams::default();
