@@ -55,7 +55,14 @@ pub fn App() -> impl IntoElement {
     effect(move || {
         let visible = state.open.get() && !state.minimized.get();
         if !visible {
-            state.discard_page_data()
+            state.discard_page_data();
+            // NSH's background trim can run before the view and its last
+            // service batch are dropped. Return newly idle pages once, after
+            // teardown. Reopening the window cancels the pending trim.
+            let trim = nsh_core::element::set_timeout(std::time::Duration::from_secs(1), || {
+                nsh_core::image::budget().clear();
+            });
+            cleanup(move || trim.cancel());
         }
         let page = visible.then(|| state.page.get());
         if state.client.with(|c| c.is_some()) {

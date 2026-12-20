@@ -32,6 +32,22 @@ pub struct CoreFiles {
     selections: Option<PathBuf>,
 }
 
+// A rollback only has the old listener settings in memory. Its groups must
+// come from the restored file, never the candidate that just failed.
+pub(super) enum RuntimeConfig<'a> {
+    Compiled(&'a Value),
+    Restored(&'a Value),
+}
+
+impl<'a> RuntimeConfig<'a> {
+    fn parts(self) -> (&'a Value, Option<&'a Value>) {
+        match self {
+            Self::Compiled(cfg) => (cfg, Some(cfg)),
+            Self::Restored(control) => (control, None),
+        }
+    }
+}
+
 impl CoreFiles {
     pub fn locate(ws: &Workspace, assets: &Path, c: &Catalog) -> Result<Self> {
         let binary = core::binary(assets)?;
@@ -80,22 +96,28 @@ impl CoreFiles {
         self.check_with(config, None).await
     }
 
-    fn apply_params(&self) -> Result<Value> {
+    fn apply_params(&self, compiled: Option<&Value>) -> Result<Value> {
         let Some(path) = &self.selections else {
             return Ok(json!({"selection":{}}));
         };
         if !path.try_exists()? {
             return Ok(json!({"selection":{}}));
         }
-        let text = fs::read_to_string(self.config()).context("无法读取运行配置")?;
-        let cfg = crate::config::parse(&text)?;
+        let disk;
+        let cfg = if let Some(cfg) = compiled {
+            cfg
+        } else {
+            let text = fs::read_to_string(self.config()).context("无法读取运行配置")?;
+            disk = crate::config::parse(&text)?;
+            &disk
+        };
         let mut selection = json!({});
         if cfg["profile"]["store-selected"] != false {
             let mut saved: std::collections::BTreeMap<String, String> =
                 serde_json::from_slice(&fs::read(path)?)?;
             saved.retain(|name, node| {
                 name == "GLOBAL"
-                    || crate::config::array(&cfg, "proxy-groups").iter().any(|g| {
+                    || crate::config::array(cfg, "proxy-groups").iter().any(|g| {
                         g["name"] == *name
                             && (g["include-all"] == true
                                 || g["include-all-proxies"] == true
@@ -106,10 +128,17 @@ impl CoreFiles {
                                     .any(|p| p == node.as_str()))
                     })
             });
-            selection = json!(saved);
+            selection = Value::Object(
+                saved
+                    .into_iter()
+                    .map(|(k, v)| (k, Value::String(v)))
+                    .collect(),
+            );
         }
         // The staged config is complete. A profile overlay would rewrite it with core defaults.
-        Ok(json!({"selection":selection}))
+        let mut params = json!({});
+        params["selection"] = selection;
+        Ok(params)
     }
 
     #[cfg(target_os = "macos")]
@@ -213,21 +242,26 @@ impl Process {
 
     pub async fn reload(&mut self) -> Result<()> {
         self.save_selections().await?;
-        self.apply_files().await
+        self.apply_files(None).await
     }
 
-    async fn apply_files(&mut self) -> Result<()> {
+    async fn apply_files(&mut self, compiled: Option<&Value>) -> Result<()> {
         self.monitor.listen(&self.rpc).await?;
         let result = self
             .rpc
-            .call("config.apply", self.files.apply_params()?)
+            .call("config.apply", self.files.apply_params(compiled)?)
             .await?;
         self.warnings = super::diagnostics::warnings(&result);
         Ok(())
     }
 
-    pub(super) async fn reload_verified(&mut self, cfg: &Value, mixed: MixedPort) -> Result<()> {
-        self.apply_files().await?;
+    pub(super) async fn reload_verified(
+        &mut self,
+        source: RuntimeConfig<'_>,
+        mixed: MixedPort,
+    ) -> Result<()> {
+        let (cfg, compiled) = source.parts();
+        self.apply_files(compiled).await?;
         self.verify(cfg, mixed).await
     }
 
@@ -356,13 +390,15 @@ impl Process {
 
     pub(super) async fn start_verified(
         files: CoreFiles,
-        cfg: &Value,
+        source: RuntimeConfig<'_>,
         standby: bool,
         mixed: MixedPort,
         #[cfg(target_os = "macos")] output: CoreOutput,
     ) -> Result<Self> {
+        let (cfg, compiled) = source.parts();
         let mut process = Self::spawn(
             files,
+            compiled,
             #[cfg(target_os = "macos")]
             Some(output),
         )
@@ -380,6 +416,7 @@ impl Process {
     pub async fn start(files: CoreFiles) -> Result<Self> {
         let mut core = Self::spawn(
             files,
+            None,
             #[cfg(target_os = "macos")]
             None,
         )
@@ -390,6 +427,7 @@ impl Process {
 
     async fn spawn(
         files: CoreFiles,
+        compiled: Option<&Value>,
         #[cfg(target_os = "macos")] output: Option<CoreOutput>,
     ) -> Result<Self> {
         #[cfg(target_os = "macos")]
@@ -420,7 +458,7 @@ impl Process {
         // File providers may finish before config.apply replies.
         let mut monitor = monitor::Monitor::default();
         monitor.listen(&rpc).await?;
-        let mut params = files.apply_params()?;
+        let mut params = files.apply_params(compiled)?;
         let (api, host) = controller(&rpc.client)?;
         params["host"] = host;
         let warnings = super::diagnostics::warnings(&rpc.call("config.apply", params).await?);
@@ -607,6 +645,39 @@ fn general_patch(mut previous: Value, next: &Value) -> Option<Value> {
 #[cfg(test)]
 mod patch_tests {
     use super::*;
+
+    #[test]
+    fn selection_uses_compiled_groups_and_restored_file_on_rollback() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let saved = dir.path().join("selection.json");
+        fs::write(
+            &saved,
+            r#"{"GLOBAL":"g","g":"node","old":"stale","provider":"remote"}"#,
+        )?;
+        let files = CoreFiles {
+            binary: PathBuf::new(),
+            dir: dir.path().into(),
+            selections: Some(saved),
+        };
+        let mut cfg = json!({"proxy-groups":[
+            {"name":"g","proxies":["node"]},
+            {"name":"provider","use":["remote-source"]}
+        ]});
+        // No file exists yet. A successful selection must use the supplied data.
+        assert_eq!(
+            files.apply_params(RuntimeConfig::Compiled(&cfg).parts().1)?,
+            json!({"selection":{"GLOBAL":"g","g":"node","provider":"remote"}})
+        );
+        cfg["profile"]["store-selected"] = json!(false);
+        assert_eq!(files.apply_params(Some(&cfg))?, json!({"selection":{}}));
+        files.write_config("proxy-groups:\n  - name: old\n    proxies: [stale]\n")?;
+        assert_eq!(
+            files.apply_params(RuntimeConfig::Restored(&cfg).parts().1)?,
+            json!({"selection":{"GLOBAL":"g","old":"stale"}})
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn tun_switch_sends_only_the_named_device_and_hides_driver_errors() -> Result<()> {
         let (io, mut peer) = tokio::io::duplex(4096);

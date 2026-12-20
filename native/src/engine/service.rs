@@ -1,7 +1,7 @@
 use super::{
     api::{Api, Connections, Proxies, ProxyWatch, Rule, Summary},
     events::{Action, Change, CoreProgress, Editor, Event, Page, Status},
-    process::{CoreFiles, Inspector, MixedPort, Process, Signal},
+    process::{CoreFiles, Inspector, MixedPort, Process, RuntimeConfig, Signal},
     proxy::Lease,
     streams::{Sample, Streams},
     update::{State as UpdateState, Updater},
@@ -765,11 +765,7 @@ impl Service {
         CoreFiles::authorized(&self.assets.join("sidecar").join(core::ID))
     }
 
-    async fn prepare_core(
-        &mut self,
-        catalog: &Catalog,
-        cfg: &Value,
-    ) -> Result<(CoreFiles, String)> {
+    async fn prepare_core(&self, catalog: &Catalog, cfg: &Value) -> Result<(CoreFiles, String)> {
         let files = CoreFiles::locate(&self.ws, &self.assets, catalog)?;
         #[cfg(target_os = "macos")]
         files.check_authorization(cfg)?;
@@ -814,13 +810,14 @@ impl Service {
         if standby {
             isolate(&mut cfg);
         }
-        let (files, text) = self.prepare_core(&self.catalog.clone(), &cfg).await?;
+        let (files, text) = self.prepare_core(&self.catalog, &cfg).await?;
         files.write_config(&text)?;
+        drop(text);
         self.record_from = now();
         self.process = Some(
             Process::start_verified(
                 files,
-                &cfg,
+                RuntimeConfig::Compiled(&cfg),
                 standby,
                 MixedPort::Optional,
                 #[cfg(target_os = "macos")]
@@ -829,6 +826,7 @@ impl Service {
             .await?,
         );
         self.preview_config(&cfg);
+        drop(cfg);
         self.dns_guarded = guarded;
         self.sync().await;
         self.status().await;
@@ -1416,6 +1414,9 @@ impl Service {
             self.process.as_mut().unwrap().save_selections().await?;
             self.cancel_tool().await;
             let tx = self.ws.stage(&draft.changes)?;
+            // The journal now owns rollback. Drop the serialized profile and
+            // runtime YAML before waiting for listeners or restarting the core.
+            drop(draft.changes);
             if patch
                 .as_ref()
                 .is_none_or(|fields| fields.get("geoxUrl").is_some())
@@ -1441,7 +1442,7 @@ impl Service {
                 process.stop().await?;
                 match Process::start_verified(
                     files,
-                    &cfg,
+                    RuntimeConfig::Compiled(&cfg),
                     standby,
                     mixed,
                     #[cfg(target_os = "macos")]
@@ -1459,7 +1460,7 @@ impl Service {
                         }
                         self.process = Process::start_verified(
                             previous,
-                            &old,
+                            RuntimeConfig::Restored(&old),
                             was_standby,
                             mixed,
                             #[cfg(target_os = "macos")]
@@ -1487,7 +1488,9 @@ impl Service {
                 let result = if let Some(patch) = patch {
                     process.patch_verified(patch, &cfg, mixed).await
                 } else {
-                    process.reload_verified(&cfg, mixed).await
+                    process
+                        .reload_verified(RuntimeConfig::Compiled(&cfg), mixed)
+                        .await
                 };
                 if let Err(e) = result {
                     process.files = previous;
@@ -1496,7 +1499,10 @@ impl Service {
                     if was_standby {
                         isolate(&mut old);
                     }
-                    if let Err(error) = process.reload_verified(&old, mixed).await {
+                    if let Err(error) = process
+                        .reload_verified(RuntimeConfig::Restored(&old), mixed)
+                        .await
+                    {
                         process.mixed_ready = false;
                         let _ = self.release().await;
                         self.status().await;

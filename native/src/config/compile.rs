@@ -106,7 +106,7 @@ pub(super) fn validate_rules(edits: &Value) -> Result<()> {
 
 fn apply_rules(profile: &mut Value, edits: &Value) -> Result<()> {
     validate_rules(edits)?;
-    let mut rules = array(profile, "rules").to_vec();
+    let mut rules = take_list(profile, "rules");
     for key in ["prepend", "append"] {
         let append = key == "append";
         let mut normal = vec![];
@@ -127,7 +127,7 @@ fn apply_rules(profile: &mut Value, edits: &Value) -> Result<()> {
         }
         if append {
             rules.append(&mut normal)
-        } else {
+        } else if !normal.is_empty() {
             normal.append(&mut rules);
             rules = normal
         }
@@ -141,14 +141,24 @@ fn apply_rules(profile: &mut Value, edits: &Value) -> Result<()> {
     Ok(())
 }
 
+// Both transforms put the list back. Move the existing strings and objects,
+// including potentially large group memberships, instead of cloning them.
+fn take_list(profile: &mut Value, key: &str) -> Vec<Value> {
+    profile
+        .get_mut(key)
+        .and_then(Value::as_array_mut)
+        .map(std::mem::take)
+        .unwrap_or_default()
+}
+
 fn smart(profile: &mut Value) -> Result<()> {
-    let mut groups = array(profile, "proxy-groups").to_vec();
     let mut changes = HashMap::new();
     let mut fallback = None;
     ensure!(
         profile["profile"].is_null() || profile["profile"].is_object(),
         "无效的 profile"
     );
+    let mut groups = take_list(profile, "proxy-groups");
     for group in &mut groups {
         if matches!(string(group, "type"), "url-test" | "load-balance") {
             let old = string(group, "name").to_owned();
