@@ -130,6 +130,10 @@ impl Live {
         self.feed.is_some()
     }
 
+    pub fn open_count(&self) -> Option<usize> {
+        self.connected().then_some(self.rows.len())
+    }
+
     pub async fn next(&mut self) -> Result<Vec<Value>> {
         let Some(feed) = &mut self.feed else {
             // The service's persistent timer drives retries even if select cancels this future.

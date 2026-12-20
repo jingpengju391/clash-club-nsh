@@ -295,6 +295,7 @@ impl Service {
         let mut schedule = tokio::time::interval(Duration::from_secs(60));
         schedule.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
+            self.streams.use_connections(self.page, self.live.as_ref());
             tokio::select! {
                 biased;
                 action=actions.recv()=>{
@@ -393,6 +394,7 @@ impl Service {
                             }
                         }
                         Err(_)=>{
+                            self.streams.use_connections(self.page,None);
                             if live.resync(self.usage.as_mut()).await.is_err() {
                                 let _ = self.events.try_send(Event::Failure("连接订阅中断，正在重试".into()));
                             }
@@ -655,8 +657,17 @@ impl Service {
         let generation = self.streams.generation;
         let record = self.catalog.app["enableTrafficLogger"] == true;
         let (event, result) = match sample {
-            Sample::Totals(g, summary, detail) if g == generation => {
+            Sample::Totals(g, mut summary, detail) if g == generation => {
+                if !detail["connections"].is_object() {
+                    // The page or subscription may have changed while the sample was queued.
+                    let Some(count) = self.live.as_ref().and_then(super::live::Live::open_count)
+                    else {
+                        return;
+                    };
+                    summary.count = count;
+                }
                 if self.page == Some(Page::Core)
+                    && detail["connections"].is_object()
                     && let Some(p) = &self.process
                 {
                     let lines = super::diagnostics::core(

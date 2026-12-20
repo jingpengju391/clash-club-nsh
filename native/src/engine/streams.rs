@@ -5,7 +5,11 @@ use super::{
 use anyhow::Result;
 use hyper::body::Bytes;
 use std::time::Duration;
-use tokio::{sync::mpsc, task::JoinHandle, time::sleep};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinHandle,
+    time::sleep,
+};
 
 pub enum Sample {
     Snapshot(u64, Bytes),
@@ -19,6 +23,7 @@ pub struct Streams {
     pub generation: u64,
     tasks: Vec<JoinHandle<()>>,
     selection: Option<Selection>,
+    open: watch::Sender<Option<usize>>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -46,12 +51,23 @@ impl Selection {
 }
 
 impl Streams {
+    // A missing count needs detail. Zero is a valid connected snapshot.
+    pub fn use_connections(&self, page: Option<Page>, live: Option<&super::live::Live>) {
+        let count = live
+            .filter(|_| page != Some(Page::Core))
+            .and_then(super::live::Live::open_count);
+        if *self.open.borrow() != count {
+            self.open.send_replace(count);
+        }
+    }
+
     pub fn stop(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         for task in self.tasks.drain(..) {
             task.abort()
         }
         self.selection = None;
+        self.open.send_replace(None);
     }
 
     pub fn sync(
@@ -90,10 +106,10 @@ impl Streams {
             if selection.speed {
                 let tx = tx.clone();
                 let rpc = api.rpc.clone().unwrap();
-                let stats = selection.interval.is_some();
+                let stats = selection.interval.map(|_| self.open.subscribe());
                 self.tasks.push(tokio::spawn(async move {
                     while !tx.is_closed() {
-                        let _ = traffic(&rpc, &tx, generation, stats).await;
+                        let _ = traffic(&rpc, &tx, generation, stats.as_ref()).await;
                         sleep(Duration::from_secs(1)).await;
                     }
                 }));
@@ -166,7 +182,7 @@ async fn traffic(
     rpc: &super::process::rpc::Rpc,
     tx: &mpsc::Sender<Sample>,
     generation: u64,
-    stats: bool,
+    stats: Option<&watch::Receiver<Option<usize>>>,
 ) -> Result<()> {
     use serde_json::json;
     let mut feed = rpc
@@ -182,10 +198,14 @@ async fn traffic(
             },
         ))
         .await?;
-        if stats {
-            let detail = rpc.call("core.stats", json!({"view":"detail"})).await?;
+        if let Some(stats) = stats {
+            let open = *stats.borrow();
+            let view = if open.is_some() { "summary" } else { "detail" };
+            let detail = rpc.call("core.stats", json!({"view":view})).await?;
             let summary = Summary {
-                count: detail["connections"]["open"].as_u64().unwrap_or_default() as usize,
+                count: open
+                    .or_else(|| detail["connections"]["open"].as_u64().map(|n| n as usize))
+                    .ok_or_else(|| anyhow::anyhow!("连接计数缺失"))?,
                 memory: detail["rss"].as_u64().unwrap_or_default(),
                 upload_total: v["totalUp"].as_u64().unwrap_or_default(),
                 download_total: v["totalDown"].as_u64().unwrap_or_default(),
@@ -297,6 +317,56 @@ mod tests {
         assert_eq!(index.recent().lines().count(), 5);
         responder.abort();
         collector.abort();
+        core.stop().await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires bundled Concord"]
+    async fn loopback_stats_reuse_only_a_live_snapshot() -> Result<()> {
+        use super::super::{
+            live::Live,
+            loopback::{pair, start},
+        };
+        let dir = tempfile::tempdir()?;
+        let (core, port) = start(dir.path(), serde_json::json!({"rules":["MATCH,DIRECT"]})).await?;
+        let rpc = core.api.ipc()?.clone();
+        let streams = Streams::default();
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut live = Live::start(rpc.clone(), None).await?;
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let _pair = pair(port, &target).await?;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while live.open_count() == Some(0) {
+                for delta in live.next().await? {
+                    live.apply(delta, None, false)?;
+                }
+            }
+            anyhow::Ok(())
+        })
+        .await??;
+        assert_eq!(live.open_count(), Some(1));
+        for (page, source, detail) in [
+            (Page::Connections, Some(&live), false),
+            (Page::Core, Some(&live), true),
+            (Page::Overview, None, true),
+        ] {
+            streams.use_connections(Some(page), source);
+            let stats = streams.open.subscribe();
+            let receive = async {
+                while let Some(sample) = rx.recv().await {
+                    if let Sample::Totals(_, summary, stats) = sample {
+                        assert_eq!(summary.count, 1);
+                        assert_eq!(stats["connections"].is_object(), detail);
+                        return;
+                    }
+                }
+                panic!()
+            };
+            tokio::select! {
+                result=traffic(&rpc,&tx,1,Some(&stats))=>panic!("unexpected stream exit {result:?}"),
+                result=tokio::time::timeout(Duration::from_secs(3),receive)=>result?,
+            }
+        }
         core.stop().await
     }
 
