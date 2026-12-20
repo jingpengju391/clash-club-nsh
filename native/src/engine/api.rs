@@ -466,6 +466,29 @@ impl Api {
         tokio::spawn(async move {
             let _ = conn.await;
         });
+        if path == "/version" && !secret.is_empty() {
+            // A different service can win the ephemeral port. Check for the
+            // controller's unauthenticated response on this very connection
+            // before sending the newly generated credential.
+            let probe = Request::get(path)
+                .header("Host", "localhost")
+                .body(Full::new(Bytes::new()))?;
+            let reply = tx.send_request(probe).await?;
+            ensure!(
+                reply.status() == hyper::StatusCode::UNAUTHORIZED,
+                "控制接口未要求认证"
+            );
+            let body = Limited::new(reply.into_body(), 1024)
+                .collect()
+                .await
+                .map_err(|_| anyhow::anyhow!("控制接口认证响应异常"))?
+                .to_bytes();
+            ensure!(
+                serde_json::from_slice::<Value>(&body)?["message"] == "Unauthorized",
+                "控制接口认证响应异常"
+            );
+            tx.ready().await?;
+        }
         let mut builder = Request::builder()
             .method(method)
             .uri(path)

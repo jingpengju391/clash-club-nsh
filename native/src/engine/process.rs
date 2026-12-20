@@ -397,10 +397,6 @@ impl Process {
         #[cfg(not(target_os = "macos"))]
         let capture_output = false;
 
-        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-        let addr = listener.local_addr()?;
-        drop(listener);
-        let secret = uuid::Uuid::new_v4().simple().to_string();
         #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
         let (mut child, rpc) =
             concord::ConcordRpc::spawn(&files.binary, &files.dir, capture_output).await?;
@@ -425,12 +421,11 @@ impl Process {
         let mut monitor = monitor::Monitor::default();
         monitor.listen(&rpc).await?;
         let mut params = files.apply_params()?;
-        params["host"] = json!({"externalController":addr.to_string(),"secret":secret});
+        let (api, host) = controller(&rpc.client)?;
+        params["host"] = host;
         let warnings = super::diagnostics::warnings(&rpc.call("config.apply", params).await?);
         rpc.call("engine.start", json!({})).await?;
-        let mut api = Api::tcp(addr, secret);
-        api.rpc = Some(rpc.client.clone());
-        let mut core = Self {
+        Self {
             child,
             monitor,
             selection_seq: 0,
@@ -446,28 +441,47 @@ impl Process {
             faults: Vec::new(),
             warnings,
             capabilities: capabilities.into(),
-        };
-        let deadline = Instant::now() + Duration::from_secs(20);
+        }
+        .wait_for_controller()
+        .await
+    }
+
+    async fn wait_for_controller(mut self) -> Result<Self> {
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(20);
+        let mut retry = self.rpc.supports("config.patch");
         let mut wait = Duration::from_millis(30);
-        loop {
-            if let Some(status) = core.child.try_wait()? {
+        while Instant::now() < deadline {
+            if let Some(status) = self.child.try_wait()? {
                 #[cfg(target_os = "macos")]
-                if let Some(log) = &core.output {
+                if let Some(log) = &self.output {
                     log.exit(status).await;
                 }
                 bail!("内核启动时退出 ({status})，请检查配置和内核日志")
             }
-            if let Ok(Ok(version)) = timeout(Duration::from_secs(1), core.api.version()).await {
-                core.version = version;
-                return Ok(core);
+            if let Ok(Ok(version)) = timeout(Duration::from_secs(1), self.api.version()).await {
+                self.version = version;
+                return Ok(self);
             }
-            if Instant::now() >= deadline {
-                core.stop().await?;
-                bail!("内核启动超时，未能连接本地控制接口")
+            // Concord only retries a failed controller bind when host settings
+            // change. Rotate both values over private IPC once, keeping the core.
+            if retry && started.elapsed() >= Duration::from_secs(1) {
+                retry = false;
+                let (api, host) = controller(&self.rpc.client)?;
+                match tokio::time::timeout_at(deadline, self.rpc.call("config.patch", host)).await {
+                    Ok(Ok(_)) => {
+                        self.api = api;
+                        wait = Duration::from_millis(30);
+                    }
+                    Ok(Err(_)) => (),
+                    Err(_) => break,
+                }
             }
             sleep(wait).await;
             wait = (wait * 2).min(Duration::from_millis(400));
         }
+        self.stop().await?;
+        bail!("内核启动超时，未能连接本地控制接口")
     }
 
     pub fn id(&self) -> Option<u32> {
@@ -511,6 +525,17 @@ impl Process {
         self.child.kill().await?;
         Ok(())
     }
+}
+
+// Choose the port immediately before apply/patch, after startup and subscriptions.
+fn controller(rpc: &rpc::Rpc) -> Result<(Api, Value)> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let secret = uuid::Uuid::new_v4().simple().to_string();
+    let host = json!({"externalController":addr.to_string(),"secret":secret});
+    let mut api = Api::tcp(addr, secret);
+    api.rpc = Some(rpc.clone());
+    Ok((api, host))
 }
 
 async fn switch_tun(rpc: &rpc::Rpc, enable: bool, device: &Value) -> Result<()> {
@@ -648,6 +673,59 @@ mod patch_tests {
         next["tun"]["route-exclude-address"] = json!([]);
         next["tun"]["device"] = json!("other");
         assert!(general_patch(old, &next).is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires prepared Concord sidecar"]
+    async fn loopback_occupied_controller_rotates_via_private_ipc() -> Result<()> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let tmp = tempfile::tempdir()?;
+        let (mut core, port) =
+            crate::engine::loopback::start(tmp.path(), json!({"rules":["MATCH,REJECT"]})).await?;
+        let pid = core.id();
+        let version = core.version.clone();
+        let occupied = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = occupied.local_addr()?;
+        let host = json!({"externalController":addr.to_string(),"secret":"fixture-only"});
+        core.rpc.call("config.patch", host).await?;
+        core.api = Api::tcp(addr, "fixture-only");
+        core.api.rpc = Some(core.rpc.client.clone());
+
+        // Another local service answers /version but is not the controller.
+        let unrelated = async {
+            let (stream, _) = occupied.accept().await?;
+            let mut stream = BufReader::new(stream);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                ensure!(stream.read_line(&mut headers).await? > 0);
+            }
+            assert!(!headers.to_ascii_lowercase().contains("authorization:"));
+            let body = r#"{"version":"unrelated"}"#;
+            stream
+                .get_mut()
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        let (core, ()) = timeout(Duration::from_secs(6), async {
+            tokio::try_join!(core.wait_for_controller(), unrelated)
+        })
+        .await??;
+        let mut core = core;
+        assert_eq!(core.id(), pid);
+        assert_eq!(core.version, version);
+        core.reload().await?;
+        assert_eq!(core.api.version().await?, version);
+        assert_eq!(core.api.get::<Value>("/configs").await?["mixed-port"], port);
+        core.api.ipc()?.call("config.general", json!({})).await?;
+        core.stop().await
     }
 
     #[tokio::test]

@@ -24,28 +24,41 @@ fn main() -> Result<()> {
 fn main() {}
 
 #[cfg(unix)]
-fn serve_http(mut stream: impl std::io::Read + std::io::Write) -> Result<()> {
-    use std::io::{BufRead, BufReader};
+fn serve_http(mut stream: impl std::io::Read + std::io::Write, secret: &str) -> Result<()> {
+    use std::io::{BufRead, BufReader, Read};
     let mut reader = BufReader::new(&mut stream);
-    let mut first = String::new();
-    if reader.read_line(&mut first)? == 0 {
-        return Ok(());
-    }
-    for line in reader.lines() {
-        if line?.is_empty() {
+    for _ in 0..2 {
+        let mut first = String::new();
+        if reader.read_line(&mut first)? == 0 {
+            return Ok(());
+        }
+        let mut authorized = false;
+        for line in reader.by_ref().lines() {
+            let line = line?;
+            if line.is_empty() {
+                break;
+            }
+            authorized |= line.split_once(':').is_some_and(|(key, value)| {
+                key.eq_ignore_ascii_case("authorization")
+                    && value.trim() == format!("Bearer {secret}")
+            });
+        }
+        let (code, value) = if !authorized {
+            ("401 Unauthorized", r#"{"message":"Unauthorized"}"#)
+        } else if first.starts_with("GET /version ") {
+            ("200 OK", r#"{"version":"offline-fixture"}"#)
+        } else {
+            ("404 Not Found", "{}")
+        };
+        write!(
+            reader.get_mut(),
+            "HTTP/1.1 {code}\r\nContent-Length: {}\r\nContent-Type: application/json\r\n\r\n{value}",
+            value.len()
+        )?;
+        if authorized {
             break;
         }
     }
-    let (code, value) = if first.starts_with("GET /version ") {
-        ("200 OK", r#"{"version":"offline-fixture"}"#)
-    } else {
-        ("404 Not Found", "{}")
-    };
-    let _ = write!(
-        stream,
-        "HTTP/1.1 {code}\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{value}",
-        value.len()
-    );
     Ok(())
 }
 
@@ -151,10 +164,11 @@ fn fake_embedded(addr: &str) -> Result<()> {
                         }
                         if let Some(ctl) = params["host"]["externalController"].as_str() {
                             let listener = TcpListener::bind(ctl)?;
+                            let secret = params["host"]["secret"].as_str().unwrap().to_owned();
                             std::thread::spawn(move || {
                                 for s in listener.incoming() {
                                     let Ok(s) = s else { break };
-                                    let _ = serve_http(s);
+                                    let _ = serve_http(s, &secret);
                                 }
                             });
                         }
