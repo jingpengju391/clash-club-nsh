@@ -42,13 +42,7 @@ impl CoreFiles {
             child(&ws.root, "work")?
         };
         private_dir(&dir)?;
-        for filename in [
-            "country.mmdb",
-            "geoip.metadb",
-            "geosite.dat",
-            "geoip.dat",
-            "ASN.mmdb",
-        ] {
+        for filename in ["country.mmdb", "geoip.metadb", "geosite.dat", "ASN.mmdb"] {
             let target = child(&dir, filename)?;
             let path = assets.join("files").join(filename);
             if !target.try_exists()? && path.is_file() {

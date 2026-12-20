@@ -119,7 +119,7 @@ async function sidecars(dir, arch) {
 function resources(dir) {
   const files = join(dir, 'files')
   mkdirSync(files, { recursive: true })
-  for (const name of ['country.mmdb', 'geoip.metadb', 'geosite.dat', 'geoip.dat', 'ASN.mmdb']) {
+  for (const name of ['country.mmdb', 'geoip.metadb', 'geosite.dat', 'ASN.mmdb']) {
     const src = join(root, 'extra', 'files', name)
     copy(src, join(files, name))
   }

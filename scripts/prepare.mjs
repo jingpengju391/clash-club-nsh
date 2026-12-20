@@ -153,11 +153,6 @@ const resolveGeosite = () =>
     file: 'geosite.dat',
     downloadURL: 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat'
   })
-const resolveGeoIP = () =>
-  resolveResource({
-    file: 'geoip.dat',
-    downloadURL: 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat'
-  })
 const resolveASN = () =>
   resolveResource({
     file: 'ASN.mmdb',
@@ -175,7 +170,6 @@ const tasks = [
   { name: 'mmdb', func: resolveMmdb, retry: 5 },
   { name: 'metadb', func: resolveMetadb, retry: 5 },
   { name: 'geosite', func: resolveGeosite, retry: 5 },
-  { name: 'geoip', func: resolveGeoIP, retry: 5 },
   { name: 'asn', func: resolveASN, retry: 5 },
   { name: 'helper', func: resolveHelper, retry: 5, darwinOnly: true }
 ]

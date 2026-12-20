@@ -86,7 +86,7 @@ test('native setup needs no JS packages and preserves existing assets on failure
 
   const entry = pathToFileURL(script).href
   await import(entry)
-  const files = ['country.mmdb', 'geoip.metadb', 'geosite.dat', 'geoip.dat', 'ASN.mmdb']
+  const files = ['country.mmdb', 'geoip.metadb', 'geosite.dat', 'ASN.mmdb']
   if (process.platform === 'darwin') files.push('party.mihomo.helper')
   const cores = [targetFile]
   for (const [folder, names] of [

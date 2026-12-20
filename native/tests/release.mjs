@@ -115,7 +115,14 @@ test(
     const sidecar = join(dir, 'extra', 'sidecar')
     mkdirSync(files, { recursive: true })
     mkdirSync(sidecar)
-    for (const file of ['country.mmdb', 'geoip.metadb', 'geosite.dat', 'geoip.dat', 'ASN.mmdb']) {
+    for (const file of [
+      'country.mmdb',
+      'geoip.metadb',
+      'geosite.dat',
+      'geoip.dat',
+      'Model.bin',
+      'ASN.mmdb'
+    ]) {
       writeFileSync(join(files, file), 'fixture')
     }
     execFileSync('cc', ['-x', 'c', '-', '-o', join(sidecar, 'concord')], {
@@ -185,6 +192,7 @@ test(
       elevated[0],
       /Clash Club\.app\/Contents\/Resources\/sidecar\/concord\t104755\t0\/0\t/
     )
+    assert.doesNotMatch(bom, /geoip\.dat|Model\.bin/)
     assert.doesNotMatch(bom, /smart-service|smart-tun|ClashPartyHelper\.pkg|party\.mihomo\.helper/)
     assert.equal(
       statSync(join(app, 'Contents', 'Resources', 'sidecar', 'concord')).mode & 0o7777,
