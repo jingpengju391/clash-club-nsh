@@ -1146,7 +1146,7 @@ impl Service {
                 self.prepare_core(&draft.catalog, &cfg).await?
             };
             let prev = &self.process.as_ref().unwrap().files;
-            let restart = prev.binary != files.binary || prev.dir != files.dir;
+            let restart = prev.dir != files.dir;
             let path = files
                 .config()
                 .strip_prefix(&self.ws.root)?
@@ -1285,8 +1285,6 @@ impl Service {
             }
             Change::Settings(patch) => {
                 reload = [
-                    "core",
-                    "enableSmartCore",
                     "enableSmartOverride",
                     "smartPolicies",
                     "diffWorkDir",

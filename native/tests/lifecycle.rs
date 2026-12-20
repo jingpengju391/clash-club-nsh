@@ -50,7 +50,6 @@ fn serve_http(
     }
     let mut body = vec![0; len];
     reader.read_exact(&mut body)?;
-    let text = fs::read_to_string("config.yaml")?;
     let routes;
     let (code, value) = if first.starts_with("GET /version ") {
         ("200 OK", r#"{"version":"offline-fixture"}"#)
@@ -72,16 +71,6 @@ fn serve_http(
         ("200 OK", "{}")
     } else if first.starts_with("GET /proxies/B/delay?") {
         ("200 OK", r#"{"delay":29}"#)
-    } else if first.starts_with("GET /configs ") {
-        (
-            "200 OK",
-            r#"{"mode":"rule","mixed-port":0,"port":0,"socks-port":0}"#,
-        )
-    } else if first.starts_with("PUT /configs?") && text.contains("reject-at-reload") {
-        ("400 Bad Request", "{}")
-    } else if first.starts_with("PUT /configs?") {
-        fs::write("last-accepted.yaml", &text)?;
-        ("200 OK", "{}")
     } else {
         ("404 Not Found", "{}")
     };
@@ -126,7 +115,15 @@ fn fake_embedded(addr: &str) -> Result<()> {
             let method = req["method"].as_str().unwrap_or_default();
             let params = &req["params"];
             let reply = match method {
-                "core.hello" | "core.init" | "engine.start" => serde_json::json!({
+                "core.hello" => serde_json::json!({
+                    "jsonrpc":"2.0", "id":id,
+                    "result":{"methods":["config.general","config.validate"]}
+                }),
+                "config.general" => serde_json::json!({
+                    "jsonrpc":"2.0","id":id,
+                    "result":{"mode":"rule","mixedPort":0,"port":0,"socksPort":0,"selections":{}}
+                }),
+                "core.init" | "engine.start" => serde_json::json!({
                     "jsonrpc": "2.0",
                     "id": id,
                     "result": {}
@@ -153,8 +150,9 @@ fn fake_embedded(addr: &str) -> Result<()> {
                     }
                 }
                 "config.apply" => {
-                    let path = params["profile"]["path"].as_str().unwrap_or_default();
-                    let text = fs::read_to_string(path)?;
+                    assert!(params["selection"].is_object());
+                    assert!(params.get("profile").is_none() && params.get("overlay").is_none());
+                    let text = fs::read_to_string("config.yaml")?;
                     if text.contains("reject-at-reload") {
                         serde_json::json!({
                             "jsonrpc": "2.0",

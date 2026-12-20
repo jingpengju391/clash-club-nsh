@@ -11,7 +11,7 @@ const ZERO_TIME: &str = "0001-01-01T00:00:00Z";
 
 impl Api {
     pub async fn update_geo(&self) -> Result<()> {
-        let rpc = self.rpc.as_ref().context("内核未连接")?;
+        let rpc = self.ipc()?;
         tokio::time::timeout(std::time::Duration::from_secs(30), async {
             // Subscribe before starting any fetch. Even a local file can finish before the reply.
             let mut events = rpc.subscribe("events.watch", json!({})).await?;
@@ -65,7 +65,7 @@ impl Api {
     }
 
     pub(crate) async fn dns_query(&self, host: &str, kind: &str) -> Result<String> {
-        let rpc = self.rpc.as_ref().context("内核未连接")?;
+        let rpc = self.ipc()?;
         let result = rpc
             .call("dns.query", json!({"name":host,"qtype":kind}))
             .await?;
@@ -77,7 +77,7 @@ impl Api {
     }
 
     pub(crate) async fn providers(&self, include_default: bool) -> Result<Vec<Provider>> {
-        let rpc = self.rpc.as_ref().context("内核未连接")?;
+        let rpc = self.ipc()?;
         let result = rpc.call("provider.list", json!({})).await?;
         let mut providers = Vec::new();
         for row in result["providers"].as_array().context("无效的集合列表")? {

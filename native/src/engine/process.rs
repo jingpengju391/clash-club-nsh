@@ -93,7 +93,6 @@ impl CoreFiles {
         let check_path = dunce::simplified(&path);
         let result = timeout(Duration::from_secs(30), async {
             let check_res = if let Some(process) = running
-                && process.files.binary == self.binary
                 && process.files.dir == self.dir
                 && process.rpc.supports("config.validate")
             {
@@ -148,14 +147,17 @@ impl CoreFiles {
         Ok(())
     }
 
-    fn apply_params(&self, rpc: &concord::ConcordRpc) -> Result<Value> {
+    fn apply_params(&self) -> Result<Value> {
+        let Some(path) = &self.selections else {
+            return Ok(json!({"selection":{}}));
+        };
+        if !path.try_exists()? {
+            return Ok(json!({"selection":{}}));
+        }
         let text = fs::read_to_string(self.config()).context("无法读取运行配置")?;
-        let mut cfg = crate::config::parse(&text)?;
+        let cfg = crate::config::parse(&text)?;
         let mut selection = json!({});
-        if cfg["profile"]["store-selected"] != false
-            && let Some(path) = &self.selections
-            && path.try_exists()?
-        {
+        if cfg["profile"]["store-selected"] != false {
             let mut saved: std::collections::BTreeMap<String, String> =
                 serde_json::from_slice(&fs::read(path)?)?;
             saved.retain(|name, node| {
@@ -173,26 +175,8 @@ impl CoreFiles {
             });
             selection = json!(saved);
         }
-        // The host has already staged the complete working config. Passing the same
-        // file as a profile plus overlay makes Concord rewrite it with its defaults.
-        if rpc.supports("config.general") {
-            return Ok(json!({"selection":selection}));
-        }
-        if let Some(map) = cfg.as_object_mut() {
-            for key in [
-                "proxies",
-                "proxy-groups",
-                "sub-rules",
-                "rules",
-                "external-controller",
-                "secret",
-            ] {
-                map.shift_remove(key);
-            }
-        }
-        Ok(
-            json!({"profile":{"path":dunce::simplified(&self.config())},"overlay":cfg,"selection":selection}),
-        )
+        // The staged config is complete. A profile overlay would rewrite it with core defaults.
+        Ok(json!({"selection":selection}))
     }
 
     #[cfg(target_os = "macos")]
@@ -233,7 +217,7 @@ pub(super) enum MixedPort {
 impl Process {
     pub(super) fn patch_for(&self, next: &Value) -> Option<Value> {
         let rpc = &self.rpc;
-        if !rpc.supports("config.patch") || !rpc.supports("config.general") {
+        if !rpc.supports("config.patch") {
             return None;
         }
         let previous = crate::config::parse(&fs::read_to_string(self.files.config()).ok()?).ok()?;
@@ -246,19 +230,12 @@ impl Process {
         cfg: &Value,
         mixed: MixedPort,
     ) -> Result<()> {
-        let rpc = &self.rpc;
-        rpc.call("config.patch", patch.clone()).await?;
-        let actual = rpc.call("config.general", json!({})).await?;
-        for (key, value) in patch.as_object().unwrap() {
-            ensure!(actual[key] == *value, "内核未应用 {key}");
-        }
-        self.verify(cfg, mixed).await
+        self.api.patch(patch.clone()).await?;
+        self.verify_runtime(cfg, mixed, Some(&patch)).await
     }
 
     pub(super) async fn save_selections(&mut self) -> Result<()> {
-        if let Some(path) = &self.files.selections
-            && self.rpc.supports("config.general")
-        {
+        if let Some(path) = &self.files.selections {
             let general = self.rpc.call("config.general", json!({})).await?;
             let selected = &general["selections"];
             ensure!(selected.is_object(), "无法读取内核选点");
@@ -278,7 +255,7 @@ impl Process {
     async fn apply_files(&mut self) -> Result<()> {
         let result = self
             .rpc
-            .call("config.apply", self.files.apply_params(&self.rpc)?)
+            .call("config.apply", self.files.apply_params()?)
             .await?;
         self.warnings = super::diagnostics::warnings(&result);
         Ok(())
@@ -322,6 +299,15 @@ impl Process {
     }
 
     pub(super) async fn verify(&mut self, cfg: &Value, mixed: MixedPort) -> Result<()> {
+        self.verify_runtime(cfg, mixed, None).await
+    }
+
+    async fn verify_runtime(
+        &mut self,
+        cfg: &Value,
+        mixed: MixedPort,
+        patch: Option<&Value>,
+    ) -> Result<()> {
         self.mixed_ready = false;
         let port = u16::try_from(cfg["mixed-port"].as_u64().unwrap_or(0))?;
         self.refresh_faults().await?;
@@ -335,12 +321,11 @@ impl Process {
                 .await?;
             self.refresh_faults().await?;
         }
-        let mut current: Value = self.api.get("/configs").await?;
-        // Concord reports zero on a failed bind. Retry only this listener, keeping
-        // the current groups, routes and other working listeners intact.
-        if mixed == MixedPort::RetryOnce && port != 0 && current["mixed-port"] == 0 {
-            self.api.patch(json!({"mixed-port": port})).await?;
-            current = self.api.get("/configs").await?;
+        let current = self.rpc.call("config.general", json!({})).await?;
+        if let Some(fields) = patch.and_then(Value::as_object) {
+            for (key, value) in fields {
+                ensure!(current[key] == *value, "内核未应用 {key}");
+            }
         }
         if cfg["tun"]["enable"] == true && (self.faulty("tun") || current["tun"]["enable"] != true)
         {
@@ -355,14 +340,14 @@ impl Process {
             #[cfg(not(target_os = "macos"))]
             anyhow::bail!("虚拟网卡未启用，请检查系统权限");
         }
-        // A TCP connection alone could reach another client. Check our private
-        // controller first, even when the previous snapshot reported success.
-        let bound = port != 0 && !self.faulty("mixed") && current["mixed-port"] == port;
-        let loopback = !current["allow-lan"]
+        // A TCP connection alone could reach another client. Verify ownership through
+        // Concord before probing the loopback listener.
+        let bound = port != 0 && !self.faulty("mixed") && current["mixedPort"] == port;
+        let loopback = !current["allowLan"]
             .as_bool()
             .unwrap_or(cfg["allow-lan"] == true)
             || matches!(
-                current["bind-address"]
+                current["bindAddress"]
                     .as_str()
                     .or_else(|| cfg["bind-address"].as_str()),
                 None | Some("*" | "127.0.0.1" | "0.0.0.0")
@@ -446,7 +431,7 @@ impl Process {
             json!({ "home": dunce::simplified(&files.dir) }),
         )
         .await?;
-        let mut params = files.apply_params(&rpc)?;
+        let mut params = files.apply_params()?;
         params["host"] = json!({"externalController":addr.to_string(),"secret":secret});
         let warnings = super::diagnostics::warnings(&rpc.call("config.apply", params).await?);
         rpc.call("engine.start", json!({})).await?;

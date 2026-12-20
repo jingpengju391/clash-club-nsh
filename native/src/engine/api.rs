@@ -1,5 +1,5 @@
-//! Each request goes to the private socket of the process managed by this
-//! instance. No TCP controller, polling proxy or HTTP framework is required.
+//! Concord uses private IPC. Its authenticated loopback controller supplies
+//! rule flags and fallback streams. The system proxy helper uses a local socket.
 mod preview;
 mod proxies;
 pub(super) use proxies::ProxyWatch;
@@ -394,6 +394,10 @@ pub struct Speed {
 }
 
 impl Api {
+    fn ipc(&self) -> Result<&super::process::rpc::Rpc> {
+        self.rpc.as_ref().context("内核未连接")
+    }
+
     pub fn new(path: PathBuf) -> Self {
         Self {
             rpc: None,
@@ -568,7 +572,7 @@ impl Api {
     }
 
     pub async fn patch(&self, patch: Value) -> Result<()> {
-        self.request(Method::PATCH, "/configs", Some(patch)).await?;
+        self.ipc()?.call("config.patch", patch).await?;
         Ok(())
     }
 
