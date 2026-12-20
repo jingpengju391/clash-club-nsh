@@ -716,12 +716,7 @@ impl Service {
     ) -> Result<(CoreFiles, String)> {
         let files = CoreFiles::locate(&self.ws, &self.assets, catalog)?;
         #[cfg(target_os = "macos")]
-        if cfg["tun"]["enable"] == true {
-            ensure!(
-                CoreFiles::authorized(&files.binary),
-                "内置 Concord 缺少虚拟网卡权限，请使用 macOS PKG 安装 Clash Club 后重试"
-            );
-        }
+        files.check_authorization(cfg)?;
         let text = files.check_with(cfg, self.process.as_mut()).await?;
         Ok((files, text))
     }
@@ -1254,7 +1249,7 @@ impl Service {
             if standby {
                 isolate(&mut cfg);
             }
-            let patch = if !activate
+            let patch = if !(activate && was_standby)
                 && draft.changes.len() == 1
                 && draft.changes.contains_key("mihomo.yaml")
             {
@@ -1263,7 +1258,10 @@ impl Service {
                 None
             };
             let (files, text) = if patch.is_some() {
-                (self.process.as_ref().unwrap().files.clone(), yaml(&cfg)?)
+                let files = self.process.as_ref().unwrap().files.clone();
+                #[cfg(target_os = "macos")]
+                files.check_authorization(&cfg)?;
+                (files, yaml(&cfg)?)
             } else {
                 self.prepare_core(&draft.catalog, &cfg).await?
             };

@@ -189,6 +189,15 @@ impl CoreFiles {
         })
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn check_authorization(&self, cfg: &Value) -> Result<()> {
+        ensure!(
+            cfg["tun"]["enable"] != true || Self::authorized(&self.binary),
+            "内置 Concord 缺少虚拟网卡权限，请使用 macOS PKG 安装 Clash Club 后重试"
+        );
+        Ok(())
+    }
+
     pub fn write_config(&self, text: &str) -> Result<()> {
         atomic_write(&self.config(), text.as_bytes())
     }
@@ -225,7 +234,13 @@ impl Process {
             return None;
         }
         let previous = crate::config::parse(&fs::read_to_string(self.files.config()).ok()?).ok()?;
-        general_patch(previous, next)
+        let patch = general_patch(previous, next)?;
+        if let Some(enable) = patch["tun"]["enable"].as_bool()
+            && !rpc.supports(if enable { "tun.start" } else { "tun.stop" })
+        {
+            return None;
+        }
+        Some(patch)
     }
 
     pub(super) async fn patch_verified(
@@ -235,7 +250,21 @@ impl Process {
         mixed: MixedPort,
     ) -> Result<()> {
         let previous = self.faults.clone();
-        self.api.patch(patch.clone()).await?;
+        match patch["tun"]["enable"].as_bool() {
+            Some(true) => {
+                self.rpc
+                    .call(
+                        "tun.start",
+                        json!({"source":{"kind":"device","name":cfg["tun"]["device"]}}),
+                    )
+                    .await
+                    .map_err(|_| anyhow::anyhow!("未能启用虚拟网卡，请检查权限和设备占用"))?;
+            }
+            Some(false) => {
+                self.rpc.call("tun.stop", json!({})).await?;
+            }
+            None => self.api.patch(patch.clone()).await?,
+        }
         self.verify_runtime(cfg, mixed, Some(&patch)).await?;
         if patch.get("allowLan").is_some() || patch.get("bindAddress").is_some() {
             ensure!(
@@ -336,7 +365,10 @@ impl Process {
         self.selection_seq = current["seq"].as_u64().unwrap_or_default();
         if let Some(fields) = patch.and_then(Value::as_object) {
             for (key, value) in fields {
-                let matches = if let Some(links) = value.as_object().filter(|_| key == "geoxUrl") {
+                let matches = if let Some(links) = value
+                    .as_object()
+                    .filter(|_| matches!(key.as_str(), "geoxUrl" | "tun"))
+                {
                     links.iter().all(|(kind, url)| current[key][kind] == *url)
                 } else {
                     current[key] == *value
@@ -505,6 +537,15 @@ impl Process {
         if self.child.try_wait()?.is_some() {
             return Ok(());
         }
+        // Stop listeners first so routes can drain, then close the private IPC
+        // session to end the process even when an older core ignores the stop.
+        if self.rpc.supports("engine.stop") {
+            let _ = timeout(
+                Duration::from_secs(2),
+                self.rpc.call("engine.stop", json!({})),
+            )
+            .await;
+        }
         drop(self.rpc);
         if timeout(Duration::from_secs(3), self.child.wait())
             .await
@@ -532,6 +573,15 @@ impl Process {
 }
 
 fn general_patch(mut previous: Value, next: &Value) -> Option<Value> {
+    // Only a pure switch may reuse the configured device. Smart mode may
+    // also change exclusions, which must go through full validation and apply.
+    if previous["tun"]["enable"] != next["tun"]["enable"] {
+        let enable = next["tun"]["enable"].as_bool()?;
+        previous["tun"]
+            .as_object_mut()?
+            .insert("enable".into(), json!(enable));
+        return (previous == *next).then(|| json!({"tun":{"enable":enable}}));
+    }
     let mut patch = json!({});
     for (key, field) in [
         ("mode", "mode"),
@@ -575,6 +625,47 @@ fn general_patch(mut previous: Value, next: &Value) -> Option<Value> {
 #[cfg(test)]
 mod patch_tests {
     use super::*;
+    #[test]
+    fn tun_fast_path_requires_the_same_device_and_routes() {
+        let old = json!({"tun":{"enable":false,"device":"utun","route-exclude-address":[]}});
+        let mut next = old.clone();
+        next["tun"]["enable"] = json!(true);
+        assert_eq!(
+            general_patch(old.clone(), &next),
+            Some(json!({"tun":{"enable":true}}))
+        );
+        assert_eq!(
+            general_patch(next.clone(), &old),
+            Some(json!({"tun":{"enable":false}}))
+        );
+        next["tun"]["route-exclude-address"] = json!(["192.0.2.1/32"]);
+        assert!(general_patch(old.clone(), &next).is_none());
+        next["tun"]["route-exclude-address"] = json!([]);
+        next["tun"]["device"] = json!("other");
+        assert!(general_patch(old, &next).is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires prepared Concord sidecar"]
+    async fn loopback_stop_disabled_tun_then_stop_and_restart_listeners() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (mut process, port) =
+            crate::engine::loopback::start(tmp.path(), json!({"rules":["MATCH,DIRECT"]})).await?;
+        let cfg = crate::config::parse(&fs::read_to_string(process.files.config())?)?;
+        process
+            .patch_verified(json!({"tun":{"enable":false}}), &cfg, MixedPort::Required)
+            .await?;
+        process.rpc.call("engine.stop", json!({})).await?;
+        assert!(
+            tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .is_err()
+        );
+        process.rpc.call("engine.start", json!({})).await?;
+        process.verify(&cfg, MixedPort::Required).await?;
+        process.stop().await
+    }
+
     #[test]
     fn patch_resets_and_unknown_settings_fall_back_to_apply() {
         let old = json!({"geox-url":{"mmdb":"a","geosite":"b"},"allow-lan":false});
