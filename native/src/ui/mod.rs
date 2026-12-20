@@ -578,12 +578,45 @@ fn workspace(s: State) -> View {
 pub(crate) fn shell(s: State) -> View {
     commands::bind(s);
     themes::bind(s);
-    // A plugin can replace its frame without changing a single color token.
-    view().size_full().child(dynamic(move || {
-        s.themes.current(|_| ());
-        let _ = nsh_core::element::tokens();
-        untracked(|| styled_shell(s))
-    }))
+    // Hiding keeps the native window alive. Detach rebuildable views after
+    // the minimize animation, keeping editors and their local drafts mounted.
+    let detached = signal(false);
+    effect(move || {
+        if s.hidden.get()
+            && !s.palette.get()
+            && s.panel.with(Option::is_none)
+            && matches!(
+                s.page.get(),
+                Page::Overview
+                    | Page::Traffic
+                    | Page::Portrait
+                    | Page::Connections
+                    | Page::Rules
+                    | Page::Providers
+                    | Page::Logs
+                    | Page::Custom(_)
+            )
+        {
+            let timer =
+                nsh_core::element::set_timeout(std::time::Duration::from_millis(350), move || {
+                    detached.set(true)
+                });
+            cleanup(move || timer.cancel());
+        } else {
+            detached.set(false);
+        }
+    });
+    view().size_full().child(when(
+        move || !detached.get(),
+        move || {
+            // A plugin can replace its frame without changing a single color token.
+            dynamic(move || {
+                s.themes.current(|_| ());
+                let _ = nsh_core::element::tokens();
+                untracked(|| styled_shell(s))
+            })
+        },
+    ))
 }
 
 fn styled_shell(s: State) -> View {

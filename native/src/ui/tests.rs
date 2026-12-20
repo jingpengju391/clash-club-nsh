@@ -207,6 +207,51 @@ fn fixture_config(root: Root, os: nsh_core::platform::Os, width: f32, height: f3
 }
 
 #[test]
+fn hiding_releases_read_only_views_but_preserves_filters_snapshots_and_drafts() -> Result<(), String>
+{
+    #[component]
+    fn VisibilityFixture() -> impl IntoElement {
+        let s = running_state();
+        crate::bind_view(s);
+        on_key("f8", move |_| s.hidden.update(|v| *v = !*v));
+        crate::window(s)
+    }
+
+    let mut config = fixture_config(
+        Root::of::<VisibilityFixture>(),
+        nsh_core::platform::Os::MacOs,
+        1120.,
+        740.,
+    );
+    config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+    let mut app = Headless::start(config).unwrap();
+    app.first_render()?;
+    app.wait_for("代理组与节点")?;
+    app.press("连接")?;
+    app.wait_for("5000 条连接")?;
+    app.press("暂停")?;
+    app.type_text("label:筛选", "site-1782.")?;
+    let cell = "site-1782.invalid:443";
+    app.wait_for(cell)?;
+    app.press_key("f8")?;
+    app.wait_for_gone(cell, Duration::from_secs(2))?;
+    app.press_key("f8")?;
+    app.wait_for(cell)?;
+    app.wait_for("继续")?;
+    app.press_key("mod+n")?;
+    app.type_text("label:名称", "Unfinished")?;
+    app.press_key("f8")?;
+    app.run_for(Duration::from_millis(500))?;
+    app.wait_for("role:dialog[添加订阅]")?;
+    app.press_key("f8")?;
+    assert_eq!(
+        app.screen().input_field_text("label:名称")?,
+        Some("Unfinished")
+    );
+    Ok(())
+}
+
+#[test]
 fn runtime_diagnostics_show_faults_and_cache_usage() -> Result<(), String> {
     let mut app = fixture(1120., 900.);
     app.wait_for("停止内核")?;

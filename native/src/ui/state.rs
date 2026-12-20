@@ -39,7 +39,7 @@ pub(crate) struct State {
     pub page: Signal<Page>,
     pub(super) card_path: Stored<Vec<Page>>,
     pub open: Signal<bool>,
-    pub minimized: Signal<bool>,
+    pub hidden: Signal<bool>,
     pub focus: Signal<bool>,
     pub pinned: Signal<bool>,
     pub counts: Signal<(Option<usize>, Option<usize>)>,
@@ -108,7 +108,7 @@ impl State {
             page: signal(Page::Overview),
             card_path: stored(Vec::new()),
             open: signal(true),
-            minimized: signal(false),
+            hidden: signal(false),
             focus: signal(false),
             pinned: signal(false),
             counts: signal((None, None)),
@@ -429,14 +429,16 @@ impl State {
         );
         self.panel.set(Some(Panel::WireGuard));
     }
+    pub fn visible(self) -> bool {
+        self.open.get() && !self.hidden.get()
+    }
+
     pub(super) fn viewing(self, page: Page) -> bool {
-        self.page.get_untracked() == page
-            && self.open.get_untracked()
-            && !self.minimized.get_untracked()
+        self.page.get_untracked() == page && untracked(|| self.visible())
     }
 
     fn receive_logs(self, entries: impl DoubleEndedIterator<Item = Log>) {
-        if self.viewing(Page::Logs) && self.paused.get_untracked() {
+        if self.page.get_untracked() == Page::Logs && self.paused.get_untracked() {
             return;
         }
         self.logs.update(|list| {

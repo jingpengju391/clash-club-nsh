@@ -52,10 +52,18 @@ pub fn App() -> impl IntoElement {
     on_quit_request(move || state.quit());
     on_reopen(move || state.show());
     ui::tray(state);
+    bind_view(state);
+    window(state)
+}
+
+fn bind_view(state: ui::State) {
     effect(move || {
-        let visible = state.open.get() && !state.minimized.get();
+        let visible = state.visible();
         if !visible {
-            state.discard_page_data();
+            // A frozen table is a user snapshot we cannot fetch again.
+            if !state.open.get_untracked() || !state.paused.get_untracked() {
+                state.discard_page_data();
+            }
             // NSH's background trim can run before the view and its last
             // service batch are dropped. Return newly idle pages once, after
             // teardown. Reopening the window cancels the pending trim.
@@ -69,7 +77,6 @@ pub fn App() -> impl IntoElement {
             state.send(state.view_subscription(page))
         }
     });
-    window(state)
 }
 
 fn window(state: ui::State) -> impl IntoElement {
@@ -103,9 +110,10 @@ fn window(state: ui::State) -> impl IntoElement {
             let handle = current_window();
             let observed = handle.clone();
             effect(move || {
+                // Losing focus or being covered does not hide the window.
                 state
-                    .minimized
-                    .set(observed.state().is_some_and(|s| s.minimized))
+                    .hidden
+                    .set(observed.state().is_some_and(|s| s.minimized || !s.visible))
             });
             effect(move || {
                 if state.focus.get() {

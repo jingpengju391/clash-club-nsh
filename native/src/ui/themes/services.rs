@@ -205,11 +205,7 @@ impl State {
     }
 
     pub(in crate::ui) fn check_services(self, refresh: bool) {
-        if self.probe_unavailable().is_some()
-            || self.page.get_untracked() != Page::Overview
-            || !self.open.get_untracked()
-            || self.minimized.get_untracked()
-        {
+        if self.probe_unavailable().is_some() || !self.viewing(Page::Overview) {
             return;
         }
         let Some(client) = self.client.get() else {
