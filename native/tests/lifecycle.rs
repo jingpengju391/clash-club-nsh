@@ -24,53 +24,20 @@ fn main() -> Result<()> {
 fn main() {}
 
 #[cfg(unix)]
-fn serve_http(
-    mut stream: impl std::io::Read + std::io::Write,
-    selected: &mut &'static str,
-    reads: &mut usize,
-) -> Result<()> {
-    use std::{
-        fs,
-        io::{BufRead, BufReader, Read},
-    };
+fn serve_http(mut stream: impl std::io::Read + std::io::Write) -> Result<()> {
+    use std::io::{BufRead, BufReader};
     let mut reader = BufReader::new(&mut stream);
     let mut first = String::new();
     if reader.read_line(&mut first)? == 0 {
         return Ok(());
     }
-    let mut len = 0;
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 || line == "\r\n" {
+    for line in reader.lines() {
+        if line?.is_empty() {
             break;
         }
-        if let Some(n) = line.to_lowercase().strip_prefix("content-length: ") {
-            len = n.trim().parse()?
-        }
     }
-    let mut body = vec![0; len];
-    reader.read_exact(&mut body)?;
-    let routes;
     let (code, value) = if first.starts_with("GET /version ") {
         ("200 OK", r#"{"version":"offline-fixture"}"#)
-    } else if first.starts_with("GET /proxies ") {
-        *reads += 1;
-        fs::write("proxy-reads", reads.to_string())?;
-        routes = serde_json::json!({"proxies":{
-            "Fixture": {"type":"Selector", "now":*selected, "all":["A","B","C","D"]},
-            "A": {"history":[{"delay":12}]}
-        }})
-        .to_string();
-        ("200 OK", routes.as_str())
-    } else if first.starts_with("PUT /proxies/Fixture ") {
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&body)?["name"],
-            "B"
-        );
-        *selected = "B";
-        ("200 OK", "{}")
-    } else if first.starts_with("GET /proxies/B/delay?") {
-        ("200 OK", r#"{"delay":29}"#)
     } else {
         ("404 Not Found", "{}")
     };
@@ -87,12 +54,7 @@ fn fake_embedded(addr: &str) -> Result<()> {
     use clash_party_native::engine::process::concord::{
         initiate_handshake, read_frame, write_frame,
     };
-    use std::{
-        fs,
-        io::BufRead,
-        net::TcpListener,
-        sync::{Arc, Mutex},
-    };
+    use std::{fs, io::BufRead, net::TcpListener};
     let mut token = String::new();
     std::io::stdin().lock().read_line(&mut token)?;
     let token = token.trim_end_matches(['\r', '\n']).to_owned();
@@ -100,8 +62,8 @@ fn fake_embedded(addr: &str) -> Result<()> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let selected = Arc::new(Mutex::new("A"));
-    let reads = Arc::new(Mutex::new(0usize));
+    let mut selected = "A";
+    let mut reads = 0usize;
 
     rt.block_on(async move {
         let mut stream = tokio::net::UnixStream::connect(addr).await?;
@@ -117,8 +79,32 @@ fn fake_embedded(addr: &str) -> Result<()> {
             let reply = match method {
                 "core.hello" => serde_json::json!({
                     "jsonrpc":"2.0", "id":id,
-                    "result":{"methods":["config.general","config.validate"]}
+                    "result":{"methods":["config.general","config.validate","proxy.groups","proxy.states","proxy.select","delay.test"]}
                 }),
+                "proxy.groups" => {
+                    reads += 1;
+                    fs::write("proxy-reads",reads.to_string())?;
+                    serde_json::json!({"jsonrpc":"2.0","id":id,"result":{
+                        "groups":[{"name":"Fixture","type":"Selector","now":selected,"all":["A","B","C","D"]}],
+                        "nodes":[{"name":"A"},{"name":"B"},{"name":"C"},{"name":"D"}]
+                    }})
+                }
+                "proxy.states" => {
+                    fs::write(format!("state-query-{reads}"),params["names"].to_string())?;
+                    serde_json::json!({"jsonrpc":"2.0","id":id,"result":{
+                        "proxies":[{"name":"A","alive":true,"udp":true,"history":[{"delay":12}]}]
+                    }})
+                }
+                "proxy.select" => {
+                    assert_eq!(params["group"],"Fixture");
+                    assert_eq!(params["proxy"],"B");
+                    selected = "B";
+                    serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"changed":true}})
+                }
+                "delay.test" => {
+                    assert_eq!(params["proxy"],"B");
+                    serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"value":29}})
+                }
                 "config.general" => serde_json::json!({
                     "jsonrpc":"2.0","id":id,
                     "result":{"mode":"rule","mixedPort":0,"port":0,"socksPort":0,"selections":{}}
@@ -165,16 +151,10 @@ fn fake_embedded(addr: &str) -> Result<()> {
                         }
                         if let Some(ctl) = params["host"]["externalController"].as_str() {
                             let listener = TcpListener::bind(ctl)?;
-                            let sel = Arc::clone(&selected);
-                            let rd = Arc::clone(&reads);
                             std::thread::spawn(move || {
                                 for s in listener.incoming() {
                                     let Ok(s) = s else { break };
-                                    let mut cur_sel = *sel.lock().unwrap();
-                                    let mut cur_rd = *rd.lock().unwrap();
-                                    let _ = serve_http(s, &mut cur_sel, &mut cur_rd);
-                                    *sel.lock().unwrap() = cur_sel;
-                                    *rd.lock().unwrap() = cur_rd;
+                                    let _ = serve_http(s);
                                 }
                             });
                         }
@@ -228,8 +208,6 @@ async fn lifecycle() -> Result<()> {
     let root = dir.path();
     fs::create_dir(root.join("sidecar"))?;
     fs::copy(std::env::current_exe()?, root.join("sidecar/concord"))?;
-    fs::create_dir(root.join("cores"))?;
-    fs::copy(std::env::current_exe()?, root.join("cores/mihomo-alpha"))?;
     let ws = Workspace::open(root.into())?;
     let catalog = Catalog::load(&ws)?;
     let mut draft = catalog.draft();
@@ -359,6 +337,12 @@ async fn lifecycle() -> Result<()> {
     assert_eq!(changed.rule_preview[0].payload, "example.org");
     assert_eq!(changed.rule_preview[0].proxy, "REJECT");
     assert_eq!(fs::read_to_string(root.join("work/proxy-reads"))?, "2");
+    for read in 1..=2 {
+        assert_eq!(
+            fs::read_to_string(root.join(format!("work/state-query-{read}")))?,
+            r#"["A","B","C"]"#
+        );
+    }
     assert_eq!(changed.pid, state.pid);
     assert_eq!(changed.revision, state.revision + 1);
     assert!(fs::read_to_string(&file)?.contains("accepted"));
@@ -486,6 +470,7 @@ async fn lifecycle() -> Result<()> {
         match timeout(Duration::from_secs(5), rx.recv()).await? {
             Some(Event::Proxies(p)) => {
                 assert!(!p.is_preview());
+                assert_eq!(fs::read_to_string(root.join("work/state-query-1"))?, "null");
                 break;
             }
             Some(Event::Failure(error)) => anyhow::bail!(error),

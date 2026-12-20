@@ -176,7 +176,7 @@ impl Proxies {
         h.finish()
     }
 
-    pub fn routes(&self, mode: &str) -> Option<RouteGroup> {
+    fn route_choices(&self, mode: &str) -> Option<(&str, Vec<&String>)> {
         let selectable = |name: &str| {
             self.proxies.get(name).is_some_and(|p| {
                 (!p.hidden || name == "GLOBAL")
@@ -216,6 +216,12 @@ impl Proxies {
             choices.insert(0, &group.now);
             choices.truncate(3);
         }
+        Some((name, choices))
+    }
+
+    pub fn routes(&self, mode: &str) -> Option<RouteGroup> {
+        let (name, choices) = self.route_choices(mode)?;
+        let group = &self.proxies[name];
         let choices = choices
             .into_iter()
             .map(|node| {
@@ -497,27 +503,20 @@ impl Api {
             .to_owned())
     }
     pub async fn test_delay(&self, name: &str, url: &str, ms: u64) -> Result<u32> {
-        if let Some(rpc) = self.rpc.as_ref().filter(|r| r.supports("delay.test")) {
-            let reply = rpc
-                .call(
-                    "delay.test",
-                    json!({"proxy":name,"url":url,"timeout":ms.clamp(500,20000)}),
-                )
-                .await?;
-            return reply["value"]
-                .as_u64()
-                .and_then(|v| u32::try_from(v).ok())
-                .filter(|v| *v > 0)
-                .context("延迟测试失败");
-        }
-        let path = format!(
-            "/proxies/{}/delay?url={}&timeout={}",
-            urlencoding::encode(name),
-            urlencoding::encode(url),
-            ms.clamp(500, 20000)
-        );
-        Ok(self.get::<Delay>(&path).await?.delay)
+        let reply = self
+            .ipc()?
+            .call(
+                "delay.test",
+                json!({"proxy":name,"url":url,"timeout":ms.clamp(500,20000)}),
+            )
+            .await?;
+        reply["value"]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|v| *v > 0)
+            .context("延迟测试失败")
     }
+
     pub(super) async fn close_group(&self, group: &str) -> Result<()> {
         // Take a fresh snapshot. The UI cache may still have queued changes.
         if let Some(rpc) = self

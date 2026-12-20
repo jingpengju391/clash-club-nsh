@@ -904,7 +904,7 @@ impl Service {
         Ok(Event::Routes(if mode == "direct" {
             None
         } else {
-            api.proxies().await?.routes(mode)
+            api.routes(mode).await?
         }))
     }
 
@@ -962,12 +962,14 @@ impl Service {
             Some(page @ (Page::Overview | Page::Proxies))
                 if self.show_routes || page == Page::Proxies =>
             {
-                if (page == Page::Proxies || self.catalog.control["mode"] != "direct")
+                let route_mode =
+                    (page == Page::Overview).then(|| string(&self.catalog.control, "mode"));
+                if route_mode != Some("direct")
                     && let Some(rpc) = api
                         .rpc
                         .as_ref()
                         .filter(|r| r.supports("proxy.watch") && r.supports("proxy.states"))
-                    && let Ok(watch) = ProxyWatch::open(rpc).await
+                    && let Ok(watch) = ProxyWatch::open(rpc, route_mode).await
                 {
                     self.proxy_watch = Some(watch);
                     self.publish_proxies().await;

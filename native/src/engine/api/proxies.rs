@@ -1,7 +1,6 @@
 use super::{Api, Delay, Proxies, Proxy};
 use crate::engine::process::rpc::{Rpc, Subscription};
 use anyhow::Result;
-use hyper::Method;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -47,6 +46,16 @@ impl Proxies {
         Ok(())
     }
 
+    async fn route_states(&mut self, rpc: &Rpc, mode: &str) -> Result<()> {
+        if let Some((_, names)) = self.route_choices(mode)
+            && !names.is_empty()
+        {
+            let params = json!({"names":names});
+            self.states(rpc, params).await?;
+        }
+        Ok(())
+    }
+
     async fn states(&mut self, rpc: &Rpc, params: Value) -> Result<()> {
         let states: States = serde_json::from_value(rpc.call("proxy.states", params).await?)?;
         for state in states.proxies {
@@ -62,18 +71,24 @@ impl Proxies {
 
 pub(crate) struct ProxyWatch {
     rpc: Rpc,
+    route_mode: Option<String>,
     pub feed: Subscription,
     pub current: Arc<Proxies>,
 }
 
 impl ProxyWatch {
-    pub async fn open(rpc: &Rpc) -> Result<Self> {
+    pub async fn open(rpc: &Rpc, route_mode: Option<&str>) -> Result<Self> {
         let mut feed = rpc.subscribe("proxy.watch", json!({})).await?;
         let mut current = Proxies::default();
         current.merge(feed.snapshot.take(), None)?;
-        current.states(rpc, json!({})).await?;
+        if let Some(mode) = route_mode {
+            current.route_states(rpc, mode).await?;
+        } else {
+            current.states(rpc, json!({})).await?;
+        }
         Ok(Self {
             rpc: rpc.clone(),
+            route_mode: route_mode.map(str::to_owned),
             feed,
             current: Arc::new(current),
         })
@@ -84,9 +99,11 @@ impl ProxyWatch {
         let current = Arc::make_mut(&mut self.current);
         let mut changed = Vec::new();
         for row in rows {
-            current.merge(row, Some(&mut changed))?;
+            current.merge(row, self.route_mode.is_none().then_some(&mut changed))?;
         }
-        if !changed.is_empty() {
+        if let Some(mode) = &self.route_mode {
+            current.route_states(&self.rpc, mode).await?;
+        } else if !changed.is_empty() {
             current.states(&self.rpc, json!({"names":changed})).await?;
         }
         Ok(())
@@ -94,55 +111,38 @@ impl ProxyWatch {
 }
 
 impl Api {
-    fn proxy_rpc(&self) -> Option<&Rpc> {
-        self.rpc
-            .as_ref()
-            .filter(|r| r.supports("proxy.groups") && r.supports("proxy.states"))
-    }
     pub(crate) async fn load_states(&self, groups: &mut Proxies, names: &[String]) -> Result<()> {
-        if !names.is_empty()
-            && let Some(rpc) = self.proxy_rpc()
-        {
-            groups.states(rpc, json!({"names":names})).await?;
+        if !names.is_empty() {
+            groups.states(self.ipc()?, json!({"names":names})).await?;
         }
         Ok(())
     }
 
     pub(crate) async fn topology(&self) -> Result<Proxies> {
-        if let Some(rpc) = self.proxy_rpc() {
-            let mut groups = Proxies::default();
-            groups.merge(rpc.call("proxy.groups", json!({})).await?, None)?;
-            Ok(groups)
-        } else {
-            self.get("/proxies").await
-        }
-    }
-    pub async fn proxies(&self) -> Result<Proxies> {
-        let mut groups = self.topology().await?;
-        if let Some(rpc) = self.proxy_rpc() {
-            groups.states(rpc, json!({})).await?;
-        }
+        let mut groups = Proxies::default();
+        groups.merge(self.ipc()?.call("proxy.groups", json!({})).await?, None)?;
         Ok(groups)
     }
+
+    pub(crate) async fn routes(&self, mode: &str) -> Result<Option<super::RouteGroup>> {
+        let mut groups = self.topology().await?;
+        groups.route_states(self.ipc()?, mode).await?;
+        Ok(groups.routes(mode))
+    }
+
+    pub async fn proxies(&self) -> Result<Proxies> {
+        let mut groups = self.topology().await?;
+        groups.states(self.ipc()?, json!({})).await?;
+        Ok(groups)
+    }
+
     pub async fn select(&self, group: &str, name: &str) -> Result<()> {
-        if let Some(rpc) = self.rpc.as_ref().filter(|r| r.supports("proxy.select")) {
-            rpc.call("proxy.select", json!({"group":group,"proxy":name}))
-                .await?;
-        } else {
-            let (method, body) = if name.is_empty() {
-                (Method::DELETE, None)
-            } else {
-                (Method::PUT, Some(json!({"name":name})))
-            };
-            self.request(
-                method,
-                &format!("/proxies/{}", urlencoding::encode(group)),
-                body,
-            )
+        self.ipc()?
+            .call("proxy.select", json!({"group":group,"proxy":name}))
             .await?;
-        }
         Ok(())
     }
+
     pub async fn unfix(&self, group: &str) -> Result<()> {
         self.select(group, "").await
     }
@@ -166,8 +166,13 @@ mod tests {
         api.load_states(&mut page, &["DIRECT".into()]).await?;
         assert!(page.proxies["DIRECT"].alive.is_some());
         assert!(page.proxies["REJECT"].alive.is_none());
-        let mut watch = ProxyWatch::open(rpc).await?;
+        let mut watch = ProxyWatch::open(rpc, None).await?;
         let reference: Proxies = api.get("/proxies").await?;
+        let dashboard = ProxyWatch::open(rpc, Some("rule")).await?;
+        assert_eq!(dashboard.current.routes("rule"), reference.routes("rule"));
+        assert!(dashboard.current.proxies["DIRECT"].alive.is_some());
+        assert!(dashboard.current.proxies["Auto"].alive.is_none());
+        drop(dashboard);
         assert_eq!(watch.current.groups(), reference.groups());
         assert_eq!(
             watch.current.visible_groups(true),
