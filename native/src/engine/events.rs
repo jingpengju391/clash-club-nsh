@@ -204,6 +204,8 @@ pub enum Event {
     Rules(Arc<Vec<Rule>>),
     Providers(Arc<Vec<Provider>>),
     Summary(super::api::Summary),
+    Diagnostics(Vec<String>),
+    DnsActivity((u64, String)),
     Connections(Arc<Connections>),
     Speed(Speed),
     Log(Log),

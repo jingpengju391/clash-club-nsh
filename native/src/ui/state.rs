@@ -59,6 +59,8 @@ pub(crate) struct State {
     pub notice: Signal<Option<(bool, String)>>,
     pub speed: Signal<Speed>,
     pub summary: Signal<Summary>,
+    pub diagnostics: Signal<Vec<String>>,
+    pub dns_activity: Signal<Option<(u64, String)>>,
     pub history: Signal<VecDeque<Speed>>,
     pub groups: Signal<Arc<Proxies>>,
     pub routes: Signal<Option<crate::engine::api::RouteGroup>>,
@@ -120,6 +122,8 @@ impl State {
             notice: signal(None),
             speed: live(Speed::default()),
             summary: signal(Summary::default()),
+            diagnostics: signal(vec![]),
+            dns_activity: signal(None),
             history: live(VecDeque::new()),
             groups: live(Arc::default()),
             routes: signal(None),
@@ -237,6 +241,8 @@ impl State {
 
     pub fn discard_page_data(self) {
         self.paused.set(false);
+        self.dns_activity.set(None);
+        self.diagnostics.set(vec![]);
         match self.page.get_untracked() {
             Page::Overview => {
                 self.routes.set(None);
@@ -523,6 +529,8 @@ impl State {
                 if pid_changed || status.pid.is_none() {
                     self.speed.set(Speed::default());
                     self.summary.set(Summary::default());
+                    self.dns_activity.set(None);
+                    self.diagnostics.set(vec![]);
                     self.history.set(VecDeque::new());
                 }
                 if status.pid.is_none() {
@@ -550,6 +558,16 @@ impl State {
                     }
                     v.push_back(speed);
                 })
+            }
+            Event::Diagnostics(lines) => {
+                if self.viewing(Page::Core) {
+                    self.diagnostics.set(lines);
+                }
+            }
+            Event::DnsActivity(line) => {
+                if self.viewing(Page::Dns) || self.viewing(Page::Connections) {
+                    self.dns_activity.set(Some(line));
+                }
             }
             Event::Summary(summary) => {
                 self.summary.set(summary);

@@ -269,6 +269,7 @@ pub struct Process {
     pub(super) standby: bool,
     pub(super) mixed_ready: bool,
     pub(super) faults: Vec<Value>,
+    pub(super) warnings: String,
     #[cfg(unix)]
     _socket_dir: Option<tempfile::TempDir>,
 }
@@ -329,8 +330,10 @@ impl Process {
 
     async fn apply_files(&mut self) -> Result<()> {
         if let Some(rpc) = &mut self.rpc {
-            rpc.call("config.apply", self.files.apply_params(rpc)?)
+            let result = rpc
+                .call("config.apply", self.files.apply_params(rpc)?)
                 .await?;
+            self.warnings = super::diagnostics::warnings(&result);
         } else {
             self.api.reload(&self.files.config()).await?;
         }
@@ -480,6 +483,7 @@ impl Process {
         #[cfg(not(target_os = "macos"))]
         let capture_output = false;
 
+        let mut warnings = String::new();
         let (child, rpc, api) = if files.is_concord {
             let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
             let addr = listener.local_addr()?;
@@ -500,7 +504,7 @@ impl Process {
             .await?;
             let mut params = files.apply_params(&rpc)?;
             params["host"] = json!({"externalController":addr.to_string(),"secret":secret});
-            rpc.call("config.apply", params).await?;
+            warnings = super::diagnostics::warnings(&rpc.call("config.apply", params).await?);
             rpc.call("engine.start", json!({})).await?;
             let mut api = Api::tcp(addr, secret);
             api.rpc = Some(rpc.client.clone());
@@ -554,6 +558,7 @@ impl Process {
             standby: false,
             mixed_ready: false,
             faults: Vec::new(),
+            warnings,
             #[cfg(unix)]
             _socket_dir: dir,
         };

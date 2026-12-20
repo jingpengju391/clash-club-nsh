@@ -62,7 +62,7 @@ fn connection(v: &Value) -> Result<(u64, Connection)> {
                 process: text("process"),
                 process_path: text("processPath"),
             },
-            diagnostics: String::new(),
+            diagnostics: super::diagnostics::connection(v),
         },
     ))
 }
@@ -140,6 +140,9 @@ impl Live {
         let mut changed = HashSet::new();
         for opened in delta.opened {
             let (id, row) = connection(&opened)?;
+            if let Some(reason) = opened["failure"]["kind"].as_str() {
+                self.last_end = super::diagnostics::failure(id, reason);
+            }
             if self.routes.receiver_count() > 0 {
                 self.routes.send_if_modified(|routes| routes.observe(&row));
             }
@@ -163,7 +166,10 @@ impl Live {
         }
         for end in delta.ended {
             if matches!(string(&end, "reason"), "timeout" | "reset" | "error") {
-                self.last_end = format!("{} · {}", end["id"], string(&end, "reason"));
+                self.last_end = super::diagnostics::failure(
+                    end["id"].as_u64().unwrap_or_default(),
+                    string(&end, "reason"),
+                );
             }
         }
         for id in delta.closed {
@@ -183,8 +189,14 @@ impl Live {
         }
     }
 
+    pub fn has_ledger(&self) -> bool {
+        self.record
+            && ["usage.take", "usage.ack", "usage.stop"]
+                .iter()
+                .all(|m| self.rpc.supports(m))
+    }
     async fn audit(&mut self, db: &mut Recorder) -> Result<bool> {
-        if !self.rpc.supports("usage.take") {
+        if !self.has_ledger() {
             db.flush(now())?;
             return Ok(false);
         }
@@ -230,7 +242,7 @@ impl Live {
         }
         self.resync(Some(db)).await?;
         db.flush(now())?;
-        if self.rpc.supports("usage.take") {
+        if self.has_ledger() {
             for _ in 0..8 {
                 if !self.audit(db).await? {
                     break;
@@ -241,7 +253,7 @@ impl Live {
     }
 
     pub async fn stop_meter(&self) -> Result<()> {
-        if self.record && self.rpc.supports("usage.stop") {
+        if self.has_ledger() {
             timeout(
                 Duration::from_millis(500),
                 self.rpc.call("usage.stop", json!({})),

@@ -156,7 +156,7 @@ pub(super) fn no_items(
         }
         if s.paused.get() && matches!(page, Page::Logs | Page::Connections) {
             return empty("实时更新已暂停", "恢复后将继续接收新数据。")
-                .child(button("继续更新", move || s.paused.set(false)));
+                .child(button("继续更新", move || toggle_pause(s)));
         }
         empty(title, detail)
     }))
@@ -244,11 +244,19 @@ fn indices(
     rows
 }
 
+fn toggle_pause(s: State) {
+    s.paused.update(|p| *p = !*p);
+    if !s.paused.get_untracked() && s.page.get_untracked() == Page::Connections {
+        // A quiet connection subscription may have no further changes.
+        s.send(Action::View(Some(Page::Connections)));
+    }
+}
+
 fn pause(s: State) -> View {
     dynamic_view(move || {
         button(
             if s.paused.get() { "继续" } else { "暂停" },
-            move || s.paused.update(|p| *p = !*p),
+            move || toggle_pause(s),
         )
     })
 }
@@ -343,9 +351,10 @@ pub(super) fn connections(s: State) -> View {
                         .child(control("查看连接详情",move||{
                             if let Some(c)=conn(){
                                 let m=&c.metadata;
-                                let detail=format!("目标    {}:{}\n来源    {}:{}\n进程    {}\n路径    {}\n入站    {} · {}\n规则    {} {}\n代理链    {}\n开始时间    {}\n下载    {}\n上传    {}",
-                                    m.destination_ip,m.destination_port,m.source_ip,m.source_port,m.process,m.process_path,m.kind,m.network,
+                                let mut detail=format!("连接 #{}\n目标    {}:{}\n来源    {}:{}\n进程    {}\n路径    {}\n入站    {} · {}\n规则    {} {}\n代理链    {}\n开始时间    {}\n下载    {}\n上传    {}",
+                                    c.id,m.destination_ip,m.destination_port,m.source_ip,m.source_port,m.process,m.process_path,m.kind,m.network,
                                     c.rule,c.rule_payload,c.chains.join("  →  "),c.start,bytes(c.download),bytes(c.upload));
+                                s.dns_activity.with_untracked(|dns|c.diagnostics.append(&mut detail,dns.as_ref()));
                                 s.panel.set(Some(Panel::Detail(c.host().to_owned(),detail)));
                             }
                         }).flex_row().flex_1().min_w(px(0.)).items_center().gap_2().h(px(54.)).hover(|h|h.bg(inset()))

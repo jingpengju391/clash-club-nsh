@@ -109,6 +109,10 @@ fn running_state() -> State {
                 s.receive(Event::Proxies(Arc::new(groups)));
             }
         }
+        Page::Core => s.receive(Event::Diagnostics(vec![
+            "mixed  ·  端口被占用".into(),
+            "DNS 主缓存 14 / 4096".into(),
+        ])),
         Page::Connections => {
             let data = Connections {
                 connections: (0..5_000)
@@ -198,6 +202,17 @@ fn fixture_config(root: Root, os: nsh_core::platform::Os, width: f32, height: f3
     config.environment.window = size(px(width), px(height));
     config.viewport = config.environment.window;
     config
+}
+
+#[test]
+fn runtime_diagnostics_show_faults_and_cache_usage() -> Result<(), String> {
+    let mut app = fixture(1120., 900.);
+    app.wait_for("停止内核")?;
+    app.press("label:内核设置 >> nth=0")?;
+    app.wait_for("内核运行诊断")?;
+    app.wait_for("mixed  ·  端口被占用")?;
+    app.wait_for("DNS 主缓存 14 / 4096")?;
+    Ok(())
 }
 
 #[test]

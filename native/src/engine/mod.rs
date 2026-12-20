@@ -1,4 +1,5 @@
 pub mod api;
+mod diagnostics;
 pub mod events;
 mod github;
 mod live;

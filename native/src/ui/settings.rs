@@ -189,6 +189,21 @@ fn core(s: State) -> View {
                     ))
                     .child(edit_control(s)),
             )
+            .child(when(
+                move || !s.diagnostics.with(Vec::is_empty),
+                move || {
+                    section("内核运行诊断")
+                        .child(secondary(move || {
+                            s.summary
+                                .with(|summary| format!("常驻内存    {}", bytes(summary.memory)))
+                        }))
+                        .child(dynamic_view(move || {
+                            view()
+                                .gap_2()
+                                .children(s.diagnostics.get().into_iter().map(secondary))
+                        }))
+                },
+            ))
             .child(smart_settings(s))
             .child(
                 section("监听端口")
@@ -445,6 +460,7 @@ fn dns(s: State) -> View {
         stack()
             .child(
                 section("DNS 覆写")
+                    .child(when(move || s.dns_activity.with(Option::is_some), move || secondary(move ||s.dns_activity.with(|v|v.as_ref().map(|(_,text)|format!("最近查询    {text}")).unwrap_or_default()))))
                     .child(when(move||s.status.with(|v|v.as_ref().is_some_and(|st|st.dns_guarded)),||label("当前订阅提供了独立解析策略。订阅 DNS 保护已生效，内核沿用订阅的 DNS 和 hosts。").text_color(accent())))
                     .child(flag(
                         s,

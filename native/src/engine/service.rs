@@ -562,7 +562,18 @@ impl Service {
         let generation = self.streams.generation;
         let record = self.catalog.app["enableTrafficLogger"] == true;
         let (event, result) = match sample {
-            Sample::Totals(g, summary) if g == generation => {
+            Sample::Totals(g, summary, detail) if g == generation => {
+                if self.page == Some(Page::Core)
+                    && let Some(p) = &self.process
+                {
+                    let lines = super::diagnostics::core(
+                        p,
+                        &detail,
+                        self.live.as_ref(),
+                        self.usage.as_ref(),
+                    );
+                    let _ = self.events.try_send(Event::Diagnostics(lines));
+                }
                 self.portrait.sample(summary);
                 if self.page == Some(Page::Connections)
                     && let Some(live) = &mut self.live

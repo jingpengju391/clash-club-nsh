@@ -319,7 +319,7 @@ pub struct Connection {
     pub id: String,
     pub metadata: Metadata,
     #[serde(skip)]
-    pub diagnostics: String,
+    pub diagnostics: super::diagnostics::Phases,
     pub upload: u64,
     pub download: u64,
     pub start: String,

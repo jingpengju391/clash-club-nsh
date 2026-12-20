@@ -10,7 +10,8 @@ use tokio::{sync::mpsc, task::JoinHandle, time::sleep};
 pub enum Sample {
     Snapshot(u64, Bytes),
     Speed(u64, Speed),
-    Totals(u64, Summary),
+    Totals(u64, Summary, serde_json::Value),
+    Dns(u64, (u64, String)),
 }
 
 #[derive(Default)]
@@ -25,6 +26,7 @@ struct Selection {
     interval: Option<u64>,
     speed: bool,
     native: bool,
+    dns: bool,
 }
 
 impl Selection {
@@ -38,6 +40,7 @@ impl Selection {
             interval,
             speed: page.is_some() || tray,
             native: false,
+            dns: false,
         }
     }
 }
@@ -64,6 +67,8 @@ impl Streams {
         selection.native = native;
         if native {
             selection.interval = page.map(|_| 1000);
+            selection.dns = matches!(page, Some(Page::Dns | Page::Connections))
+                && api.rpc.as_ref().is_some_and(|r| r.supports("dns.watch"));
         }
         if self.selection.as_ref() == Some(&selection) {
             return;
@@ -72,6 +77,16 @@ impl Streams {
         let mut paths = vec![];
         if native {
             let generation = self.generation;
+            if selection.dns {
+                let tx = tx.clone();
+                let rpc = api.rpc.clone().unwrap();
+                self.tasks.push(tokio::spawn(async move {
+                    while !tx.is_closed() {
+                        let _ = dns(&rpc, &tx, generation).await;
+                        sleep(Duration::from_secs(1)).await;
+                    }
+                }));
+            }
             if selection.speed {
                 let tx = tx.clone();
                 let rpc = api.rpc.clone().unwrap();
@@ -118,6 +133,28 @@ impl Drop for Streams {
     }
 }
 
+async fn dns(
+    rpc: &super::process::rpc::Rpc,
+    tx: &mpsc::Sender<Sample>,
+    generation: u64,
+) -> Result<()> {
+    let mut feed = rpc
+        .subscribe("dns.watch", serde_json::json!({"maxBatchMs":100}))
+        .await?;
+    let mut publish = tokio::time::interval(Duration::from_secs(1));
+    let mut latest = None;
+    loop {
+        tokio::select! {
+            rows=feed.next()=>if let Some(row)=rows?.last(){
+                latest=row["id"].as_u64().map(|id|(id,super::diagnostics::dns(row)));
+            },
+            _=publish.tick()=>if let Some(line)=latest.take(){
+                let _=tx.try_send(Sample::Dns(generation,line));
+            }
+        }
+    }
+}
+
 async fn traffic(
     rpc: &super::process::rpc::Rpc,
     tx: &mpsc::Sender<Sample>,
@@ -146,7 +183,7 @@ async fn traffic(
                 upload_total: v["totalUp"].as_u64().unwrap_or_default(),
                 download_total: v["totalDown"].as_u64().unwrap_or_default(),
             };
-            tx.send(Sample::Totals(generation, summary)).await?;
+            tx.send(Sample::Totals(generation, summary, detail)).await?;
         }
         v = feed
             .next()
@@ -180,6 +217,7 @@ async fn listen(
 impl Sample {
     pub fn ui(self, generation: u64) -> Option<Event> {
         match self {
+            Self::Dns(g, line) if g == generation => Some(Event::DnsActivity(line)),
             Self::Speed(g, v) if g == generation => Some(Event::Speed(v)),
             _ => None,
         }
