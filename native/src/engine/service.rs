@@ -2152,7 +2152,7 @@ mod tests {
         })
         .await??;
         // A real local connection produces a log while the window is hidden.
-        // No external request, controller port, OS proxy or TUN is required.
+        // No external request, OS proxy or TUN is required.
         s.handle(Action::View(None)).await?;
         api.patch(json!({"mode":"rule"})).await?;
         let local = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
@@ -2182,7 +2182,7 @@ mod tests {
         .await
         .with_context(|| {
             format!(
-                "hidden Smart log did not reach disk {:?}",
+                "hidden Concord log did not reach disk {:?}",
                 std::fs::read_to_string(&log_file)
             )
         })??;

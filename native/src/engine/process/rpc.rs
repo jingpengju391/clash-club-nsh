@@ -63,6 +63,7 @@ pub struct Subscription {
     _cancel: Cancel,
     sub: u64,
     seq: u64,
+    lossy: bool,
     pub snapshot: Value,
     events: mpsc::Receiver<Value>,
 }
@@ -74,7 +75,7 @@ impl Subscription {
         ensure!(
             event["seq"] == self.seq
                 && event["resync"] != true
-                && event["dropped"].as_u64().unwrap_or(0) == 0,
+                && (self.lossy || event["dropped"].as_u64().unwrap_or(0) == 0),
             "内核订阅需要重新同步"
         );
         let Value::Array(rows) = event["data"].take() else {
@@ -153,6 +154,8 @@ impl Rpc {
             _cancel: cancel,
             sub,
             seq: 0,
+            // Logs use drop_oldest. Lost entries cannot be recovered by resubscribing.
+            lossy: method == "log.watch",
             snapshot: result["snapshot"].take(),
             events,
         })

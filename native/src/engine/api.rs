@@ -408,10 +408,6 @@ impl Api {
         }
     }
 
-    pub(super) fn embedded(&self) -> bool {
-        matches!(self.endpoint, Endpoint::Tcp { .. })
-    }
-
     fn secret(&self) -> &str {
         match &self.endpoint {
             Endpoint::Tcp { secret, .. } => secret.as_str(),

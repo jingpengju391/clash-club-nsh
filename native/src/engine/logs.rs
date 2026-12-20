@@ -76,7 +76,7 @@ impl Pending {
 
 type Writer = mpsc::Sender<(u64, String)>;
 
-// The macOS child emits startup failures before its WebSocket is available.
+// The macOS child emits startup failures before log.watch is available.
 // Keep draining both pipes across reloads, even while file logging is off.
 #[cfg(target_os = "macos")]
 #[derive(Default, Clone)]
@@ -130,6 +130,38 @@ pub(super) struct Logs {
     writer: Option<Writer>,
 }
 
+enum LogFeed {
+    Native(super::process::rpc::Subscription),
+    Fallback(Box<super::api::Feed>),
+}
+
+impl LogFeed {
+    async fn open(api: &Api, level: &str) -> Result<Self> {
+        if let Some(rpc) = api.rpc.as_ref().filter(|r| r.supports("log.watch"))
+            && let Ok(feed) = rpc
+                .subscribe("log.watch", serde_json::json!({"level":level}))
+                .await
+        {
+            return Ok(Self::Native(feed));
+        }
+        Ok(Self::Fallback(Box::new(
+            api.stream(&format!("/logs?level={level}")).await?,
+        )))
+    }
+
+    async fn read(&mut self) -> Result<Vec<Value>> {
+        match self {
+            Self::Native(feed) => feed.next().await,
+            Self::Fallback(feed) => {
+                let mut row = feed.read::<Value>().await?;
+                Ok(vec![
+                    serde_json::json!({"level":row["type"].take(),"text":row["payload"].take()}),
+                ])
+            }
+        }
+    }
+}
+
 impl Logs {
     #[cfg(target_os = "macos")]
     pub(super) fn output(
@@ -164,42 +196,43 @@ impl Logs {
         }
         self.stop();
         let Some(options) = options else { return };
-        // Embedded Concord sends connection logs through the controller even on macOS.
-        let writer = options
-            .file_limit
-            .filter(|_| !cfg!(target_os = "macos") || api.embedded())
-            .map(|limit| {
-                let sender = self
-                    .writer
-                    .get_or_insert_with(|| start_writer(root, events.clone()));
-                (limit, sender.clone())
-            });
+        let writer = options.file_limit.map(|limit| {
+            let sender = self
+                .writer
+                .get_or_insert_with(|| start_writer(root, events.clone()));
+            (limit, sender.clone())
+        });
         let api = api.clone();
         let pending = self.pending.clone();
         let task = tokio::spawn(async move {
-            let path = format!("/logs?level={}", options.level);
             let mut retry = 1;
             loop {
-                if let Ok(mut feed) = api.stream(&path).await {
-                    while let Ok(entry) = feed.read::<Value>().await {
+                if let Ok(mut feed) = LogFeed::open(&api, options.level).await {
+                    while let Ok(entries) = feed.read().await {
                         retry = 1;
-                        let now = chrono::Local::now();
-                        let log = Log {
-                            time: now.format("%H:%M:%S").to_string(),
-                            level: string(&entry, "type").chars().take(16).collect(),
-                            text: string(&entry, "payload").chars().take(2048).collect(),
-                        };
-                        if let Some((limit, tx)) = &writer {
-                            let line = format!(
-                                "{} {} [{}] {}\n",
-                                now.date_naive(),
-                                log.time,
-                                log.level.replace(['\r', '\n'], " "),
-                                log.text.replace(['\r', '\n'], " ")
-                            );
-                            let _ = tx.send((*limit, line)).await;
+                        for entry in entries {
+                            let now = entry["time"]
+                                .as_i64()
+                                .and_then(chrono::DateTime::from_timestamp_millis)
+                                .map(|time| time.with_timezone(&chrono::Local))
+                                .unwrap_or_else(chrono::Local::now);
+                            let log = Log {
+                                time: now.format("%H:%M:%S").to_string(),
+                                level: string(&entry, "level").chars().take(16).collect(),
+                                text: string(&entry, "text").chars().take(2048).collect(),
+                            };
+                            if let Some((limit, tx)) = &writer {
+                                let line = format!(
+                                    "{} {} [{}] {}\n",
+                                    now.date_naive(),
+                                    log.time,
+                                    log.level.replace(['\r', '\n'], " "),
+                                    log.text.replace(['\r', '\n'], " ")
+                                );
+                                let _ = tx.send((*limit, line)).await;
+                            }
+                            pending.push(log);
                         }
-                        pending.push(log);
                     }
                 }
                 sleep(Duration::from_secs(retry)).await;
@@ -301,6 +334,24 @@ mod tests {
     use super::*;
     use crate::storage::Workspace;
     use serde_json::json;
+
+    #[tokio::test]
+    #[ignore = "requires bundled Concord"]
+    async fn loopback_log_watch_receives_connection() -> Result<()> {
+        use crate::engine::loopback::{pair, start};
+        let dir = tempfile::tempdir()?;
+        let (core, port) = start(dir.path(), json!({"rules":["MATCH,DIRECT"]})).await?;
+        let mut feed = LogFeed::open(&core.api, "info").await?;
+        assert!(matches!(feed, LogFeed::Native(_)));
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let _pair = pair(port, &target).await?;
+        let batch = tokio::time::timeout(Duration::from_secs(3), feed.read()).await??;
+        assert!(batch.iter().any(|r| r["level"] == "info"
+            && r["time"].is_number()
+            && string(r, "text").contains(&target.local_addr().unwrap().to_string())));
+        drop(feed);
+        core.stop().await
+    }
 
     #[test]
     fn log_policy_honors_silence_opt_out_and_disk_budget() -> Result<()> {
