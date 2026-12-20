@@ -158,7 +158,6 @@ fn route(s: State, group: &str, name: &str, current: Memo<String>, busy: Memo<bo
     let speed = control(format!("测速 {group} · {name}"), move || {
         s.send(Action::Delay(vec![test.clone()]))
     })
-    .disabled(move || s.testing.get())
     .h_full()
     .px(px(10.))
     .flex_row()
