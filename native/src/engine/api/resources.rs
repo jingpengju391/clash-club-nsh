@@ -1,0 +1,146 @@
+use super::{Api, Rule};
+use crate::{
+    config::{array, string},
+    engine::events::Provider,
+};
+use anyhow::{Context, Result, ensure};
+use hyper::Method;
+use serde_json::json;
+
+const ZERO_TIME: &str = "0001-01-01T00:00:00Z";
+
+impl Api {
+    // rule.list omits disabled flags. Read the index and flag together for edits.
+    pub(crate) async fn rules(&self) -> Result<Vec<Rule>> {
+        #[derive(serde::Deserialize)]
+        struct Response {
+            rules: Vec<Rule>,
+        }
+        Ok(self.get::<Response>("/rules").await?.rules)
+    }
+
+    pub(crate) async fn toggle_rule(&self, index: usize, disabled: bool) -> Result<()> {
+        self.request(
+            Method::PATCH,
+            "/rules/disable",
+            Some(json!({index.to_string():disabled})),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn dns_query(&self, host: &str, kind: &str) -> Result<String> {
+        let rpc = self.rpc.as_ref().context("内核未连接")?;
+        let result = rpc
+            .call("dns.query", json!({"name":host,"qtype":kind}))
+            .await?;
+        Ok(array(&result, "answers")
+            .iter()
+            .map(|a| string(a, "data"))
+            .collect::<Vec<_>>()
+            .join("\n"))
+    }
+
+    pub(crate) async fn providers(&self, include_default: bool) -> Result<Vec<Provider>> {
+        let rpc = self.rpc.as_ref().context("内核未连接")?;
+        let result = rpc.call("provider.list", json!({})).await?;
+        let mut providers = Vec::new();
+        for row in result["providers"].as_array().context("无效的集合列表")? {
+            let kind = match string(row, "type") {
+                "proxy" if row["name"] == "default" => continue,
+                "proxy" => "proxies",
+                "rule" => "rules",
+                _ => continue,
+            };
+            providers.push(Provider {
+                name: string(row, "name").into(),
+                kind: kind.into(),
+                driver: string(row, "vehicleType").into(),
+                count: row["count"].as_u64().context("集合缺少数量")? as usize,
+                updated: row["updatedAt"]
+                    .as_i64()
+                    .and_then(chrono::DateTime::from_timestamp_millis)
+                    .map_or_else(
+                        || ZERO_TIME.to_owned(),
+                        |t| t.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+                    ),
+            });
+        }
+        providers.sort_by_key(|p| p.kind == "rules");
+        if include_default {
+            // The controller synthesizes default from local nodes and non-GLOBAL groups.
+            let groups = rpc.call("proxy.groups", json!({})).await?;
+            let count = array(&groups, "nodes")
+                .iter()
+                .filter(|n| n["provider"].is_null())
+                .count()
+                + array(&groups, "groups")
+                    .iter()
+                    .filter(|g| g["name"] != "GLOBAL")
+                    .count();
+            let index = providers.partition_point(|p| p.kind == "proxies");
+            providers.insert(
+                index,
+                Provider {
+                    name: "default".into(),
+                    kind: "proxies".into(),
+                    driver: "Compatible".into(),
+                    count,
+                    updated: ZERO_TIME.into(),
+                },
+            );
+        }
+        Ok(providers)
+    }
+
+    pub async fn refresh_provider(&self, kind: &str, name: &str) -> Result<()> {
+        ensure!(matches!(kind, "rules" | "proxies"), "无效的提供者类型");
+        if kind == "proxies" && name == "default" {
+            return Ok(());
+        }
+        // provider.update resolves a shared name to the rule provider first.
+        // Only write through IPC when its resolution matches the requested kind.
+        if let Some(rpc) = &self.rpc
+            && let Ok(info) = rpc.call("provider.get", json!({"name":name})).await
+            && info["type"] == if kind == "rules" { "rule" } else { "proxy" }
+        {
+            rpc.call("provider.update", json!({"name":name})).await?;
+            return Ok(());
+        }
+        self.request(
+            Method::PUT,
+            &format!("/providers/{kind}/{}", urlencoding::encode(name)),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::loopback::start;
+    #[tokio::test]
+    #[ignore = "requires bundled Concord"]
+    async fn loopback_provider_counts_and_rule_flags() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (core,_)=start(dir.path(),json!({"proxy-providers":{"local":{"type":"inline","payload":[{"name":"trial","type":"http","server":"127.0.0.1","port":1}]}},"proxy-groups":[{"name":"A","type":"select","use":["local"]}],"rules":["MATCH,DIRECT"]})).await?;
+        let api = &core.api;
+        let reference: serde_json::Value = api.get("/providers/proxies").await?;
+        let providers = api.providers(true).await?;
+        let default = providers.iter().find(|p| p.name == "default").unwrap();
+        assert_eq!(
+            default.count,
+            array(&reference["providers"]["default"], "proxies").len()
+        );
+        assert_eq!(
+            default.updated,
+            reference["providers"]["default"]["updatedAt"]
+        );
+        assert!(!api.rules().await?[0].is_disabled());
+        api.toggle_rule(0, true).await?;
+        assert!(api.rules().await?[0].is_disabled());
+        core.stop().await
+    }
+}

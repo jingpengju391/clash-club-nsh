@@ -1,6 +1,6 @@
 use super::{
     api::{Api, Connections, Proxies, Rule, Summary},
-    events::{Action, Change, CoreProgress, Editor, Event, Page, Provider, Status},
+    events::{Action, Change, CoreProgress, Editor, Event, Page, Status},
     process::{CoreFiles, MixedPort, Process},
     proxy::Lease,
     streams::{Sample, Streams},
@@ -943,33 +943,10 @@ impl Service {
             {
                 self.emit(self.proxy_view(page).await?).await;
             }
-            Some(Page::Rules) => {
-                #[derive(serde::Deserialize)]
-                struct Response {
-                    rules: Vec<super::api::Rule>,
-                }
-                let rules: Response = api.get("/rules").await?;
-                self.emit(Event::Rules(Arc::new(rules.rules))).await;
-            }
+            Some(Page::Rules) => self.emit(Event::Rules(Arc::new(api.rules().await?))).await,
             Some(Page::Providers) => {
-                let mut providers = vec![];
-                for kind in ["proxies", "rules"] {
-                    let response: Value = api.get(&format!("/providers/{kind}")).await?;
-                    if let Some(map) = response["providers"].as_object() {
-                        for (name, p) in map {
-                            providers.push(Provider {
-                                name: name.clone(),
-                                kind: kind.into(),
-                                driver: string(p, "vehicleType").to_owned(),
-                                count: p["ruleCount"]
-                                    .as_u64()
-                                    .map_or_else(|| array(p, "proxies").len(), |n| n as usize),
-                                updated: string(p, "updatedAt").to_owned(),
-                            });
-                        }
-                    }
-                }
-                self.emit(Event::Providers(Arc::new(providers))).await;
+                self.emit(Event::Providers(Arc::new(api.providers(true).await?)))
+                    .await
             }
             _ => {}
         }
@@ -1598,13 +1575,7 @@ impl Service {
             Delay(names) => self.delay(names)?,
             Close(id) => self.api()?.close(id.as_deref()).await?,
             ToggleRule(i, disabled) => {
-                self.api()?
-                    .request(
-                        hyper::Method::PATCH,
-                        "/rules/disable",
-                        Some(json!({i.to_string():disabled})),
-                    )
-                    .await?;
+                self.api()?.toggle_rule(i, disabled).await?;
                 self.refresh_after_change("已更新规则").await;
             }
             UpdateProvider(kind, name) => {
@@ -1652,18 +1623,7 @@ impl Service {
                     matches!(kind.as_str(), "A" | "AAAA" | "CNAME" | "TXT"),
                     "记录类型无效"
                 );
-                let v: Value = self
-                    .api()?
-                    .get(&format!(
-                        "/dns/query?name={}&type={kind}",
-                        urlencoding::encode(host.trim())
-                    ))
-                    .await?;
-                let text = array(&v, "Answer")
-                    .iter()
-                    .map(|a| string(a, "data"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let text = self.api()?.dns_query(host.trim(), &kind).await?;
                 self.emit(Event::DnsResult(if text.is_empty() {
                     "未返回 DNS 记录".into()
                 } else {

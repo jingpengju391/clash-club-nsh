@@ -1,6 +1,7 @@
 //! Each request goes to the private socket of the process managed by this
 //! instance. No TCP controller, polling proxy or HTTP framework is required.
 mod preview;
+mod resources;
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::StreamExt;
 use http_body_util::{BodyExt, Full, Limited};
@@ -519,16 +520,6 @@ impl Api {
             ms.clamp(500, 20000)
         );
         Ok(self.get::<Delay>(&path).await?.delay)
-    }
-    pub async fn refresh_provider(&self, kind: &str, name: &str) -> Result<()> {
-        ensure!(matches!(kind, "rules" | "proxies"), "无效的提供者类型");
-        self.request(
-            Method::PUT,
-            &format!("/providers/{kind}/{}", urlencoding::encode(name)),
-            None,
-        )
-        .await?;
-        Ok(())
     }
     pub(super) async fn close_group(&self, group: &str) -> Result<()> {
         // Take a fresh snapshot. The UI cache may still have queued changes.
