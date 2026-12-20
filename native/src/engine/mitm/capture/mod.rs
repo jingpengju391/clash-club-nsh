@@ -1,11 +1,15 @@
 //! A separate, short-lived local HTTP proxy for a developer's own test
 //! service. Never enable recording on the user's normal proxy or TUN.
 use super::{Rpc, call};
-use crate::{config, engine::process::Inspector, storage};
+use crate::{
+    config,
+    engine::process::{Inspector, rpc::Subscription},
+    storage,
+};
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
-use std::{path::PathBuf, sync::Arc, time::Duration};
-use tokio::{net::TcpListener, sync::mpsc, task::JoinHandle, time::timeout};
+use std::{net::TcpListener, path::PathBuf, sync::Arc, time::Duration};
+use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
 use uuid::Uuid;
 
 mod report;
@@ -79,11 +83,25 @@ impl Drop for Recorder {
     }
 }
 
-async fn open(binary: PathBuf, target: u16) -> Result<(Inspector, u16)> {
+fn reserve(target: u16) -> Result<TcpListener> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    if listener.local_addr()?.port() == target {
+        return Ok(TcpListener::bind("127.0.0.1:0")?);
+    }
+    Ok(listener)
+}
+
+fn healthy(s: &serde_json::Value) -> bool {
+    s["state"] == "running" && config::array(s, "faults").is_empty()
+}
+
+async fn launch(
+    binary: PathBuf,
+    target: u16,
+    reserved: TcpListener,
+) -> Result<(Inspector, u16, Subscription)> {
     let isolated = Inspector::isolated(binary).await?;
-    let reserved = TcpListener::bind("127.0.0.1:0").await?;
     let port = reserved.local_addr()?.port();
-    ensure!(port != target, "测试端口冲突，请重试");
     let cfg = json!({
         "port":port,"allow-lan":false,"bind-address":"127.0.0.1",
         "log-level":"silent","find-process-mode":"off","mode":"rule",
@@ -113,7 +131,37 @@ async fn open(binary: PathBuf, target: u16) -> Result<(Inspector, u16)> {
     .await?;
     drop(reserved);
     call(rpc, "engine.start", json!({}), "无法启动本机测试端口").await?;
-    Ok((isolated, port))
+    let health = rpc
+        .subscribe("engine.state", json!({}))
+        .await
+        .map_err(|_| anyhow::anyhow!("无法核对测试端口状态"))?;
+    Ok((isolated, port, health))
+}
+
+async fn open(
+    binary: PathBuf,
+    target: u16,
+    mut reserved: TcpListener,
+) -> Result<(Inspector, u16, Subscription)> {
+    let mut can_retry = true;
+    loop {
+        let (isolated, port, health) = launch(binary.clone(), target, reserved).await?;
+        let state = &health.snapshot;
+        if healthy(state) {
+            return Ok((isolated, port, health));
+        }
+        // Concord takes a port number, not our listening socket. Another process
+        // can claim the port between releasing the reservation and engine.start.
+        let faults = config::array(state, "faults");
+        ensure!(
+            can_retry
+                && state["state"] == "running"
+                && matches!(faults, [f] if f["service"] == "http" && f["reason"] == "address_in_use"),
+            "测试监听未就绪，请重新启动会话"
+        );
+        can_retry = false;
+        reserved = reserve(target)?;
+    }
 }
 
 async fn serve(
@@ -125,15 +173,7 @@ async fn serve(
     ttl: Duration,
 ) -> Result<()> {
     let until = (chrono::Local::now() + ttl).format("%H:%M:%S").to_string();
-    let (isolated, port) = open(binary, target).await?;
-    let mut health = isolated
-        .rpc
-        .subscribe("engine.state", json!({}))
-        .await
-        .map_err(|_| anyhow::anyhow!("无法核对测试端口状态"))?;
-    let healthy =
-        |s: &serde_json::Value| s["state"] == "running" && config::array(s, "faults").is_empty();
-    ensure!(healthy(&health.snapshot), "测试监听未就绪，请重新启动会话");
+    let (isolated, port, mut health) = open(binary, target, reserve(target)?).await?;
     let mut report = Report::new(id, port, target, until);
     let rpc = &isolated.rpc;
     report

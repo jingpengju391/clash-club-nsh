@@ -1,7 +1,7 @@
 use super::*;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
+    net::{TcpListener, TcpStream},
 };
 
 async fn fetch(proxy: u16, target: u16) -> Result<Vec<u8>> {
@@ -148,4 +148,22 @@ async fn loopback_mitm_recorder_expires_without_queries() -> Result<()> {
     let first = rec.next().await.context("startup timeout")??;
     assert!(timeout(Duration::from_secs(4), rec.next()).await?.is_none());
     closed(first.port).await
+}
+
+#[tokio::test]
+#[ignore = "requires bundled Concord"]
+async fn loopback_mitm_retries_a_claimed_port_before_publishing_it() -> Result<()> {
+    let server = TcpListener::bind("127.0.0.1:0").await?;
+    let target = server.local_addr()?.port();
+    let occupied = reserve(target)?;
+    let first = occupied.local_addr()?.port();
+    let binary = config::core::binary(&storage::assets()?)?;
+    let (inspector, actual, health) = open(binary, target, occupied.try_clone()?).await?;
+    assert_ne!(actual, first);
+    assert!(healthy(&health.snapshot));
+    send(&server, actual, 201).await?;
+    drop(inspector);
+    closed(actual).await?;
+    assert!(TcpStream::connect(("127.0.0.1", first)).await.is_ok());
+    Ok(())
 }
