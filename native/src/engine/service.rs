@@ -603,13 +603,14 @@ impl Service {
         if !record && let Some(mut db) = self.usage.take() {
             let _ = db.flush(now());
         }
+        let details = self.page == Some(Page::Connections);
         if wanted
             && self.live.is_none()
             && let Some(client) = rpc.clone()
         {
             let start = async {
                 let db = if record { Some(self.recorder()?) } else { None };
-                super::live::Live::start(client, db).await
+                super::live::Live::start(client, db, details).await
             }
             .await;
             match start {
@@ -621,10 +622,13 @@ impl Service {
                 }
             }
         }
-        if self.page == Some(Page::Connections)
-            && let Some(live) = &mut self.live
+        if let Some(live) = &mut self.live
+            && let Err(error) = live.view(details).await
         {
-            live.dirty = true;
+            let _ = self.events.try_send(Event::RefreshFailed(
+                Page::Connections,
+                format!("恢复连接详情失败：{error}"),
+            ));
         }
         if let Some(p) = &self.process {
             self.streams.sync(
@@ -1884,7 +1888,7 @@ impl Service {
                         .filter(|r| r.supports("connection.watch"))
                     && self.catalog.app["enableTrafficLogger"] != true
                 {
-                    self.live = super::live::Live::start(rpc, None).await.ok();
+                    self.live = super::live::Live::start(rpc, None, false).await.ok();
                 }
                 let routes = self.live.as_ref().map(|live| {
                     if live.routes.receiver_count() == 0 {

@@ -178,9 +178,16 @@ impl<'a> Counters<'a> {
     }
 }
 
-struct Reading<'a> {
+// Concord supplies a timestamp in milliseconds. Keep it numeric until the
+// user actually opens a connection detail, including across counter batches.
+enum Start<'a> {
+    Millis(i64),
+    Text(&'a str),
+}
+
+pub(super) struct Reading<'a> {
     id: &'a str,
-    start: &'a str,
+    start: Start<'a>,
     upload: u64,
     download: u64,
     host: &'a str,
@@ -189,11 +196,37 @@ struct Reading<'a> {
     outbound: &'a str,
 }
 
+pub(super) struct Meter {
+    pub id: Box<str>,
+    pub start: i64,
+    pub upload: u64,
+    pub download: u64,
+    pub host: Box<str>,
+    pub process: Box<str>,
+    pub source: Box<str>,
+    pub outbound: Box<str>,
+}
+
+impl<'a> From<&'a Meter> for Reading<'a> {
+    fn from(c: &'a Meter) -> Self {
+        Self {
+            id: &c.id,
+            start: Start::Millis(c.start),
+            upload: c.upload,
+            download: c.download,
+            host: &c.host,
+            process: &c.process,
+            source: &c.source,
+            outbound: &c.outbound,
+        }
+    }
+}
+
 impl<'a> From<&'a Connection> for Reading<'a> {
     fn from(c: &'a Connection) -> Self {
         Self {
             id: &c.id,
-            start: &c.start,
+            start: Start::Text(&c.start),
             upload: c.upload,
             download: c.download,
             host: c.host(),
@@ -209,7 +242,7 @@ impl<'a> From<&'a MeterEntry<'_>> for Reading<'a> {
         let m = &c.metadata;
         Self {
             id: &c.id,
-            start: &c.start,
+            start: Start::Text(&c.start),
             upload: c.upload,
             download: c.download,
             host: if m.host.is_empty() {
@@ -232,7 +265,7 @@ pub struct Recorder {
     db: Database,
     since: i64,
     generation: u64,
-    previous: HashMap<String, (u64, u64, u64)>,
+    previous: HashMap<Box<str>, (u64, u64, u64)>,
     pending: hashbrown::HashMap<Key, Totals, std::hash::RandomState>,
     pub(super) detail: [u64; 2],
     last_cleanup: i64,
@@ -296,16 +329,23 @@ impl Recorder {
 
     pub(super) fn changed<'a>(
         &mut self,
-        rows: impl Iterator<Item = &'a Connection>,
-        closed: &[u64],
+        rows: impl Iterator<Item = Reading<'a>>,
+        closed: impl Iterator<Item = &'a str>,
         now: i64,
         full: bool,
     ) -> Result<()> {
-        self.aggregate(rows.map(Reading::from), now, full)?;
+        self.aggregate(rows, now, full)?;
         for id in closed {
-            self.previous.remove(&id.to_string());
+            self.previous.remove(id);
         }
+        self.trim_baselines();
         Ok(())
+    }
+
+    fn trim_baselines(&mut self) {
+        if self.previous.capacity() > 4096 && self.previous.len() * 4 < self.previous.capacity() {
+            self.previous.shrink_to_fit()
+        }
     }
 
     fn aggregate<'a>(
@@ -322,14 +362,13 @@ impl Recorder {
                 (c.upload.saturating_sub(up), c.download.saturating_sub(down))
             } else {
                 self.previous
-                    .insert(c.id.to_owned(), (c.upload, c.download, self.generation));
-                if chrono::DateTime::parse_from_rfc3339(c.start)
-                    .is_ok_and(|t| t.timestamp_millis() >= self.since)
-                {
-                    (c.upload, c.download)
-                } else {
-                    (0, 0)
-                }
+                    .insert(c.id.into(), (c.upload, c.download, self.generation));
+                let new = match c.start {
+                    Start::Millis(t) => t >= self.since,
+                    Start::Text(s) => chrono::DateTime::parse_from_rfc3339(s)
+                        .is_ok_and(|t| t.timestamp_millis() >= self.since),
+                };
+                if new { (c.upload, c.download) } else { (0, 0) }
             };
             if up == 0 && down == 0 {
                 continue;
@@ -362,9 +401,7 @@ impl Recorder {
         if full {
             self.previous
                 .retain(|_, (_, _, generation)| *generation == self.generation);
-        }
-        if self.previous.capacity() > 4096 && self.previous.len() * 4 < self.previous.capacity() {
-            self.previous.shrink_to_fit()
+            self.trim_baselines();
         }
         if self.pending.len() >= FLUSH_THRESHOLD || now - self.last_flush >= 5000 {
             self.flush(now)?;
@@ -373,6 +410,14 @@ impl Recorder {
     }
     pub fn flush(&mut self, now: i64) -> Result<()> {
         let cleanup = now - self.last_cleanup > HOUR;
+        // Release oversized buckets after a quiet interval. Reuse the table
+        // during sustained bursts that flush multiple times per interval.
+        if self.pending.is_empty()
+            && self.pending.capacity() > FLUSH_THRESHOLD
+            && now - self.last_flush >= 5000
+        {
+            self.pending = Default::default();
+        }
         if self.pending.is_empty() && !cleanup {
             return Ok(());
         }
@@ -459,6 +504,23 @@ fn bucket(t: i64, width: i64) -> i64 {
 mod tests {
     use super::*;
     use crate::engine::api::{Connection, Metadata};
+    #[test]
+    fn releases_burst_capacity_after_the_last_close_and_a_quiet_flush() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let t = chrono::Utc::now().timestamp_millis();
+        let mut db = Recorder::open(&tmp.path().join("traffic.db"), t)?;
+        db.previous.reserve(5000);
+        db.pending.reserve(5000);
+        db.previous.insert("last".into(), (1, 1, 0));
+        db.changed(std::iter::empty(), ["last"].into_iter(), t, false)?;
+        assert_eq!(db.previous.capacity(), 0);
+        db.flush(t)?;
+        assert!(db.pending.capacity() >= 5000);
+        db.flush(t + 5000)?;
+        assert_eq!(db.pending.capacity(), 0);
+        Ok(())
+    }
+
     #[test]
     fn compact_and_full_frames_share_totals_and_delta_history() -> Result<()> {
         let tmp = tempfile::tempdir()?;

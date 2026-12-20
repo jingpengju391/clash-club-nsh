@@ -356,7 +356,7 @@ mod tests {
         let rpc = core.api.ipc()?.clone();
         let streams = Streams::default();
         let (tx, mut rx) = mpsc::channel(8);
-        let mut live = Live::start(rpc.clone(), None).await?;
+        let mut live = Live::start(rpc.clone(), None, true).await?;
         let target = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let _pair = pair(port, &target).await?;
         tokio::time::timeout(Duration::from_secs(3), async {

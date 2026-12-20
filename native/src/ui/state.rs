@@ -454,6 +454,7 @@ impl State {
     pub fn receive(self, event: Event) {
         // A previous view may still have one snapshot in the service queue.
         let page = match &event {
+            Event::Connections(_) => Some(Page::Connections),
             Event::Routes(_) => Some(Page::Overview),
             Event::Proxies(_) => Some(Page::Proxies),
             Event::Rules(_) => Some(Page::Rules),
@@ -697,7 +698,7 @@ impl State {
             }
             Event::Connections(snapshot) => {
                 self.summary.set(Summary::from(snapshot.as_ref()));
-                if self.viewing(Page::Connections) && !self.paused.get_untracked() {
+                if !self.paused.get_untracked() {
                     self.connections.set(snapshot)
                 }
             }

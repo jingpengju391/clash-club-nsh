@@ -424,7 +424,7 @@ mod tests {
             anyhow::Ok(())
         };
         let client = async {
-            let mut live = Live::start(rpc.clone(), None).await?;
+            let mut live = Live::start(rpc.clone(), None, true).await?;
             assert!(live.next().await.is_err());
             assert!(live.resync(None).await.is_err());
             assert!(!live.connected());
