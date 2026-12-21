@@ -115,6 +115,23 @@ type ThemeService =
   | 'prime'
   | 'spotify'
   | 'tiktok'
+interface ThemeCounterOptions {
+  label?: string
+  tone?: ThemeTone
+  bg?: ThemeTone
+  bgAlpha?: number
+  border?: ThemeTone
+  radius?: number
+  padding?: number
+  glass?: ThemeGlassStyle
+  hoverAlpha?: number
+  showIcon?: boolean
+  showTotal?: boolean
+  showChart?: boolean
+  chartStyle?: ThemePlot
+  chartHeight?: number
+}
+
 interface ThemeServiceLayout {
   items?: readonly ThemeService[]
   limit?: number
@@ -122,9 +139,19 @@ interface ThemeServiceLayout {
   showIp?: boolean
   showRegion?: boolean
   showIcon?: boolean
+  showHeader?: boolean
+  showStatus?: boolean
+  title?: string
   gap?: number
   iconSize?: number
   fontSize?: number
+  cardBg?: ThemeTone
+  cardBgAlpha?: number
+  cardBorder?: ThemeTone
+  cardRadius?: number
+  cardPadding?: number
+  cardGlass?: ThemeGlassStyle
+  hoverAlpha?: number
 }
 type ThemeToken =
   | 'background'
@@ -238,7 +265,9 @@ interface ThemeUI {
   navOrder(): ThemeWidget
   banner(artwork: 'sunset', content: ThemeWidget): ThemeWidget
   counter(
-    key: 'download' | 'upload' | 'connections' | 'uploadCard' | 'downloadCard' | 'connectionsInline'
+    key:
+      'download' | 'upload' | 'connections' | 'uploadCard' | 'downloadCard' | 'connectionsInline',
+    options?: ThemeCounterOptions
   ): ThemeWidget
   text(text: string, tone?: ThemeTone, size?: number, bold?: boolean): ThemeWidget
   value(key: ThemeMetric, tone?: ThemeTone, size?: number, bold?: boolean): ThemeWidget

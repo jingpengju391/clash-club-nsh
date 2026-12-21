@@ -5,7 +5,7 @@ defineTheme({
   id: 'example.system',
   name: '系统原生',
   author: 'Clash Club',
-  version: '1.5.0',
+  version: '1.5.1',
   systemAccent: true,
   windowBackdrop: 'window',
   fullBleed: true,
@@ -144,9 +144,31 @@ defineTheme({
     )
     const kpis = ui.row(
       { gap: 12, align: 'stretch' },
-      ui.card({ ...glassCard, grow: true }, ui.counter('downloadCard')),
-      ui.card({ ...glassCard, grow: true }, ui.counter('uploadCard')),
-      ui.card({ ...glassCard, grow: true }, ui.counter('connections'), ui.metric('memory'))
+      ui.counter('downloadCard', {
+        glass: 'regular',
+        bg: 'surface',
+        bgAlpha: 0.16,
+        border: 'border',
+        radius: 12,
+        padding: 14,
+        chartHeight: 42,
+        hoverAlpha: 0.14
+      }),
+      ui.counter('uploadCard', {
+        glass: 'regular',
+        bg: 'surface',
+        bgAlpha: 0.16,
+        border: 'border',
+        radius: 12,
+        padding: 14,
+        chartHeight: 42,
+        hoverAlpha: 0.14
+      }),
+      ui.card(
+        { ...glassCard, grow: true },
+        ui.counter('connections', { hoverAlpha: 0 }),
+        ui.metric('memory')
+      )
     )
     const liveChart = ui.stack(
       { gap: 10 },
@@ -199,7 +221,14 @@ defineTheme({
           columns: compact ? 2 : 3,
           showIp: !compact,
           showRegion: true,
-          gap: 10
+          gap: 10,
+          cardGlass: 'regular',
+          cardBg: 'surface',
+          cardBgAlpha: 0.16,
+          cardBorder: 'border',
+          cardRadius: 12,
+          cardPadding: 12,
+          hoverAlpha: 0.14
         })
       )
     ]

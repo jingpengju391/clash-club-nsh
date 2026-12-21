@@ -50,7 +50,23 @@ globalThis.compileTheme = function (source, defaultSettings) {
       return { type: 'section', title, expanded: Boolean(expanded), children: items.flat() }
     },
     banner: (artwork, content) => ({ type: 'banner', artwork, content }),
-    counter: (key) => ({ type: 'counter', key }),
+    counter: (key, options) => {
+      if (options !== undefined) {
+        if (!options || typeof options !== 'object' || Array.isArray(options)) {
+          throw new Error('counter 选项需要是对象')
+        }
+        const { chartStyle, ...rest } = options
+        return {
+          type: 'counter',
+          key,
+          options: {
+            ...rest,
+            ...(chartStyle !== undefined ? { chartStyle: api.plot(chartStyle) } : {})
+          }
+        }
+      }
+      return { type: 'counter', key }
+    },
     text: (text, tone = 'ink', size = 14, bold = false) => ({
       type: 'text',
       text,

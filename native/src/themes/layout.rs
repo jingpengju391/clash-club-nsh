@@ -467,6 +467,56 @@ pub struct BoxStyle {
     pub glass_tint: Option<Tone>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct CounterOptions {
+    pub label: Option<String>,
+    pub tone: Option<Tone>,
+    pub bg: Option<Tone>,
+    pub bg_alpha: Option<f32>,
+    pub border: Option<Tone>,
+    pub radius: Option<u8>,
+    pub padding: Option<u8>,
+    pub glass: Option<GlassStyle>,
+    pub hover_alpha: Option<f32>,
+    pub show_icon: Option<bool>,
+    pub show_total: Option<bool>,
+    pub show_chart: Option<bool>,
+    pub chart_style: Option<Plot>,
+    pub chart_height: Option<u16>,
+}
+
+impl CounterOptions {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.label.as_deref().is_none_or(|s| valid_label(s, 32)),
+            "计数器标题限 1–32 字"
+        );
+        ensure!(
+            self.bg_alpha
+                .is_none_or(|a| a.is_finite() && (0.0..=1.0).contains(&a)),
+            "计数器背景透明度范围 0–1"
+        );
+        ensure!(
+            self.hover_alpha
+                .is_none_or(|a| a.is_finite() && (0.0..=1.0).contains(&a)),
+            "悬停透明度范围 0–1"
+        );
+        ensure!(
+            self.radius.is_none_or(|n| n <= 32) && self.padding.is_none_or(|n| n <= 32),
+            "计数器圆角与内边距最多 32"
+        );
+        ensure!(
+            self.chart_height.is_none_or(|h| (20..=160).contains(&h)),
+            "计数器图表高度范围 20–160"
+        );
+        if let Some(chart) = &self.chart_style {
+            chart.validate()?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct ServiceLayout {
@@ -477,9 +527,29 @@ pub struct ServiceLayout {
     pub show_ip: bool,
     pub show_region: bool,
     pub show_icon: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_header: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_status: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub gap: Option<u8>,
     pub icon_size: Option<u8>,
     pub font_size: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_bg: Option<Tone>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_bg_alpha: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_border: Option<Tone>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_radius: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_padding: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_glass: Option<GlassStyle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hover_alpha: Option<f32>,
 }
 
 impl Default for ServiceLayout {
@@ -491,9 +561,19 @@ impl Default for ServiceLayout {
             show_ip: true,
             show_region: true,
             show_icon: true,
+            show_header: None,
+            show_status: None,
+            title: None,
             gap: None,
             icon_size: None,
             font_size: None,
+            card_bg: None,
+            card_bg_alpha: None,
+            card_border: None,
+            card_radius: None,
+            card_padding: None,
+            card_glass: None,
+            hover_alpha: None,
         }
     }
 }
@@ -536,6 +616,22 @@ impl ServiceLayout {
         ensure!(
             self.font_size.is_none_or(|n| (10..=24).contains(&n)),
             "服务字号范围 10–24"
+        );
+        ensure!(
+            self.title.as_deref().is_none_or(|s| valid_label(s, 40)),
+            "服务标题限 1–40 字"
+        );
+        ensure!(
+            self.card_bg_alpha
+                .is_none_or(|a| a.is_finite() && (0.0..=1.0).contains(&a))
+                && self
+                    .hover_alpha
+                    .is_none_or(|a| a.is_finite() && (0.0..=1.0).contains(&a)),
+            "服务卡片透明度范围 0–1"
+        );
+        ensure!(
+            self.card_radius.is_none_or(|n| n <= 32) && self.card_padding.is_none_or(|n| n <= 32),
+            "服务卡片圆角与内边距最多 32"
         );
         Ok(())
     }
@@ -585,6 +681,8 @@ pub enum Widget {
     },
     Counter {
         key: Counter,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        options: Option<Box<CounterOptions>>,
     },
     Chart {
         style: Option<Plot>,
@@ -664,6 +762,7 @@ impl Widget {
                     | Counter::ConnectionsInline
                     | Counter::DownloadCard
                     | Counter::UploadCard,
+                ..
             }
             | Self::Slot {
                 name: Slot::Traffic | Slot::Status,
@@ -794,9 +893,18 @@ impl Check {
             Widget::Value { size, .. } => ensure!((10..=96).contains(size), "字号范围 10–96"),
             Widget::Counter {
                 key: Counter::DownloadCard | Counter::UploadCard,
+                options,
             } => {
+                if let Some(opts) = options {
+                    opts.validate()?;
+                }
                 self.charts += 1;
                 ensure!(self.charts <= 3, "每个布局最多 3 个图表");
+            }
+            Widget::Counter { options, .. } => {
+                if let Some(opts) = options {
+                    opts.validate()?;
+                }
             }
             Widget::Chart { height, style, .. } => {
                 if let Some(style) = style {
@@ -876,7 +984,6 @@ impl Check {
             Widget::Page => self.pages += 1,
             Widget::Metric { .. }
             | Widget::Preview { .. }
-            | Widget::Counter { .. }
             | Widget::Link { .. }
             | Widget::Spacer => {}
         }

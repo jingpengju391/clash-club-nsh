@@ -91,7 +91,10 @@ defineTheme({
   - Note: Each slot name can appear **at most once** per layout (including across `ui.when` branches).
 - Conditional & Live Data:
   - `ui.when(condition, yes, no)` where `condition` is `'running' | 'configured' | 'dark' | 'systemProxy' | 'tun' | 'setting:<key>'`.
-  - `ui.counter('download' | 'upload' | 'connections' | 'downloadCard' | 'uploadCard' | 'connectionsInline')`
+  - `ui.counter('download' | 'upload' | 'connections' | 'downloadCard' | 'uploadCard' | 'connectionsInline', options?)`
+    - `options`: `{ label?, tone?, bg?, bgAlpha?, border?, radius?, padding?, glass?, hoverAlpha?, showIcon?, showTotal?, showChart?, chartStyle?, chartHeight? }`
+  - `ui.slot('services', options)`
+    - `options`: `{ items?, limit?, columns?, showIp?, showRegion?, showIcon?, showHeader?, showStatus?, title?, gap?, iconSize?, fontSize?, cardBg?, cardBgAlpha?, cardBorder?, cardRadius?, cardPadding?, cardGlass?, hoverAlpha? }`
   - `ui.metric(key)`, `ui.value(key, tone?, size?, bold?)`, `ui.text(text, tone?, size?, bold?)`, `ui.chart(style?, height?, stretch?)`, `ui.spacer()`, `ui.page()`.
 
 ## Validation Limits

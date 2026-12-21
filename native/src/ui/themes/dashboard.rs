@@ -233,7 +233,7 @@ fn typography(value: impl IntoReactive<SharedString>, color: Tone, size: u8, bol
 pub(super) fn widget(s: State, item: &Widget) -> View {
     match item {
         Widget::Banner { artwork, content } => displays::banner(s, *artwork, widget(s, content)),
-        Widget::Counter { key } => displays::counter(s, *key),
+        Widget::Counter { key, options } => displays::counter(s, *key, options.as_deref()),
         Widget::Card {
             children, style, ..
         }

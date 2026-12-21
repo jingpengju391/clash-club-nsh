@@ -188,7 +188,14 @@ fn switch(s: State, page: Page, title: &'static str, path: &'static str) -> View
         .items_center()
         .h(|| px((window().height.0 * 0.054).clamp(33., 55.)))
         .gap(px(12.))
-        .hover(|v| v.bg(surface().map(|c| c.alpha(0.56))))
+        .hover(move |v| {
+            let fill = if s.themes.window_backdrop().is_some() {
+                tint().map(|c| c.alpha(0.14))
+            } else {
+                surface().map(|c| c.alpha(0.56))
+            };
+            v.bg(fill)
+        })
         .child(icon(path, 21., ink()))
         .child(
             label(title)
@@ -219,8 +226,26 @@ pub(super) fn network(s: State) -> View {
         ))
 }
 
-pub(super) fn counter(s: State, key: Counter) -> View {
-    let (name, path, page) = match key {
+fn hover_fill(s: State, alpha: Option<f32>, classic: AdaptiveColor) -> AdaptiveColor {
+    if let Some(a) = alpha {
+        if a <= 0.0 {
+            AdaptiveColor::TRANSPARENT
+        } else {
+            tint().map(move |c| c.alpha(a))
+        }
+    } else if s.themes.window_backdrop().is_some() {
+        tint().map(|c| c.alpha(0.14))
+    } else {
+        classic
+    }
+}
+
+pub(super) fn counter(
+    s: State,
+    key: Counter,
+    options: Option<&crate::themes::CounterOptions>,
+) -> View {
+    let (default_name, path, page) = match key {
         Counter::Download | Counter::DownloadCard => {
             ("下载", "M12 3v18M4 13l8 8 8-8", Page::Traffic)
         }
@@ -229,6 +254,12 @@ pub(super) fn counter(s: State, key: Counter) -> View {
             ("连接", Page::Connections.path(), Page::Connections)
         }
     };
+    let name = options
+        .and_then(|o| o.label.as_deref())
+        .unwrap_or(default_name)
+        .to_owned();
+    let show_icon = options.and_then(|o| o.show_icon).unwrap_or(true);
+    let hover_alpha = options.and_then(|o| o.hover_alpha);
     let action = control(format!("查看{name}详情"), move || s.goto(page));
     let is_card = matches!(key, Counter::UploadCard | Counter::DownloadCard);
     let value = computed(move || {
@@ -247,15 +278,21 @@ pub(super) fn counter(s: State, key: Counter) -> View {
         (n.to_owned(), unit.to_owned())
     });
     if key == Counter::ConnectionsInline {
+        let tone_color = options
+            .and_then(|o| o.tone)
+            .map(super::dashboard::tone)
+            .unwrap_or_else(accent);
         return action
             .flex_row()
             .items_center()
             .h(px(28.))
             .gap(px(4.))
-            .hover(|v| v.bg(hover()))
-            .child(icon(path, 15., accent()))
-            .child(label(move || value.with(|(n, _)| format!("{n} 个连接"))).text_color(accent()))
-            .child(icon("M9 5l7 7-7 7", 14., accent()));
+            .rounded(px(7.))
+            .px(px(6.))
+            .hover(move |v| v.bg(hover_fill(s, hover_alpha, hover())))
+            .children(show_icon.then(|| icon(path, 15., tone_color)))
+            .child(label(move || value.with(|(n, _)| format!("{n} 个连接"))).text_color(tone_color))
+            .child(icon("M9 5l7 7-7 7", 14., tone_color));
     }
     let action = action.flex_1().min_w(px(0.));
     let number = row()
@@ -290,75 +327,128 @@ pub(super) fn counter(s: State, key: Counter) -> View {
                 }),
         );
     if !is_card {
+        let icon_color = options
+            .and_then(|o| o.tone)
+            .map(super::dashboard::tone)
+            .unwrap_or_else(ink);
         return action
             .gap(px(4.))
-            .hover(|v| v.bg(surface()))
+            .rounded(px(options.and_then(|o| o.radius).unwrap_or(8) as f32))
+            .hover(move |v| v.bg(hover_fill(s, hover_alpha, surface())))
             .child(
                 row()
                     .gap(px(9.))
-                    .child(icon(path, 20., ink()))
+                    .children(show_icon.then(|| icon(path, 20., icon_color)))
                     .child(heading(name).text_size(|| scaled(0.015, 16., 24.))),
             )
             .child(number.min_h(|| scaled(0.046, 36., 74.)));
     }
     let uploading = key == Counter::UploadCard;
-    let (chart, color) = if uploading {
-        (Plot::UploadArea, upload())
+    let default_chart = if uploading {
+        Plot::UploadArea
     } else {
-        (Plot::Area, selected_edge())
+        Plot::Area
     };
-    let padding = || scaled(0.018, 15., 28.);
-    action
-        .bg(surface())
-        .rounded(|| scaled(0.021, 18., 30.))
-        .overflow_hidden()
-        .hover(|v| v.bg(hover()))
+    let chart = options
+        .and_then(|o| o.chart_style.clone())
+        .unwrap_or(default_chart);
+    let color = options
+        .and_then(|o| o.tone)
+        .map(super::dashboard::tone)
+        .unwrap_or_else(|| if uploading { upload() } else { selected_edge() });
+    let show_total = options.and_then(|o| o.show_total).unwrap_or(true);
+    let show_chart = options.and_then(|o| o.show_chart).unwrap_or(true);
+    let custom_styled = options.is_some_and(|o| {
+        o.glass.is_some()
+            || o.bg.is_some()
+            || o.border.is_some()
+            || o.radius.is_some()
+            || o.padding.is_some()
+    });
+    let mut card_view = action;
+    if let Some(glass) = options.and_then(|o| o.glass) {
+        card_view = card_view
+            .glass_effect(glass.to_nsh())
+            .backdrop_blur(px(14.));
+    }
+    if let Some(bg) = options.and_then(|o| o.bg) {
+        let base = super::dashboard::tone(bg);
+        card_view = if let Some(alpha) = options.and_then(|o| o.bg_alpha) {
+            card_view.bg(base.map(move |c| c.alpha(alpha)))
+        } else {
+            card_view.bg(base)
+        };
+    } else if !custom_styled {
+        card_view = card_view.bg(surface());
+    }
+    if let Some(b) = options.and_then(|o| o.border) {
+        card_view = card_view.border_1().border_color(super::dashboard::tone(b));
+    }
+    if let Some(r) = options.and_then(|o| o.radius) {
+        card_view = card_view.rounded(px(r as f32));
+    } else {
+        card_view = card_view.rounded(|| scaled(0.021, 18., 30.));
+    }
+    let custom_pad = options.and_then(|o| o.padding);
+    let chart_h = options.and_then(|o| o.chart_height).unwrap_or(44);
+    let mut header = view()
+        .px(move || custom_pad.map_or_else(|| scaled(0.018, 15., 28.), |p| px(p as f32)))
+        .pt(move || custom_pad.map_or_else(|| scaled(0.018, 15., 28.), |p| px(p as f32)))
+        .gap(px(5.))
         .child(
-            view()
-                .px(padding)
-                .pt(padding)
-                .gap(px(5.))
+            row()
+                .justify_between()
+                .min_h(|| scaled(0.038, 34., 59.))
                 .child(
                     row()
-                        .justify_between()
-                        .min_h(|| scaled(0.038, 34., 59.))
+                        .gap(px(7.))
+                        .flex_shrink_0()
+                        .children(show_icon.then(|| icon(path, 18., color)))
                         .child(
-                            row()
-                                .gap(px(7.))
-                                .flex_shrink_0()
-                                .child(icon(path, 18., color))
-                                .child(
-                                    heading(name)
-                                        .text_color(muted())
-                                        .text_size(|| scaled(0.014, 14., 20.)),
-                                ),
-                        )
-                        .child(number),
+                            heading(name)
+                                .text_color(muted())
+                                .text_size(|| scaled(0.014, 14., 20.)),
+                        ),
                 )
-                .child(
-                    secondary(move || {
-                        if !s.running() {
-                            return "本次累计 —".to_owned();
-                        }
-                        let total = s.summary.with(|v| {
-                            if uploading {
-                                v.upload_total
-                            } else {
-                                v.download_total
-                            }
-                        });
-                        format!("本次累计 {}", bytes(total))
-                    })
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_size(|| scaled(0.012, 12., 17.))
-                    .truncate(),
-                ),
-        )
-        .child(
+                .child(number),
+        );
+    if show_total {
+        header = header.child(
+            secondary(move || {
+                if !s.running() {
+                    return "本次累计 —".to_owned();
+                }
+                let total = s.summary.with(|v| {
+                    if uploading {
+                        v.upload_total
+                    } else {
+                        v.download_total
+                    }
+                });
+                format!("本次累计 {}", bytes(total))
+            })
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(|| scaled(0.012, 12., 17.))
+            .truncate(),
+        );
+    }
+    if !show_chart {
+        header =
+            header.pb(move || custom_pad.map_or_else(|| scaled(0.018, 15., 28.), |p| px(p as f32)));
+    }
+    let card_view = card_view
+        .overflow_hidden()
+        .hover(move |v| v.bg(hover_fill(s, hover_alpha, hover())))
+        .child(header);
+    if show_chart {
+        card_view.child(
             plot::live(chart, move || overview::history(s))
                 .flex_1()
-                .min_h(px(44.)),
+                .min_h(px(chart_h as f32)),
         )
+    } else {
+        card_view
+    }
 }
 
 pub(super) fn quota(s: State) -> View {
@@ -378,7 +468,7 @@ pub(super) fn quota(s: State) -> View {
             "尚未选择订阅".to_owned(),
         ));
         let mut profile = control("订阅管理", move || s.goto(Page::Profiles))
-            .hover(|v| v.bg(surface()))
+            .hover(move |v| v.bg(hover_fill(s, None, surface())))
             .px(px(9.))
             .gap(px(12.))
             .child(

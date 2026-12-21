@@ -509,7 +509,14 @@ pub(super) fn exit(s: State) -> View {
         .flex_row()
         .items_center()
         .gap(px(6.))
-        .hover(|v| v.bg(surface().map(|c| c.alpha(0.56))))
+        .hover(move |v| {
+            let fill = if s.themes.window_backdrop().is_some() {
+                tint().map(|c| c.alpha(0.14))
+            } else {
+                surface().map(|c| c.alpha(0.56))
+            };
+            v.bg(fill)
+        })
         .child(
             view()
                 .min_w(px(0.))
@@ -628,10 +635,25 @@ impl Row {
     }
 }
 
+fn hover_fill(s: State, alpha: Option<f32>, classic: AdaptiveColor) -> AdaptiveColor {
+    if let Some(a) = alpha {
+        if a <= 0.0 {
+            AdaptiveColor::TRANSPARENT
+        } else {
+            tint().map(move |c| c.alpha(a))
+        }
+    } else if s.themes.window_backdrop().is_some() {
+        tint().map(|c| c.alpha(0.14))
+    } else {
+        classic
+    }
+}
+
 fn tile(s: State, target: Target, layout: &ServiceLayout) -> View {
     let data = computed(move || Row::read(s, target));
     let name = target.name();
     let (show_ip, show_region) = (layout.show_ip, layout.show_region);
+    let show_status = layout.show_status.unwrap_or(true);
     let font = layout.font_size;
     let mut title = row().gap(px(5.));
     if layout.show_icon {
@@ -641,20 +663,46 @@ fn tile(s: State, target: Target, layout: &ServiceLayout) -> View {
                 .size(move || size.map_or_else(|| scaled(0.016, 17., 24.), |n| px(n as f32))),
         );
     }
-    let tile = control(format!("查看 {name} 服务状态"), move || {
+    let mut tile = control(format!("查看 {name} 服务状态"), move || {
         s.open_services()
     })
     .min_w(px(0.))
     .flex_1()
     .justify_center()
-    .px(|| scaled(0.01, 8., 16.))
     .gap(|| scaled(0.005, 4., 8.))
-    .min_h(px(48.))
-    .bg(surface())
-    .hover(|v| v.bg(hover()))
-    .child(
-        title
-            .child(
+    .min_h(px(48.));
+    if let Some(pad) = layout.card_padding {
+        tile = tile.p(px(pad as f32));
+    } else {
+        tile = tile.px(|| scaled(0.01, 8., 16.));
+    }
+    if let Some(r) = layout.card_radius {
+        tile = tile.rounded(px(r as f32));
+    }
+    if let Some(glass) = layout.card_glass {
+        tile = tile
+            .glass_effect(glass.to_nsh())
+            .backdrop_blur(px(14.))
+            .overflow_hidden();
+    }
+    if let Some(bg) = layout.card_bg {
+        let base = super::dashboard::tone(bg);
+        tile = if let Some(alpha) = layout.card_bg_alpha {
+            tile.bg(base.map(move |c| c.alpha(alpha)))
+        } else {
+            tile.bg(base)
+        };
+    } else if layout.card_glass.is_none() {
+        tile = tile.bg(surface());
+    }
+    if let Some(b) = layout.card_border {
+        tile = tile.border_1().border_color(super::dashboard::tone(b));
+    }
+    let hover_alpha = layout.hover_alpha;
+    let tile = tile
+        .hover(move |v| v.bg(hover_fill(s, hover_alpha, hover())))
+        .child({
+            let mut row_view = title.child(
                 heading(name)
                     .text_size(move || {
                         font.map_or_else(|| scaled(0.0125, 13., 19.), |n| px(n as f32))
@@ -662,16 +710,19 @@ fn tile(s: State, target: Target, layout: &ServiceLayout) -> View {
                     .min_w(px(0.))
                     .flex_1()
                     .truncate(),
-            )
-            .child(
-                label(move || data.with(|v| v.status))
-                    .text_color(move || data.with(Row::color))
-                    .transition_colors()
-                    .text_size(move || {
-                        font.map_or_else(|| scaled(0.011, 11., 16.), |n| px(n as f32))
-                    }),
-            ),
-    );
+            );
+            if show_status {
+                row_view = row_view.child(
+                    label(move || data.with(|v| v.status))
+                        .text_color(move || data.with(Row::color))
+                        .transition_colors()
+                        .text_size(move || {
+                            font.map_or_else(|| scaled(0.011, 11., 16.), |n| px(n as f32))
+                        }),
+                );
+            }
+            row_view
+        });
     if !show_ip && !show_region {
         return tile;
     }
@@ -699,28 +750,35 @@ fn service_order(s: State, layout: &ServiceLayout) -> Vec<Target> {
 pub(super) fn card(s: State, layout: &ServiceLayout) -> View {
     let gap = layout.gap;
     let spacing = move || gap.map_or_else(|| scaled(0.007, 7., 12.), |n| px(n as f32));
-    let block = view().min_w(px(0.)).flex_grow(1.).gap(spacing).child(
-        row()
-            .gap(px(6.))
-            .child(heading("服务状态").text_size(|| scaled(0.014, 14., 21.)))
-            .child(spacer())
-            .child(
-                icon_button("重新检测服务", REFRESH_ICON, muted(), move || {
-                    s.check_services(true)
-                })
-                .disabled(move || cannot_refresh(s)),
-            )
-            .child(
-                control("查看全部服务", move || s.open_services())
-                    .flex_row()
-                    .items_center()
-                    .gap(px(3.))
-                    .h(px(28.))
-                    .hover(|v| v.bg(hover()))
-                    .child(label("全部").text_color(accent()))
-                    .child(icon("M9 5l7 7-7 7", 14., accent())),
-            ),
-    );
+    let mut block = view().min_w(px(0.)).flex_grow(1.).gap(spacing);
+    if layout.show_header.unwrap_or(true) {
+        let heading_text = layout.title.as_deref().unwrap_or("服务状态").to_owned();
+        let hover_alpha = layout.hover_alpha;
+        block = block.child(
+            row()
+                .gap(px(6.))
+                .child(heading(heading_text).text_size(|| scaled(0.014, 14., 21.)))
+                .child(spacer())
+                .child(
+                    icon_button("重新检测服务", REFRESH_ICON, muted(), move || {
+                        s.check_services(true)
+                    })
+                    .disabled(move || cannot_refresh(s)),
+                )
+                .child(
+                    control("查看全部服务", move || s.open_services())
+                        .flex_row()
+                        .items_center()
+                        .gap(px(3.))
+                        .h(px(28.))
+                        .rounded(px(7.))
+                        .px(px(6.))
+                        .hover(move |v| v.bg(hover_fill(s, hover_alpha, hover())))
+                        .child(label("全部").text_color(accent()))
+                        .child(icon("M9 5l7 7-7 7", 14., accent())),
+                ),
+        );
+    }
     let count = layout.visible_count();
     let columns = usize::from(layout.columns).min(count);
     let layout = layout.clone();
