@@ -59,6 +59,14 @@ impl Selection {
         self.current(|p| p.full_bleed)
     }
 
+    pub fn window_backdrop(self) -> Option<nsh_core::desktop::Backdrop> {
+        self.current(|p| {
+            p.window_backdrop
+                .filter(|b| *b != crate::themes::WindowBackdrop::None)
+                .map(|b| b.to_desktop())
+        })
+    }
+
     pub fn needs_routes(self) -> bool {
         self.current(|p| {
             p.layouts.as_ref().is_some_and(|layout| {
@@ -136,7 +144,10 @@ impl Selection {
 
 pub(super) fn bind(s: State) {
     effect(move || {
-        let (palette, radius) = s.themes.current(Palette::for_plugin);
+        let system_accent = nsh_core::element::accent_color();
+        let (palette, radius) = s
+            .themes
+            .current(|plugin| Palette::for_plugin_with_accent(plugin, system_accent));
         if !s.needs_routes() {
             s.route_selection.set(None);
             s.routes.set(None);
@@ -408,6 +419,7 @@ fn tile(s: State, plugin: &Plugin, library: &Store, example: Option<Example>) ->
             Example::Sunset => "全景概览 · 功能卡片 · 导航排序",
             Example::Tidal => "顶部导航 · 分栏概览",
             Example::Pulse => "图标侧栏 · 右侧控制台",
+            Example::System => "系统强调色 · 原生毛玻璃侧栏",
         }
         .to_owned()
     } else {

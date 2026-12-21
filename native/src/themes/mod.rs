@@ -33,6 +33,7 @@ pub enum Example {
     Sunset,
     Tidal,
     Pulse,
+    System,
 }
 
 impl Example {
@@ -41,6 +42,7 @@ impl Example {
             Self::Sunset => "sunset.theme.js",
             Self::Tidal => "tidal.theme.js",
             Self::Pulse => "pulse.theme.js",
+            Self::System => "system.theme.js",
         }
     }
     fn source(self) -> &'static str {
@@ -48,6 +50,7 @@ impl Example {
             Self::Sunset => include_str!("../../themes/sunset.theme.js"),
             Self::Tidal => include_str!("../../themes/tidal.theme.js"),
             Self::Pulse => include_str!("../../themes/pulse.theme.js"),
+            Self::System => include_str!("../../themes/system.theme.js"),
         }
     }
 }
@@ -56,14 +59,19 @@ impl Example {
 // User-provided scripts are never scanned, imported or run automatically.
 pub(crate) static EXAMPLES: std::sync::LazyLock<Vec<(Example, Plugin)>> =
     std::sync::LazyLock::new(|| {
-        [Example::Sunset, Example::Tidal, Example::Pulse]
-            .into_iter()
-            .filter_map(|example| {
-                compiler::compile(example.source())
-                    .ok()
-                    .map(|plugin| (example, plugin))
-            })
-            .collect()
+        [
+            Example::Sunset,
+            Example::Tidal,
+            Example::Pulse,
+            Example::System,
+        ]
+        .into_iter()
+        .filter_map(|example| {
+            compiler::compile(example.source())
+                .ok()
+                .map(|plugin| (example, plugin))
+        })
+        .collect()
     });
 
 fn bundled_sunset() -> Option<&'static Plugin> {
@@ -179,6 +187,10 @@ pub struct Plugin {
     pub full_bleed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dashboard_scroll: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub system_accent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_backdrop: Option<WindowBackdrop>,
     #[serde(default)]
     pub shell: Option<Responsive<Frame>>,
     #[serde(default)]
@@ -408,6 +420,14 @@ impl Plugin {
             }
         }
         if let Some(shell) = &self.shell {
+            for frame in [&shell.wide, &shell.compact] {
+                ensure!(
+                    frame
+                        .top_bg_alpha
+                        .is_none_or(|a| a.is_finite() && (0.0..=1.0).contains(&a)),
+                    "顶部栏背景透明度范围 0–1"
+                );
+            }
             for frame in [&shell.compact, &shell.wide] {
                 frame.validate(self)?;
             }

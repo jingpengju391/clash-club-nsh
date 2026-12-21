@@ -632,7 +632,13 @@ pub(crate) fn shell(s: State) -> View {
 }
 
 fn styled_shell(s: State) -> View {
-    view().size_full().bg(style::canvas()).text_color(ink())
+    let root = view().size_full().text_color(ink());
+    let root = if s.themes.window_backdrop().is_some() {
+        root
+    } else {
+        root.bg(style::canvas())
+    };
+    root
         .child(when(move||s.offline.get(), move||{
             view().size_full().items_center().justify_center().gap_3()
                 .child(card().w(px(500.)).child(heading("无法打开工作目录"))

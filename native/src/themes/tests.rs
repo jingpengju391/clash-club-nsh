@@ -237,7 +237,7 @@ fn theme_context_is_bounded_and_does_not_expose_host_apis() -> Result<()> {
 #[test]
 fn bundled_examples_use_the_same_contract_as_external_scripts() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    assert_eq!(EXAMPLES.len(), 3);
+    assert_eq!(EXAMPLES.len(), 4);
     for (example, expected) in EXAMPLES.iter() {
         let file = dir.path().join(example.filename());
         export_example(*example, &file)?;
@@ -795,5 +795,32 @@ fn settings_page_can_filter_reorder_and_link_without_receiving_values() -> Resul
     ] {
         assert!(compiler::compile(&source(script)).is_err(), "{script}");
     }
+    Ok(())
+}
+
+#[test]
+fn system_native_theme_and_backdrop_options_validate_and_round_trip() -> Result<()> {
+    let system = compiler::compile(Example::System.source())?;
+    assert_eq!(system.id, "example.system");
+    assert!(system.system_accent);
+    assert_eq!(system.window_backdrop, Some(WindowBackdrop::Window));
+    let shell = system.shell.as_ref().expect("system theme has shell");
+    assert_eq!(shell.wide.top_backdrop, Some(BackdropMaterial::Titlebar));
+    assert_eq!(shell.wide.top_bg_alpha, Some(0.65));
+
+    let dir = tempfile::tempdir()?;
+    let store = Store::default().select(&system);
+    store.save(dir.path())?;
+    assert_eq!(Store::load(dir.path())?, store);
+
+    let invalid_alpha = Example::System
+        .source()
+        .replace("bgAlpha: 0.42", "bgAlpha: 1.5");
+    assert!(compiler::compile(&invalid_alpha).is_err());
+
+    let invalid_top_alpha = Example::System
+        .source()
+        .replace("topBgAlpha: 0.65", "topBgAlpha: -0.1");
+    assert!(compiler::compile(&invalid_top_alpha).is_err());
     Ok(())
 }

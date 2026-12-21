@@ -173,8 +173,27 @@ interface ThemePen {
 interface ThemeWidget {
   readonly __widget: unique symbol
 }
+type ThemeWindowBackdrop = 'none' | 'window' | 'sidebar' | 'popover' | 'hud'
+type ThemeBackdropMaterial =
+  | 'titlebar'
+  | 'selection'
+  | 'menu'
+  | 'popover'
+  | 'sidebar'
+  | 'headerView'
+  | 'sheet'
+  | 'windowBackground'
+  | 'hudWindow'
+  | 'fullScreenUI'
+  | 'toolTip'
+  | 'contentBackground'
+  | 'underWindowBackground'
+  | 'underPageBackground'
+type ThemeBackdropBlending = 'withinWindow' | 'behindWindow'
+type ThemeGlassStyle = 'regular' | 'clear' | 'regularInteractive'
 interface ThemeBox {
   bg?: ThemeTone
+  bgAlpha?: number
   border?: ThemeTone
   radius?: number
   padding?: number
@@ -185,6 +204,10 @@ interface ThemeBox {
   grow?: boolean
   align?: 'start' | 'center' | 'end' | 'stretch'
   justify?: 'start' | 'center' | 'end' | 'between'
+  backdrop?: ThemeBackdropMaterial
+  backdropBlending?: ThemeBackdropBlending
+  glass?: ThemeGlassStyle
+  glassTint?: ThemeTone
 }
 interface ThemeGroup<Style extends ThemeBox = ThemeBox> {
   (...children: ThemeWidget[]): ThemeWidget
@@ -245,6 +268,8 @@ declare function defineTheme(plugin: {
   chart?: ThemePlot
   fullBleed?: boolean
   dashboardScroll?: boolean
+  systemAccent?: boolean
+  windowBackdrop?: ThemeWindowBackdrop
   settingsPage?(items: ThemeSettingsItem[]): ThemeSettingsItem[]
   settings?: Record<string, { label: string; default: boolean }>
   pages?: Record<
@@ -263,6 +288,9 @@ declare function defineTheme(plugin: {
   }
   shell?(context: ThemeContext): {
     top?: ThemeWidget[]
+    topBackdrop?: ThemeBackdropMaterial
+    topGlass?: ThemeGlassStyle
+    topBgAlpha?: number
     body: ThemeWidget
     pages?: Partial<Record<Exclude<ThemePage, 'themes'>, ThemeWidget>>
   }

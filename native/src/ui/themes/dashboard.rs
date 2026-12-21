@@ -150,8 +150,28 @@ fn metric(s: State, key: Reading) -> View {
 }
 
 fn container(mut v: View, props: &BoxStyle) -> View {
+    if let Some(material) = props.backdrop {
+        let mut backdrop = nsh_core::MacOsBackdrop::default();
+        backdrop.material = material.to_macos();
+        backdrop.blending = props.backdrop_blending.unwrap_or_default().to_macos();
+        backdrop.state = nsh_core::MacOsBackdropState::FollowsWindowActiveState;
+        v = v
+            .macos_backdrop(Some(backdrop))
+            .windows_backdrop(Some(nsh_core::WindowsBackdrop::default()));
+    }
+    if let Some(glass) = props.glass {
+        v = v.glass_effect(glass.to_nsh());
+        if let Some(tint) = props.glass_tint {
+            v = v.glass_tint_color(Some(tone(tint)));
+        }
+    }
     if let Some(bg) = props.bg {
-        v = v.bg(tone(bg));
+        let color = tone(bg);
+        v = if let Some(alpha) = props.bg_alpha {
+            v.bg(color.map(|c| c.alpha(alpha)))
+        } else {
+            v.bg(color)
+        };
     }
     if let Some(color) = props.border {
         v = v.border_1().border_color(tone(color));

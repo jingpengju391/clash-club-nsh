@@ -15,15 +15,41 @@ pub(in crate::ui) fn workspace(s: State) -> Option<View> {
     let order = computed(move || s.themes.preferences.with(|p| p.order.clone()));
     // The app keeps its own drag region, command palette, and escape
     // route back to the store even if a plugin mis-sizes its body.
-    let top = row()
+    let top_backdrop = frames.wide.top_backdrop;
+    let top_glass = frames.wide.top_glass;
+    let top_bg_alpha = frames.wide.top_bg_alpha.or_else(|| {
+        (top_backdrop.is_some() || top_glass.is_some() || s.themes.window_backdrop().is_some())
+            .then_some(0.72)
+    });
+    let mut top = row()
         .window_drag(true)
         .h(px(TITLE_BAR_HEIGHT))
         .flex_shrink_0()
         .pl(title_bar_padding)
         .pr(px(15.))
-        .bg(surface())
+        .bg(move || {
+            let color = surface();
+            if let Some(alpha) = top_bg_alpha {
+                color.map(|c| c.alpha(alpha))
+            } else {
+                color
+            }
+        })
         .border_b_1()
-        .border_color(border())
+        .border_color(border());
+    if let Some(material) = top_backdrop {
+        let mut backdrop = nsh_core::MacOsBackdrop::default();
+        backdrop.material = material.to_macos();
+        backdrop.blending = nsh_core::MacOsBackdropBlending::BehindWindow;
+        backdrop.state = nsh_core::MacOsBackdropState::FollowsWindowActiveState;
+        top = top
+            .macos_backdrop(Some(backdrop))
+            .windows_backdrop(Some(nsh_core::WindowsBackdrop::default()));
+    }
+    if let Some(glass) = top_glass {
+        top = top.glass_effect(glass.to_nsh());
+    }
+    let top = top
         .child(dynamic(move || {
             let frame = nav.at(small.get());
             let order = order.get();

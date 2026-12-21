@@ -107,6 +107,13 @@ fn window(state: ui::State) -> impl IntoElement {
             } else {
                 WindowLevel::Normal
             });
+            if let Some(backdrop) = state.window_backdrop() {
+                active.backdrop = Some(backdrop);
+                active.transparent = Some(true);
+            } else {
+                active.backdrop = Some(nsh_core::desktop::Backdrop::None);
+                active.transparent = Some(false);
+            }
             active
         })
         .open(move || state.open.get())

@@ -137,6 +137,10 @@ pub(super) fn live<T: 'static>(value: T) -> Signal<T> {
 }
 
 impl State {
+    pub fn window_backdrop(self) -> Option<nsh_core::desktop::Backdrop> {
+        self.themes.window_backdrop()
+    }
+
     pub fn new() -> Self {
         Self {
             client: stored(None),

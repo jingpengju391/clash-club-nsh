@@ -30,6 +30,13 @@ pub(super) fn legible(fg: AdaptiveColor, bg: AdaptiveColor, minimum: f32) -> Ada
 
 impl Palette {
     pub(super) fn for_plugin(plugin: &Plugin) -> (Self, f32) {
+        Self::for_plugin_with_accent(plugin, None)
+    }
+
+    pub(super) fn for_plugin_with_accent(
+        plugin: &Plugin,
+        system_accent: Option<AdaptiveColor>,
+    ) -> (Self, f32) {
         let base = Self::classic();
         if plugin.id == BUILTINS[0].id {
             return (base, 12.);
@@ -58,7 +65,12 @@ impl Palette {
         let background = solid(theme.background);
         let surface = solid(explicit("card", background));
         let ink = legible(theme.foreground, surface, 5.);
-        let primary = legible(theme.primary, surface, 3.);
+        let accent_source = if plugin.system_accent {
+            system_accent.unwrap_or(theme.primary)
+        } else {
+            theme.primary
+        };
+        let primary = legible(accent_source, surface, 3.);
         let tint = explicit("accent", mix(surface, primary, 0.13));
         let rail = solid(explicit("sidebar", mix(surface, ink, 0.04)));
         let rail_ink = legible(explicit("sidebar-foreground", ink), rail, 7.);
@@ -95,7 +107,7 @@ impl Palette {
             rail_inset: mix(rail, rail_ink, 0.075),
             rail_line: explicit("sidebar-border", mix(rail, rail_ink, 0.18)),
             rail_accent: legible(
-                explicit("sidebar-primary", theme.primary),
+                explicit("sidebar-primary", accent_source),
                 rail_selected,
                 4.5,
             ),

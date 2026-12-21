@@ -27,6 +27,8 @@ pub(crate) static BUILTINS: LazyLock<Vec<Plugin>> = LazyLock::new(|| {
         layouts: None,
         full_bleed: false,
         dashboard_scroll: None,
+        system_accent: false,
+        window_backdrop: None,
         shell: None,
         nodes: None,
         pages: Default::default(),

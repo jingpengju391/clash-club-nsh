@@ -17,11 +17,126 @@ impl<T> Responsive<T> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WindowBackdrop {
+    #[default]
+    None,
+    Window,
+    Sidebar,
+    Popover,
+    Hud,
+}
+
+impl WindowBackdrop {
+    pub fn to_desktop(self) -> nsh_core::desktop::Backdrop {
+        use nsh_core::desktop::Backdrop;
+        match self {
+            Self::None => Backdrop::None,
+            Self::Window => Backdrop::Window,
+            Self::Sidebar => Backdrop::Sidebar,
+            Self::Popover => Backdrop::Popover,
+            Self::Hud => Backdrop::Hud,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BackdropMaterial {
+    Titlebar,
+    Selection,
+    Menu,
+    Popover,
+    Sidebar,
+    HeaderView,
+    Sheet,
+    WindowBackground,
+    HudWindow,
+    #[serde(rename = "fullScreenUI")]
+    FullScreenUI,
+    ToolTip,
+    ContentBackground,
+    UnderWindowBackground,
+    UnderPageBackground,
+}
+
+impl BackdropMaterial {
+    pub fn to_macos(self) -> nsh_core::MacOsBackdropMaterial {
+        use nsh_core::MacOsBackdropMaterial as M;
+        match self {
+            Self::Titlebar => M::Titlebar,
+            Self::Selection => M::Selection,
+            Self::Menu => M::Menu,
+            Self::Popover => M::Popover,
+            Self::Sidebar => M::Sidebar,
+            Self::HeaderView => M::HeaderView,
+            Self::Sheet => M::Sheet,
+            Self::WindowBackground => M::WindowBackground,
+            Self::HudWindow => M::HudWindow,
+            Self::FullScreenUI => M::FullScreenUI,
+            Self::ToolTip => M::ToolTip,
+            Self::ContentBackground => M::ContentBackground,
+            Self::UnderWindowBackground => M::UnderWindowBackground,
+            Self::UnderPageBackground => M::UnderPageBackground,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BackdropBlending {
+    WithinWindow,
+    #[default]
+    BehindWindow,
+}
+
+impl BackdropBlending {
+    pub fn to_macos(self) -> nsh_core::MacOsBackdropBlending {
+        match self {
+            Self::WithinWindow => nsh_core::MacOsBackdropBlending::WithinWindow,
+            Self::BehindWindow => nsh_core::MacOsBackdropBlending::BehindWindow,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GlassStyle {
+    Regular,
+    Clear,
+    RegularInteractive,
+}
+
+impl GlassStyle {
+    pub fn to_nsh(self) -> nsh_core::Glass {
+        match self {
+            Self::Regular => nsh_core::GlassEffect::Regular.into(),
+            Self::Clear => nsh_core::GlassEffect::Clear.into(),
+            Self::RegularInteractive => nsh_core::GlassEffect::Regular.interactive(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Frame {
     #[serde(default)]
     pub top: Vec<Widget>,
+    #[serde(
+        default,
+        rename = "topBackdrop",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub top_backdrop: Option<BackdropMaterial>,
+    #[serde(default, rename = "topGlass", skip_serializing_if = "Option::is_none")]
+    pub top_glass: Option<GlassStyle>,
+    #[serde(
+        default,
+        rename = "topBgAlpha",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub top_bg_alpha: Option<f32>,
     pub body: Widget,
     #[serde(default)]
     pub pages: BTreeMap<Page, Widget>,
@@ -315,10 +430,12 @@ pub enum Justify {
     Between,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BoxStyle {
     pub bg: Option<Tone>,
+    #[serde(rename = "bgAlpha", skip_serializing_if = "Option::is_none")]
+    pub bg_alpha: Option<f32>,
     pub border: Option<Tone>,
     pub radius: Option<u8>,
     pub padding: Option<u8>,
@@ -330,6 +447,14 @@ pub struct BoxStyle {
     pub grow: bool,
     pub align: Option<Align>,
     pub justify: Option<Justify>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backdrop: Option<BackdropMaterial>,
+    #[serde(rename = "backdropBlending", skip_serializing_if = "Option::is_none")]
+    pub backdrop_blending: Option<BackdropBlending>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub glass: Option<GlassStyle>,
+    #[serde(rename = "glassTint", skip_serializing_if = "Option::is_none")]
+    pub glass_tint: Option<Tone>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -619,6 +744,12 @@ impl Check {
                         && style.width.is_none_or(|n| (1..=640).contains(&n))
                         && style.height.is_none_or(|n| (1..=480).contains(&n)),
                     "间距与圆角最多 64，固定宽度 1–640，高度 1–480"
+                );
+                ensure!(
+                    style
+                        .bg_alpha
+                        .is_none_or(|a| a.is_finite() && (0.0..=1.0).contains(&a)),
+                    "背景透明度范围 0–1"
                 );
                 let parent_linked = self.linked;
                 self.linked |= matches!(widget, Widget::Card { to: Some(_), .. });
