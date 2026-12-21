@@ -161,23 +161,14 @@ fn pending(s: State) -> bool {
     s.feedback.has(|i| matches!(i, feedback::Intent::Theme))
 }
 
-fn choose_skill_file(s: State) {
+fn copy_skill(s: State) {
     spawn(async move {
-        let filter = FileFilter::new("Markdown 文档", ["md"]);
-        let path = pick_save_path(
-            SaveDialog::new()
-                .title("保存 AI 主题开发 Skill")
-                .file_name("SKILL.md")
-                .filter(filter),
-        )
-        .await;
-        match path {
-            Ok(Some(path)) => {
-                s.notice.set(None);
-                s.send(Action::ExportThemeSkill(path));
+        match set_clipboard_text(crate::themes::SKILL_DOC.to_owned()).await {
+            ClipboardWrite::Failed => s.error("无法写入系统剪贴板".into()),
+            ClipboardWrite::Requested => s.notify("已请求复制 AI 主题 Skill"),
+            ClipboardWrite::Written => {
+                s.notify("已复制 AI 主题 Skill 到剪贴板，可直接发给 AI 使用")
             }
-            Ok(None) => {}
-            Err(e) => s.error(e),
         }
     });
 }
@@ -557,10 +548,7 @@ pub(super) fn page(s: State) -> View {
                 .gap(px(8.))
                 .child(settings::appearance(s))
                 .child(spacer())
-                .child(
-                    button("导出 AI Skill", move || choose_skill_file(s))
-                        .disabled(move || pending(s)),
-                )
+                .child(button("复制 AI Skill", move || copy_skill(s)))
                 .child(
                     button("热重载", move || {
                         s.notice.set(None);
