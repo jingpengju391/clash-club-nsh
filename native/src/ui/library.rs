@@ -1,9 +1,6 @@
 mod preview;
 use super::*;
-use crate::{
-    config::{aggregate::is_aggregate, rule_edits::NEW_OVERRIDE},
-    storage,
-};
+use crate::{config::aggregate::is_aggregate, storage};
 use nsh_core::file_dialog::{OpenDialog, SaveDialog};
 pub(super) use preview::Preview;
 use std::path::PathBuf;
@@ -635,12 +632,7 @@ pub(super) fn library(s: State, kind: Kind) -> View {
                         .flex_wrap()
                         .child(secondary("订阅规则保存位置"));
                     if bound.is_empty() {
-                        line = line.child(label("订阅独立规则")).child(button(
-                            "保存为覆写",
-                            move || {
-                                bind_rules(s, profile.clone(), NEW_OVERRIDE.into());
-                            },
-                        ));
+                        line = line.child(secondary("添加规则时自动创建覆写"));
                     } else if let Ok(item) = c.item(Kind::Override, &bound) {
                         line = line.child(label(string(item, "name").to_owned()));
                     }

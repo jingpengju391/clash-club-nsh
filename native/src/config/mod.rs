@@ -218,9 +218,14 @@ impl Catalog {
             {
                 changes.insert(CONTROL_FILE.into(), Some(yaml(&c.control)?));
             }
+            let mut draft = c.draft();
+            draft.migrate_subscription_rules(ws)?;
+            draft.save_indices(&c)?;
+            changes.extend(draft.changes);
             if !changes.is_empty() {
                 ws.stage(&changes)?.commit()?;
             }
+            c = draft.catalog;
         }
         Ok(c)
     }

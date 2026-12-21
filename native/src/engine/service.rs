@@ -2305,8 +2305,9 @@ impl Service {
         Ok(())
     }
 
-    async fn restore(&mut self, draft: Draft) -> Result<()> {
+    async fn restore(&mut self, mut draft: Draft) -> Result<()> {
         ensure!(self.updating.is_empty(), "请等待订阅下载完成");
+        draft.migrate_subscription_rules(&self.ws)?;
         draft.compile(&self.ws)?;
         let saved = backup::export(&self.ws, &self.catalog)?;
         storage::atomic_write(

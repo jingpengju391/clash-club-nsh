@@ -67,6 +67,24 @@ impl Draft {
             .unwrap_or_else(|| EMPTY.into()))
     }
 
+    pub(crate) fn migrate_subscription_rules(&mut self, ws: &Workspace) -> Result<()> {
+        let profiles: Vec<_> = self
+            .catalog
+            .items(Kind::Profile)
+            .iter()
+            .filter(|item| string(item, "ruleOverride").is_empty())
+            .map(|item| string(item, "id").to_owned())
+            .collect();
+        for profile in profiles {
+            if let Some(text) = self.subscription_rule_source(ws, &profile)?
+                && !empty_edits(&document(&text)?)
+            {
+                self.save_subscription_rules(ws, &profile, Some(text), None)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn save_subscription_rules(
         &mut self,
         ws: &Workspace,
@@ -76,6 +94,11 @@ impl Draft {
     ) -> Result<()> {
         let previous = binding(&self.catalog, profile);
         let target = destination.as_deref().unwrap_or(&previous);
+        let target = if profile != "default" && target.is_empty() {
+            NEW_OVERRIDE
+        } else {
+            target
+        };
         let text = match text {
             Some(text) => text,
             None => self.subscription_rule_text(ws, profile)?,
@@ -83,13 +106,6 @@ impl Draft {
         let edits = document(&text)?;
         if target.is_empty() {
             self.edit(&Document::Rules(profile.into()), text)?;
-            if !previous.is_empty() {
-                self.catalog
-                    .item_mut(Kind::Profile, profile)?
-                    .as_object_mut()
-                    .unwrap()
-                    .shift_remove("ruleOverride");
-            }
             return Ok(());
         }
 
@@ -395,7 +411,55 @@ mod tests {
     use crate::config::{backup, local::Form};
 
     #[test]
-    fn subscription_rules_bind_share_and_unbind_without_changing_rule_order() -> Result<()> {
+    fn subscription_rules_migrate_on_startup_and_create_on_first_save() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ws = Workspace::open(dir.path().into())?;
+        let old = Catalog::load(&ws)?;
+        let mut d = old.draft();
+        let a = d.add(
+            Kind::Profile,
+            json!({"name":"Legacy"}),
+            "rules: ['MATCH,DIRECT']".into(),
+        )?;
+        let b = d.add(
+            Kind::Profile,
+            json!({"name":"New"}),
+            "rules: ['MATCH,DIRECT']".into(),
+        )?;
+        let rules = "prepend: ['DOMAIN,local,TAILSCALE']";
+        d.edit(&Document::Rules(a.clone()), rules.into())?;
+        let expected = d.compile(&ws)?["rules"].clone();
+        d.save_indices(&old)?;
+        ws.stage(&d.changes)?.commit()?;
+        let migrated = Catalog::load_for_service(&ws)?;
+        let id = binding(&migrated, &a);
+        assert!(!id.is_empty());
+        assert!(binding(&migrated, &b).is_empty());
+        assert_eq!(migrated.draft().compile(&ws)?["rules"], expected);
+        assert_eq!(
+            document(&migrated.read(&ws, &Document::Rules(a.clone()))?)?,
+            document(rules)?
+        );
+        assert_eq!(binding(&Catalog::load_for_service(&ws)?, &a), id);
+        assert_eq!(
+            Catalog::load_for_service(&ws)?.items(Kind::Override).len(),
+            1
+        );
+
+        let mut d = migrated.draft();
+        d.save_subscription_rules(&ws, &b, Some(rules.into()), None)?;
+        let new = binding(&d.catalog, &b);
+        assert!(!new.is_empty());
+        assert_ne!(id, new);
+        assert_eq!(
+            embedded(&override_source(&d, &ws, &new)?)?,
+            document(rules)?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn subscription_rules_bind_share_and_rebind_without_changing_rule_order() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let ws = Workspace::open(dir.path().into())?;
         let old = Catalog::load(&ws)?;
@@ -440,12 +504,6 @@ mod tests {
         d.save_subscription_rules(&ws, &b, Some(updated.into()), None)?;
         assert_eq!(
             document(&d.subscription_rule_text(&ws, &a)?)?,
-            document(updated)?
-        );
-        d.save_subscription_rules(&ws, &b, None, Some(String::new()))?;
-        assert!(binding(&d.catalog, &b).is_empty());
-        assert_eq!(
-            document(&d.subscription_rule_text(&ws, &b)?)?,
             document(updated)?
         );
         assert_eq!(

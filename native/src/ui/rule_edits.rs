@@ -754,7 +754,6 @@ pub(super) fn panel(s: State, book: Arc<Book>, global: bool) -> View {
                     "绑定覆写",
                     move || {
                         let mut choices = vec![
-                            SelectItem::new("@local", "订阅独立规则"),
                             SelectItem::new(crate::config::rule_edits::NEW_OVERRIDE, "新建覆写"),
                         ];
                         if let Some(c) = s.config() {
@@ -769,9 +768,9 @@ pub(super) fn panel(s: State, book: Arc<Book>, global: bool) -> View {
                     },
                     move || {
                         let id = editor.binding.get();
-                        if id.is_empty() { "@local".into() } else { id }
+                        if id.is_empty() { crate::config::rule_edits::NEW_OVERRIDE.into() } else { id }
                     },
-                    move |id| editor.binding.set(if id == "@local" { String::new() } else { id }),
+                    move |id| editor.binding.set(id),
                 ).flex_1())
                 .child(secondary("保存后规则随 YAML 覆写共享")),
         ))
@@ -783,7 +782,7 @@ pub(super) fn panel(s: State, book: Arc<Book>, global: bool) -> View {
             } else if !editor.binding.with(String::is_empty) {
                 "规则由绑定同一覆写的订阅共享。列表包含全局规则，切换绑定将在保存后生效。"
             } else {
-                "仅应用到所选订阅。列表已包含全局规则，保存时会一并提交两个范围的修改。"
+                "首次保存时自动创建覆写。列表已包含全局规则，保存时会一并提交两个范围的修改。"
             }
         }))
         .child(dynamic(move || {
