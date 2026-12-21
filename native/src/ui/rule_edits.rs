@@ -383,11 +383,12 @@ impl Editor {
             return;
         }
         self.state.messages().set(None);
-        if self.code.get_untracked() && !self.global.get_untracked() {
-            if let Err(e) = self.sync_full() {
-                self.state.error(e.to_string());
-                return;
-            }
+        if self.code.get_untracked()
+            && !self.global.get_untracked()
+            && let Err(e) = self.sync_full()
+        {
+            self.state.error(e.to_string());
+            return;
         }
         if !code {
             match self.preview(global) {
