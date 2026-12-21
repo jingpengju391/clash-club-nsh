@@ -626,6 +626,7 @@ fn add(s: State, kind: Kind, compact: Signal<bool>) -> View {
                         move || !profile,
                         move || {
                             row()
+                                .flex_1()
                                 .child(chip(
                                     "YAML",
                                     move || !script.get(),
@@ -636,12 +637,8 @@ fn add(s: State, kind: Kind, compact: Signal<bool>) -> View {
                                     move || script.get(),
                                     move || script.set(true),
                                 ))
-                                .child(secondary("全局覆写"))
-                                .child(toggle(
-                                    "全局覆写",
-                                    move || s.global.get(),
-                                    move || s.global.update(|v| *v = !*v),
-                                ))
+                                .child(spacer())
+                                .child(button("添加 WireGuard", move || s.wg()).test_id("add-wg"))
                         },
                     )),
             )

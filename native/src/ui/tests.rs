@@ -3806,11 +3806,9 @@ fn override_application_and_global_switch_share_one_scope() -> Result<(), String
     app.press("label:应用")?;
     app.wait_for("label:已应用")?;
     app.press("role:switch[全局]")?;
-    app.wait_for("text:已开启")?;
     app.wait_for("label:已应用")?;
     assert!(!app.screen().enabled("label:已应用")?);
     app.press("role:switch[全局]")?;
-    app.wait_for("text:已关闭")?;
     app.wait_for("label:已应用")?;
     assert!(app.screen().enabled("label:已应用")?);
     app.press("label:已应用")?;

@@ -293,9 +293,8 @@ fn entry(
         let attached = profile.is_some_and(|p| array(p, "override").iter().any(|v| v == &id));
         let key = id.clone();
         actions = actions
-            .child(secondary("全局"))
             .child(
-                toggle(
+                labeled_toggle(
                     "全局",
                     move || global,
                     move || {
@@ -627,29 +626,6 @@ pub(super) fn library(s: State, kind: Kind) -> View {
                 )
             })
     };
-    let toolbar = if profiles {
-        row()
-            .gap(px(8.))
-            .child(
-                button("新建聚合", move || {
-                    s.panel.set(Some(Panel::Aggregate(None)))
-                })
-                .min_h(px(35.)),
-            )
-            .child(
-                disclosure(
-                    "导入与备份",
-                    move || backups.get(),
-                    move || backups.update(|v| *v = !*v),
-                )
-                .min_h(px(35.)),
-            )
-    } else {
-        row()
-            .gap(px(7.))
-            .child(primary_button("添加覆写", move || s.add(kind)))
-            .child(button("添加 WireGuard", move || s.wg()).test_id("add-wg"))
-    };
     let what = if profiles { "订阅" } else { "覆写" };
     let entries = view()
         .flex_1()
@@ -673,22 +649,85 @@ pub(super) fn library(s: State, kind: Kind) -> View {
                 );
             }
             let q = s.filter.get().trim().to_lowercase();
-            let rows: Vec<_> = items
-                .iter()
-                .enumerate()
-                .filter(|(_, item)| activity::matches_filter(&q, string(item, "name")))
-                .map(|(i, _)| entry(s, &c, kind, i, expanded, &profile))
-                .collect();
-            if rows.is_empty() {
+            if profiles {
+                let rows: Vec<_> = items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, item)| activity::matches_filter(&q, string(item, "name")))
+                    .map(|(i, _)| entry(s, &c, kind, i, expanded, &profile))
+                    .collect();
+                if rows.is_empty() {
+                    return activity::clear_filter(s, what);
+                }
+                return stack().gap(px(10.)).children(rows);
+            }
+            let profile_item = c.item(Kind::Profile, &profile).ok();
+            let mut enabled = Vec::new();
+            let mut disabled = Vec::new();
+            for (i, item) in items.iter().enumerate() {
+                if !activity::matches_filter(&q, string(item, "name")) {
+                    continue;
+                }
+                let id = string(item, "id");
+                let active = item["global"] == true
+                    || profile_item.is_some_and(|p| array(p, "override").iter().any(|v| v == id));
+                let card = entry(s, &c, kind, i, expanded, &profile);
+                if active {
+                    enabled.push(card);
+                } else {
+                    disabled.push(card);
+                }
+            }
+            if enabled.is_empty() && disabled.is_empty() {
                 return activity::clear_filter(s, what);
             }
-            stack().gap(px(10.)).children(rows)
+            if enabled.is_empty() || disabled.is_empty() {
+                let rows = if enabled.is_empty() {
+                    disabled
+                } else {
+                    enabled
+                };
+                return stack().gap(px(10.)).children(rows);
+            }
+            stack()
+                .gap(px(10.))
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .child(secondary("已启用"))
+                        .child(divider().flex_1()),
+                )
+                .children(enabled)
+                .child(
+                    row()
+                        .pt(px(4.))
+                        .gap(px(8.))
+                        .child(secondary("未启用"))
+                        .child(divider().flex_1()),
+                )
+                .children(disabled)
         })));
     view()
         .flex_1()
         .min_h(px(0.))
         .gap_3()
         .child(if profiles {
+            let toolbar = row()
+                .gap(px(8.))
+                .child(
+                    button("新建聚合", move || {
+                        s.panel.set(Some(Panel::Aggregate(None)))
+                    })
+                    .min_h(px(35.)),
+                )
+                .child(
+                    disclosure(
+                        "导入与备份",
+                        move || backups.get(),
+                        move || backups.update(|v| *v = !*v),
+                    )
+                    .min_h(px(35.)),
+                );
             view()
                 .gap(px(0.))
                 .child(
@@ -785,13 +824,20 @@ pub(super) fn library(s: State, kind: Kind) -> View {
             // The theme can replace the first frame before NSH mounts the
             // select. Bind it only once its host has survived layout.
             let mounted = signal(false);
-            let management = row()
-                .child(secondary("管理订阅"))
+            row()
+                .gap(px(8.))
+                .child(primary_button("添加覆写", move || s.add(kind)).flex_shrink_0())
+                .child(
+                    activity::search(s, "搜索覆写名称", false)
+                        .flex_1()
+                        .min_w(px(140.)),
+                )
+                .child(secondary("管理订阅").flex_shrink_0())
                 .child(
                     view()
                         .h(px(38.))
                         .flex_1()
-                        .min_w(px(0.))
+                        .min_w(px(140.))
                         .on_layout(move |_: &Bounds<Points>| mounted.set(true))
                         .child(when(
                             move || mounted.get(),
@@ -805,12 +851,8 @@ pub(super) fn library(s: State, kind: Kind) -> View {
                             },
                         )),
                 )
-                .child(button("全局规则", move || open(true)))
-                .child(button("订阅规则", move || open(false)));
-            view()
-                .gap_3()
-                .child(management)
-                .child(toolbar.child(activity::search(s, "搜索覆写名称", false)))
+                .child(button("全局规则", move || open(true)).flex_shrink_0())
+                .child(button("订阅规则", move || open(false)).flex_shrink_0())
         })
         .child(if profiles {
             row()
