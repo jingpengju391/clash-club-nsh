@@ -250,6 +250,8 @@ mod tests {
         ]});
         let target = Status::parse(&connected).peers[0].target.clone();
         let network = json!({"network":"tailscale"});
+        let challenge = "http://headscale.test:33425/register/example";
+        let ready = json!({"state":"needsLogin","login":{"state":"ready","url":challenge}});
         let server = async move {
             for (method, params, answer) in [
                 (
@@ -258,6 +260,8 @@ mod tests {
                     json!({"state":"needsLogin","login":{"state":"failed"}}),
                 ),
                 ("mesh.login", network.clone(), json!({})),
+                ("mesh.status", network.clone(), ready.clone()),
+                ("mesh.status", network.clone(), ready),
                 ("mesh.status", network.clone(), connected.clone()),
                 (
                     "mesh.ping",
@@ -292,6 +296,12 @@ mod tests {
         };
         let client = async {
             Request::Login.run(&rpc).await?;
+            assert!(
+                matches!(Request::OpenLogin.run(&rpc).await?, Event::MeshLogin { url, copy: false } if url == challenge)
+            );
+            assert!(
+                matches!(Request::CopyLogin.run(&rpc).await?, Event::MeshLogin { url, copy: true } if url == challenge)
+            );
             assert!(
                 matches!(Request::Ping(target.clone()).run(&rpc).await?,Event::Notice(text) if text.contains("1.50 ms"))
             );

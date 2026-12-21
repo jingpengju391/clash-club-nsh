@@ -238,7 +238,10 @@ pub enum Event {
     ProfilePreview(u64, String),
     Detail(String, String),
     Mesh(super::mesh::Status),
-    MeshLogin(String),
+    MeshLogin {
+        url: String,
+        copy: bool,
+    },
     MeshTargets(u64, Arc<[crate::config::mesh::Target]>),
     MitmModules(Arc<super::mitm::Modules>),
     ReviewScript(super::mitm::Review),

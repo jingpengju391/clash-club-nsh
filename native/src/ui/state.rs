@@ -679,16 +679,36 @@ impl State {
                     self.panel.set(Some(Panel::MeshProxy(revision, targets)));
                 }
             }
-            Event::MeshLogin(raw) => {
+            Event::MeshLogin { url: raw, copy } => {
                 if self.viewing(Page::TailscaleStatus)
                     && self.running()
                     && self.panel.with_untracked(Option::is_none)
                 {
-                    let Some(url) = self
+                    let trusted = self
                         .config()
-                        .and_then(|c| crate::engine::mesh::login_url(&raw, &c.control))
-                    else {
-                        self.error("登录地址不属于可信的 HTTPS 控制服务器".into());
+                        .and_then(|c| crate::engine::mesh::login_url(&raw, &c.control));
+                    if copy {
+                        let Some(url) = crate::engine::mesh::parse_login_url(&raw) else {
+                            self.error("登录链接不是有效的 HTTP 或 HTTPS 地址".into());
+                            return;
+                        };
+                        spawn(async move {
+                            use nsh_core::element::ClipboardWrite;
+                            match set_clipboard_text(url.to_string()).await {
+                                ClipboardWrite::Written if trusted.is_none() => {
+                                    self.notify("已复制登录链接，请核对控制服务器地址")
+                                }
+                                ClipboardWrite::Written => self.notify("已复制登录链接"),
+                                ClipboardWrite::Requested => {
+                                    self.notify("已请求系统复制，请核对控制服务器地址")
+                                }
+                                ClipboardWrite::Failed => self.error("无法写入系统剪贴板".into()),
+                            }
+                        });
+                        return;
+                    }
+                    let Some(url) = trusted else {
+                        self.error("登录地址不属于已配置的控制服务器，可复制链接后核对地址".into());
                         return;
                     };
                     spawn(async move {

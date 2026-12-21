@@ -139,23 +139,32 @@ pub enum Request {
     Refresh,
     Login,
     OpenLogin,
+    CopyLogin,
     Logout,
     Ping(Target),
     SetExit(Option<Target>),
 }
 
-pub(crate) fn login_url(url: &str, control: &Value) -> Option<String> {
+pub(crate) fn parse_login_url(url: &str) -> Option<url::Url> {
     let url = url::Url::parse(url).ok()?;
-    if url.scheme() != "https"
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.has_host()
         || !url.username().is_empty()
         || url.password().is_some()
         || url.as_str().len() > 4096
     {
         return None;
     }
+    Some(url)
+}
+
+pub(crate) fn login_url(url: &str, control: &Value) -> Option<String> {
+    let url = parse_login_url(url)?;
     let server = string(&control["mesh"]["tailscale"], "control-url");
     let allowed = if server.is_empty() {
-        url.host_str() == Some("login.tailscale.com") && url.port().is_none()
+        url.scheme() == "https"
+            && url.host_str() == Some("login.tailscale.com")
+            && url.port().is_none()
     } else {
         url::Url::parse(server).is_ok_and(|s| s.origin() == url.origin())
     };
@@ -193,12 +202,15 @@ impl Request {
         let status = Status::parse(&raw);
         let message = match self {
             Self::Refresh => return Ok(Event::Mesh(status)),
-            Self::OpenLogin => {
+            Self::OpenLogin | Self::CopyLogin => {
                 ensure!(
                     status.state == "needsLogin" && status.login == "ready",
                     "登录状态已变化，请刷新后重试"
                 );
-                return Ok(Event::MeshLogin(string(&raw["login"], "url").to_owned()));
+                return Ok(Event::MeshLogin {
+                    url: string(&raw["login"], "url").to_owned(),
+                    copy: matches!(self, Self::CopyLogin),
+                });
             }
             Self::Login => {
                 ensure!(
@@ -268,7 +280,7 @@ mod tests {
     };
 
     #[test]
-    fn challenges_are_transient_and_only_the_known_https_origin_opens() {
+    fn challenges_are_transient_and_only_the_known_origin_opens() {
         let secret = "https://login.tailscale.com/a/private";
         let status = Status::parse(
             &json!({"state":"needsLogin","login":{"state":"ready","url":secret},"error":"private"}),
@@ -287,6 +299,12 @@ mod tests {
         let control = json!({"mesh":{"tailscale":{"control-url":"https://headscale.test:5000"}}});
         assert!(login_url("https://headscale.test:5000/a/private", &control).is_some());
         assert!(login_url(secret, &control).is_none());
+        let control = json!({"mesh":{"tailscale":{"control-url":"http://192.0.2.1:33425"}}});
+        assert!(login_url("http://192.0.2.1:33425/a/private", &control).is_some());
+        assert!(login_url("http://192.0.2.1:40183/a/private", &control).is_none());
+        assert!(login_url("https://192.0.2.1:33425/a/private", &control).is_none());
+        assert!(parse_login_url("http://192.0.2.1:40183/a/private").is_some());
+        assert!(parse_login_url("file:///secret").is_none());
     }
 
     #[test]

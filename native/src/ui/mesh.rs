@@ -60,6 +60,9 @@ fn login_actions(s: State, status: &crate::engine::mesh::Status, mut actions: Vi
         "needsLogin" if status.login == "ready" => actions
             .child(primary_button("在浏览器中登录", move || {
                 s.send(action(Request::OpenLogin))
+            }))
+            .child(button("复制登录链接", move || {
+                s.send(action(Request::CopyLogin))
             })),
         "needsLogin" if matches!(status.login.as_str(), "idle" | "failed") => {
             actions.child(button("请求登录链接", move || {
