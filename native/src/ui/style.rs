@@ -551,8 +551,9 @@ pub fn icon(path: &str, size: f32, color: impl IntoReactive<AdaptiveColor>) -> S
 }
 
 pub fn logo(tray: bool) -> ImageSrc {
-    if tray && cfg!(target_os = "macos") {
-        // AppKit tints vector menu-bar templates for the active wallpaper.
+    if tray {
+        // Use the vector tray asset on every platform so the system tray gets
+        // the intended silhouette instead of the raster application icon.
         return ImageSrc::svg_markup(include_str!("../../assets/tray.svg"));
     }
     let encoded: &[u8] = include_bytes!("../../assets/tray.png");
