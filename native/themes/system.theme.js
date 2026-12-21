@@ -5,7 +5,7 @@ defineTheme({
   id: 'example.system',
   name: '系统原生',
   author: 'Clash Party 示例',
-  version: '1.2.0',
+  version: '1.2.1',
   systemAccent: true,
   windowBackdrop: 'window',
   chart: 'wave',
@@ -26,15 +26,15 @@ defineTheme({
     },
     dark: {
       background: '#1c1c1e',
-      card: '#ffffff',
+      card: '#252528',
       foreground: '#f5f5f7',
       primary: '#0066dc',
       'primary-foreground': '#ffffff',
-      'muted-foreground': '#a8a8b0',
-      border: '#48484c',
-      sidebar: '#2c2c2e',
+      'muted-foreground': '#a8a8b2',
+      border: '#3e3e42',
+      sidebar: '#232326',
       'sidebar-foreground': '#f5f5f7',
-      'sidebar-accent': '#545458',
+      'sidebar-accent': '#444448',
       'chart-2': '#30d158'
     }
   },
@@ -83,12 +83,7 @@ defineTheme({
           ui.nav('settings', 'sidebar', nav)
         )
     return {
-      top: [
-        ui.value('profile', 'ink', 15, true),
-        ui.spacer(),
-        ui.slot('segments'),
-        ui.slot('power')
-      ],
+      top: [ui.value('profile', 'ink', 15, true), ui.spacer(), ui.slot('power')],
       topBgAlpha: 0,
       topBorder: false,
       sidebar,
@@ -115,16 +110,14 @@ defineTheme({
       ui.card({ ...glassCard, grow: true }, ui.metric('downloadTotal'), ui.metric('uploadTotal'))
     )
     const chartCard = ui.card(
-      { ...glassCard, widthPercent: compact ? 100 : 64, padding: 16, gap: 10 },
+      { ...glassCard, widthPercent: compact ? 100 : 62, padding: 16, gap: 10 },
       ui.row({ gap: 20 }, ui.counter('upload'), ui.counter('download')),
       ui.chart('wave', compact ? 110 : 156)
     )
     const switchCard = ui.card(
       { ...glassCard, grow: true, padding: 16, gap: 12 },
-      ui.text('网络接管', 'muted', 12, true),
-      ui.slot('network'),
-      ui.spacer(),
-      ui.slot('exit')
+      ui.slot('segments'),
+      ui.slot('network')
     )
     const middle = compact
       ? [chartCard, switchCard]
@@ -132,6 +125,7 @@ defineTheme({
     return [
       kpis,
       ...middle,
+      ui.card(glassCard, ui.slot('exit')),
       ui.card(
         glassCard,
         ui.slot('services', {
