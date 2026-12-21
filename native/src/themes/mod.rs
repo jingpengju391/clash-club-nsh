@@ -74,6 +74,13 @@ pub(crate) static EXAMPLES: std::sync::LazyLock<Vec<(Example, Plugin)>> =
         .collect()
     });
 
+fn bundled_system() -> Option<&'static Plugin> {
+    EXAMPLES
+        .iter()
+        .find(|(example, _)| matches!(example, Example::System))
+        .map(|(_, plugin)| plugin)
+}
+
 fn bundled_sunset() -> Option<&'static Plugin> {
     EXAMPLES
         .iter()
@@ -599,9 +606,20 @@ impl Store {
         let mut store: Self = serde_json::from_slice(&read_limited(&path, STORE_LIMIT)?)?;
         store.validate()?;
         for plugin in &mut store.plugins {
-            if plugin.upgrade_sunset()?
-                && let Some(prefs) = store.preferences.get_mut(&plugin.id)
+            let upgraded = if plugin.id == "example.system" && plugin.author == "Clash Party 示例"
             {
+                bundled_system().is_some_and(|current| {
+                    if plugin.version != current.version {
+                        plugin.clone_from(current);
+                        true
+                    } else {
+                        false
+                    }
+                })
+            } else {
+                plugin.upgrade_sunset()?
+            };
+            if upgraded && let Some(prefs) = store.preferences.get_mut(&plugin.id) {
                 prefs.reconcile(plugin);
                 if *prefs == Preferences::default() {
                     store.preferences.remove(&plugin.id);

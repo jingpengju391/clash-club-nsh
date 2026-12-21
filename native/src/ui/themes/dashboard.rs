@@ -160,7 +160,10 @@ fn container(mut v: View, props: &BoxStyle) -> View {
             .windows_backdrop(Some(nsh_core::WindowsBackdrop::default()));
     }
     if let Some(glass) = props.glass {
-        v = v.glass_effect(glass.to_nsh());
+        v = v
+            .glass_effect(glass.to_nsh())
+            .backdrop_blur(px(14.))
+            .overflow_hidden();
         if let Some(tint) = props.glass_tint {
             v = v.glass_tint_color(Some(tone(tint)));
         }
@@ -245,7 +248,19 @@ pub(super) fn widget(s: State, item: &Widget) -> View {
                     };
                     pages::link_card(s, page)
                 }
-                Widget::Card { .. } => card(),
+                Widget::Card { style, .. } => {
+                    if style.glass.is_some() || style.backdrop.is_some() {
+                        view()
+                            .rounded(nsh_base::theme().radius)
+                            .border_1()
+                            .border_color(border())
+                            .p(px(16.))
+                            .gap(px(12.))
+                            .flex_shrink_0()
+                    } else {
+                        card()
+                    }
+                }
                 Widget::Row { .. } => row(),
                 _ => view().gap(px(10.)),
             };

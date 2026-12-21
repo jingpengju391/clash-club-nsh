@@ -21,8 +21,13 @@ pub(in crate::ui) fn workspace(s: State) -> Option<View> {
     let top_glass = frames.wide.top_glass;
     let top_border = frames.wide.top_border.unwrap_or(true);
     let top_bg_alpha = frames.wide.top_bg_alpha.or_else(|| {
-        (top_backdrop.is_some() || top_glass.is_some() || s.themes.window_backdrop().is_some())
-            .then_some(0.72)
+        if s.themes.window_backdrop().is_some() && top_backdrop.is_none() && top_glass.is_none() {
+            Some(0.)
+        } else if top_backdrop.is_some() || top_glass.is_some() {
+            Some(0.45)
+        } else {
+            None
+        }
     });
     let mut top = row()
         .window_drag(true)
@@ -55,7 +60,7 @@ pub(in crate::ui) fn workspace(s: State) -> Option<View> {
             .windows_backdrop(Some(nsh_core::WindowsBackdrop::default()));
     }
     if let Some(glass) = top_glass {
-        top = top.glass_effect(glass.to_nsh());
+        top = top.glass_effect(glass.to_nsh()).backdrop_blur(px(14.));
     }
     let top = top
         .child(dynamic(move || {
@@ -222,11 +227,11 @@ pub(super) fn navigation(s: State, page: Page, style: Nav, options: NavOptions) 
         let button = button(s.themes.title(page), move || s.goto(page));
         return nav_style(button, style, options, move || s.page.get() == page);
     }
-    link(s, page, style, options, None).bg(move || {
+    let link_view = link(s, page, style, options, None).bg(move || {
         let selected = s.page.get() == page;
         if style == Nav::Sidebar {
             if selected {
-                rail_selected()
+                rail_selected().map(|c| c.alpha(0.55))
             } else {
                 AdaptiveColor::TRANSPARENT
             }
@@ -237,7 +242,15 @@ pub(super) fn navigation(s: State, page: Page, style: Nav, options: NavOptions) 
         } else {
             surface()
         }
-    })
+    });
+    if style == Nav::Sidebar {
+        link_view.style_when(
+            move || s.page.get() == page,
+            |v| v.glass_effect(nsh_core::GlassEffect::Regular.interactive()),
+        )
+    } else {
+        link_view
+    }
 }
 
 fn link_path(s: State, page: Page, pill: bool) -> &'static str {

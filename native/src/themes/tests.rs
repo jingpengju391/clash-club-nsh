@@ -805,8 +805,9 @@ fn system_native_theme_and_backdrop_options_validate_and_round_trip() -> Result<
     assert!(system.system_accent);
     assert_eq!(system.window_backdrop, Some(WindowBackdrop::Window));
     let shell = system.shell.as_ref().expect("system theme has shell");
-    assert_eq!(shell.wide.top_backdrop, Some(BackdropMaterial::HeaderView));
-    assert_eq!(shell.wide.top_bg_alpha, Some(0.45));
+    assert_eq!(shell.wide.top_backdrop, None);
+    assert_eq!(shell.wide.top_bg_alpha, Some(0.0));
+    assert_eq!(shell.wide.top_border, Some(false));
     assert!(shell.wide.sidebar.is_some());
 
     let dir = tempfile::tempdir()?;
@@ -816,12 +817,12 @@ fn system_native_theme_and_backdrop_options_validate_and_round_trip() -> Result<
 
     let invalid_alpha = Example::System
         .source()
-        .replace("bgAlpha: 0.35", "bgAlpha: 1.5");
+        .replace("bgAlpha: 0.14", "bgAlpha: 1.5");
     assert!(compiler::compile(&invalid_alpha).is_err());
 
     let invalid_top_alpha = Example::System
         .source()
-        .replace("topBgAlpha: 0.45", "topBgAlpha: -0.1");
+        .replace("topBgAlpha: 0", "topBgAlpha: -0.1");
     assert!(compiler::compile(&invalid_top_alpha).is_err());
     Ok(())
 }
