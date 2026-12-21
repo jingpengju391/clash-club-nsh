@@ -3678,6 +3678,9 @@ fn rule_edits_manage_another_profile_and_both_scopes() -> Result<(), String> {
     app.wait_for("text:Travel")?;
     app.press("text:Travel")?;
     app.wait_for("label:关联所选订阅")?;
+    app.wait_for("text:订阅独立规则")?;
+    app.wait_for("label:保存为覆写")?;
+    app.wait_for("label:绑定订阅规则")?;
     app.press("label:全局规则")?;
     app.wait_for("role:dialog[规则覆写]")?;
     app.wait_for("text:base.example")?;

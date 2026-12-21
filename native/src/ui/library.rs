@@ -1,6 +1,9 @@
 mod preview;
 use super::*;
-use crate::{config::aggregate::is_aggregate, storage};
+use crate::{
+    config::{aggregate::is_aggregate, rule_edits::NEW_OVERRIDE},
+    storage,
+};
 use nsh_core::file_dialog::{OpenDialog, SaveDialog};
 pub(super) use preview::Preview;
 use std::path::PathBuf;
@@ -224,6 +227,21 @@ fn more_actions(s: State, kind: Kind, item: &Value, position: usize, c: &Catalog
     )
 }
 
+fn bind_rules(s: State, profile: String, id: String) {
+    if let Some(revision) = s
+        .status
+        .with_untracked(|status| status.as_ref().map(|st| st.revision))
+    {
+        s.change(Change::RuleOverrides {
+            revision,
+            profile,
+            global: None,
+            local: None,
+            binding: Some(id),
+        });
+    }
+}
+
 fn entry(
     s: State,
     c: &Catalog,
@@ -288,6 +306,12 @@ fn entry(
                         profile: pid.clone(),
                         global: false,
                     });
+                }));
+            } else if crate::config::rule_edits::bindable(item) {
+                let pid = managed.to_owned();
+                let key = id.clone();
+                actions = actions.child(button("绑定订阅规则", move || {
+                    bind_rules(s, pid.clone(), key.clone());
                 }));
             }
             let key = id.clone();
@@ -593,6 +617,37 @@ pub(super) fn library(s: State, kind: Kind) -> View {
                 .child(button("全局规则", move || open(true)))
                 .child(button("订阅规则", move || open(false)))
         })
+        .child(when(
+            move || {
+                !profiles
+                    && s.config()
+                        .is_some_and(|c| c.item(Kind::Profile, &managed.get()).is_ok())
+            },
+            move || {
+                dynamic(move || {
+                    let profile = managed.get();
+                    let Some(c) = s.config() else {
+                        return view();
+                    };
+                    let bound = crate::config::rule_edits::binding(&c, &profile);
+                    let mut line = row()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(secondary("订阅规则保存位置"));
+                    if bound.is_empty() {
+                        line = line.child(label("订阅独立规则")).child(button(
+                            "保存为覆写",
+                            move || {
+                                bind_rules(s, profile.clone(), NEW_OVERRIDE.into());
+                            },
+                        ));
+                    } else if let Ok(item) = c.item(Kind::Override, &bound) {
+                        line = line.child(label(string(item, "name").to_owned()));
+                    }
+                    line
+                })
+            },
+        ))
         .child(toolbar.child(activity::search(
             s,
             if profiles {
