@@ -572,14 +572,11 @@ pub fn logo(tray: bool) -> ImageSrc {
 #[cfg(any(target_os = "linux", test))]
 fn linux_tray_pixels() -> (u32, u32, Vec<u8>) {
     // StatusNotifier panels don't publish their background color and can use
-    // a different theme from the desktop portal. Preserve both contrasting
-    // colors by sending a bitmap, since NSH recolors SVG templates entirely.
+    // a different theme from the desktop portal. Send a bitmap so the tray
+    // keeps its intended fill instead of gaining a platform-generated outline.
     let svg = include_str!("../../assets/tray.svg")
         .replace("viewBox=\"0 0 64 64\"", "viewBox=\"-3 -3 70 70\"")
-        .replace(
-            "fill=\"black\"",
-            "fill=\"white\" stroke=\"black\" stroke-width=\"4\" stroke-linejoin=\"round\"",
-        );
+        .replace("fill=\"black\"", "fill=\"white\"");
     let mut raster = nsh_core::svg::rasterize(svg.as_bytes(), 64).expect("bundled tray SVG");
     // The SVG renderer returns premultiplied RGBA; ImageSrc expects straight RGBA.
     for pixel in raster.pixels.as_chunks_mut::<4>().0 {
@@ -595,23 +592,18 @@ fn linux_tray_pixels() -> (u32, u32, Vec<u8>) {
 
 #[cfg(test)]
 #[test]
-fn linux_tray_has_opaque_light_and_dark_pixels() {
+fn linux_tray_has_opaque_pixels_without_outline() {
     let (width, height, pixels) = linux_tray_pixels();
     assert_eq!((width, height), (64, 64));
     let image = ::image::RgbaImage::from_raw(width, height, pixels).unwrap();
     for side in [16, 24, 32] {
         let thumbnail = ::image::imageops::thumbnail(&image, side, side);
         assert!(thumbnail.pixels().any(|p| p[3] == 0));
-        // Check contrast after compositing the icon on black and white panels.
+        // The icon has visible fill pixels and transparent background pixels.
         assert!(
             thumbnail
                 .pixels()
                 .any(|p| u32::from(p[0]) * u32::from(p[3]) > 128 * 255)
-        );
-        assert!(
-            thumbnail
-                .pixels()
-                .any(|p| (255 - u32::from(p[0])) * u32::from(p[3]) > 128 * 255)
         );
     }
 }
