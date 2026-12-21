@@ -1,7 +1,7 @@
 use super::*;
 use crate::config::{
     local::{BUILTIN_OUTBOUNDS, Form},
-    rule_edits::{Book, Origin, Row, Sheet, document},
+    rule_edits::{Book, Origin, Row, Sheet, document, empty_edits, full_document, rules_from_full},
 };
 use anyhow::{Result, ensure};
 use nsh_base::{SelectEntry, SelectItem};
@@ -213,6 +213,7 @@ pub(super) fn connection_panel(
                 global: global.then(|| text.clone()),
                 local: (!global).then_some(text),
                 binding: None,
+                override_text: None,
             })
         })();
         match result {
@@ -293,6 +294,8 @@ struct Editor {
     code: Signal<bool>,
     global_text: Signal<String>,
     local_text: Signal<String>,
+    full_text: Signal<String>,
+    full_baseline: Signal<String>,
     binding: Signal<String>,
     sheet: Signal<Sheet>,
     search: Signal<String>,
@@ -316,11 +319,76 @@ impl Editor {
         })
     }
 
+    fn sync_full(self) -> Result<()> {
+        if self.book.get().profile != "default" {
+            let text = self.full_text.get_untracked();
+            let rules = rules_from_full(&text).map_err(|e| anyhow::anyhow!("订阅规则：{e}"))?;
+            if document(&rules)? != document(&self.local_text.get_untracked())? {
+                self.local_text.set(rules);
+            }
+        }
+        Ok(())
+    }
+
+    fn update_full(self, rules: &str) -> Result<()> {
+        if self.book.get().profile != "default" {
+            let source = self.full_text.get_untracked();
+            self.full_text.set(full_document(Some(&source), rules)?);
+            let baseline = self.full_baseline.get_untracked();
+            self.full_baseline
+                .set(full_document(Some(&baseline), rules)?);
+        }
+        Ok(())
+    }
+
+    fn select_binding(self, id: String) {
+        let result = (|| -> Result<()> {
+            self.sync_full()?;
+            ensure!(
+                full_document(Some(&self.full_text.get_untracked()), "{}")?
+                    == full_document(Some(&self.full_baseline.get_untracked()), "{}")?,
+                "请先保存完整 YAML 的修改，再切换绑定"
+            );
+            let book = self.book.get();
+            let source = book.override_sources.get(&id).map(String::as_str);
+            let mut rules = self.local_text.get_untracked();
+            if let Some(source) = source {
+                let existing = rules_from_full(source)?;
+                if !empty_edits(&document(&existing)?) {
+                    ensure!(
+                        empty_edits(&document(&rules)?)
+                            || document(&rules)? == document(&existing)?,
+                        "目标覆写已有规则，请先清空订阅规则或选择其他覆写"
+                    );
+                    rules = existing;
+                }
+            }
+            let next = full_document(source, &rules)?;
+            self.full_text.set(next.clone());
+            self.full_baseline.set(next);
+            self.local_text.set(rules);
+            self.binding.set(id);
+            if !self.code.get_untracked() {
+                self.sheet.set(self.preview(false)?);
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            self.state.error(e.to_string());
+        }
+    }
+
     fn switch(self, global: bool, code: bool) {
         if global == self.global.get_untracked() && code == self.code.get_untracked() {
             return;
         }
         self.state.messages().set(None);
+        if self.code.get_untracked() && !self.global.get_untracked() {
+            if let Err(e) = self.sync_full() {
+                self.state.error(e.to_string());
+                return;
+            }
+        }
         if !code {
             match self.preview(global) {
                 Ok(sheet) => self.sheet.set(sheet),
@@ -346,6 +414,9 @@ impl Editor {
                 self.global_text
                     .with_untracked(|global| book.preview(global, Some(&text)))?
             };
+            if !self.global.get_untracked() {
+                self.update_full(&text)?;
+            }
             self.text().set(text);
             self.sheet.set(sheet);
             Ok(())
@@ -363,6 +434,10 @@ impl Editor {
     }
 
     fn save(self) {
+        if let Err(e) = self.sync_full() {
+            self.state.error(e.to_string());
+            return;
+        }
         let book = self.book.get();
         let global = self
             .global_text
@@ -382,7 +457,14 @@ impl Editor {
                 return;
             }
         }
-        if global.is_none() && local.is_none() && binding.is_none() {
+        let override_text = if book.profile != "default" {
+            let text = self.full_text.get_untracked();
+            let baseline = self.full_baseline.get_untracked();
+            (text != baseline).then_some(text)
+        } else {
+            None
+        };
+        if global.is_none() && local.is_none() && binding.is_none() && override_text.is_none() {
             self.state.close();
             return;
         }
@@ -392,6 +474,7 @@ impl Editor {
             global,
             local,
             binding,
+            override_text,
         });
     }
 
@@ -698,6 +781,11 @@ impl Editor {
 pub(super) fn panel(s: State, book: Arc<Book>, global: bool) -> View {
     let preview = book.preview(&book.global, (!global).then_some(&book.local));
     let error = preview.as_ref().err().map(ToString::to_string);
+    let full = book
+        .override_sources
+        .get(&book.binding)
+        .cloned()
+        .unwrap_or_else(|| full_document(None, &book.local).unwrap_or_else(|_| book.local.clone()));
     let editor = Editor {
         state: s,
         book: stored(book.clone()),
@@ -705,6 +793,8 @@ pub(super) fn panel(s: State, book: Arc<Book>, global: bool) -> View {
         code: signal(error.is_some()),
         global_text: signal(book.global.clone()),
         local_text: signal(book.local.clone()),
+        full_text: signal(full.clone()),
+        full_baseline: signal(full),
         binding: signal(book.binding.clone()),
         sheet: signal(preview.unwrap_or_default()),
         search: signal(String::new()),
@@ -745,34 +835,56 @@ pub(super) fn panel(s: State, book: Arc<Book>, global: bool) -> View {
     let target = signal("DIRECT".to_owned());
     let no_resolve = signal(false);
     let src = signal(false);
-    let body = view().flex_1().min_h(px(0.)).gap_2()
+    let body = view()
+        .flex_1()
+        .min_h(px(0.))
+        .gap_2()
         .child(bar)
         .child(when(
             move || !editor.global.get() && editor.book.get().profile != "default",
-            move || row().gap_2().child(secondary("规则保存位置"))
-                .child(picker(
-                    "绑定覆写",
-                    move || {
-                        let mut choices = vec![
-                            SelectItem::new(crate::config::rule_edits::NEW_OVERRIDE, "新建覆写"),
-                        ];
-                        if let Some(c) = s.config() {
-                            choices.extend(c.items(Kind::Override).iter()
-                                .filter(|item| crate::config::rule_edits::bindable(item))
-                                .map(|item| SelectItem::new(
-                                    string(item, "id").to_owned(),
-                                    string(item, "name").to_owned(),
-                                )));
-                        }
-                        choices
-                    },
-                    move || {
-                        let id = editor.binding.get();
-                        if id.is_empty() { crate::config::rule_edits::NEW_OVERRIDE.into() } else { id }
-                    },
-                    move |id| editor.binding.set(id),
-                ).flex_1())
-                .child(secondary("保存后规则随 YAML 覆写共享")),
+            move || {
+                row()
+                    .gap_2()
+                    .child(secondary("规则保存位置"))
+                    .child(
+                        picker(
+                            "绑定覆写",
+                            move || {
+                                let mut choices = vec![SelectItem::new(
+                                    crate::config::rule_edits::NEW_OVERRIDE,
+                                    "新建覆写",
+                                )];
+                                if let Some(c) = s.config() {
+                                    choices.extend(
+                                        c.items(Kind::Override)
+                                            .iter()
+                                            .filter(|item| {
+                                                crate::config::rule_edits::bindable(item)
+                                            })
+                                            .map(|item| {
+                                                SelectItem::new(
+                                                    string(item, "id").to_owned(),
+                                                    string(item, "name").to_owned(),
+                                                )
+                                            }),
+                                    );
+                                }
+                                choices
+                            },
+                            move || {
+                                let id = editor.binding.get();
+                                if id.is_empty() {
+                                    crate::config::rule_edits::NEW_OVERRIDE.into()
+                                } else {
+                                    id
+                                }
+                            },
+                            move |id| editor.select_binding(id),
+                        )
+                        .flex_1(),
+                    )
+                    .child(secondary("保存后规则随 YAML 覆写共享"))
+            },
         ))
         .child(secondary(move || {
             if editor.global.get() {
@@ -787,15 +899,41 @@ pub(super) fn panel(s: State, book: Arc<Book>, global: bool) -> View {
         }))
         .child(dynamic(move || {
             if editor.code.get() {
-                let text = if editor.global.get() { editor.global_text } else { editor.local_text };
-                return view().flex_1().gap_2()
-                    .child(secondary("使用 prepend、append 和 delete 调整规则。带位置的规则示例为 '1,MATCH,DIRECT'。"))
+                let text = if editor.global.get() {
+                    editor.global_text
+                } else if editor.book.get().profile == "default" {
+                    editor.local_text
+                } else {
+                    editor.full_text
+                };
+                return view()
+                    .flex_1()
+                    .gap_2()
+                    .child(secondary(
+                        if !editor.global.get() && editor.book.get().profile != "default" {
+                            "完整覆写 YAML。rule-overrides 中的规则与图形编辑同步。"
+                        } else {
+                            "使用 prepend、append 和 delete 调整规则。"
+                        },
+                    ))
                     .child(area("规则覆写 YAML", "YAML", text));
             }
-            row().flex_1().min_h(px(0.)).items_stretch().gap(px(14.)).pt(px(6.))
-                .child(view().w(move || px((window().width.0 * 0.27).clamp(225., 290.)))
-                    .pr(px(14.)).border_r_1().border_color(border())
-                    .child(scrolled(editor.form(kind, pattern, target, no_resolve, src))))
+            row()
+                .flex_1()
+                .min_h(px(0.))
+                .items_stretch()
+                .gap(px(14.))
+                .pt(px(6.))
+                .child(
+                    view()
+                        .w(move || px((window().width.0 * 0.27).clamp(225., 290.)))
+                        .pr(px(14.))
+                        .border_r_1()
+                        .border_color(border())
+                        .child(scrolled(
+                            editor.form(kind, pattern, target, no_resolve, src),
+                        )),
+                )
                 .child(editor.rules())
         }));
     forms::content(
@@ -805,7 +943,10 @@ pub(super) fn panel(s: State, book: Arc<Book>, global: bool) -> View {
             .child(secondary(move || {
                 let book = editor.book.get();
                 let global = editor.global_text.with(|v| v != &book.global);
-                let local = editor.local_text.with(|v| v != &book.local);
+                let local = editor.local_text.with(|v| v != &book.local)
+                    || editor
+                        .full_text
+                        .with(|v| editor.full_baseline.with(|b| v != b));
                 if editor.binding.with(|v| v != &book.binding) {
                     return "规则绑定已修改";
                 }
@@ -817,6 +958,20 @@ pub(super) fn panel(s: State, book: Arc<Book>, global: bool) -> View {
                     _ => "",
                 }
             }))
+            .child(when(
+                move || !editor.global.get() && editor.book.get().profile != "default",
+                move || {
+                    button("导出覆写", move || {
+                        let text = editor.full_text.get_untracked();
+                        library::save_as(s, "override.yaml", move |path| {
+                            match std::fs::write(path, text) {
+                                Ok(()) => s.notify("已导出覆写"),
+                                Err(e) => s.error(format!("导出覆写失败：{e}")),
+                            }
+                        });
+                    })
+                },
+            ))
             .child(forms::submit(s, "保存", move || editor.save())),
         body,
     )

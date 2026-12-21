@@ -1884,6 +1884,7 @@ fn connection_rule_edits_prepend_selected_match_to_scope() -> Result<(), String>
                                 global: "{}".into(),
                                 local: local.clone(),
                                 binding: String::new(),
+                                override_sources: Default::default(),
                                 base: vec!["MATCH,DIRECT".into()],
                                 nodes: vec![],
                                 groups: vec!["Video".into()],
@@ -3627,6 +3628,7 @@ fn RuleEditsFixture() -> impl IntoElement {
                             global: "{}".into(),
                             local: "{}".into(),
                             binding: String::new(),
+                            override_sources: Default::default(),
                             base: vec!["DOMAIN,base.example,DIRECT".into(), "MATCH,DIRECT".into()],
                             nodes: vec!["Example node".into()],
                             groups: vec!["Video".into()],
@@ -3677,7 +3679,7 @@ fn rule_edits_manage_another_profile_and_both_scopes() -> Result<(), String> {
     app.press("label:管理订阅")?;
     app.wait_for("text:Travel")?;
     app.press("text:Travel")?;
-    app.wait_for("label:关联所选订阅")?;
+    app.wait_for("label:所选订阅")?;
     app.wait_for("text:添加规则时自动创建覆写")?;
     app.wait_for("label:绑定订阅规则")?;
     app.press("label:全局规则")?;
@@ -3755,13 +3757,16 @@ fn rule_edits_preserve_yaml_and_validate_from_profile_and_rules() -> Result<(), 
     app.press("label:YAML")?;
     let input = "label:规则覆写 YAML";
     app.clear(input)?;
-    app.type_text(input, "prepend: [2]")?;
+    app.type_text(input, "rule-overrides:\n  prepend: [2]")?;
     app.press("label:图形编辑")?;
     app.wait_for("订阅规则：prepend 应为规则字符串列表")?;
     app.press("label:保存")?;
-    app.wait_for("prepend 应为规则字符串列表")?;
-    assert_eq!(app.screen().input_field_text(input)?, Some("prepend: [2]"));
-    let yaml = "# sample\nprepend: ['DOMAIN,manual.test,DIRECT']";
+    app.wait_for("订阅规则：prepend 应为规则字符串列表")?;
+    assert_eq!(
+        app.screen().input_field_text(input)?,
+        Some("rule-overrides:\n  prepend: [2]")
+    );
+    let yaml = "# sample\nrule-overrides:\n  prepend: ['DOMAIN,manual.test,DIRECT']\ntun:\n  route-exclude-address: [192.168.1.0/24]";
     app.clear(input)?;
     app.type_text(input, yaml)?;
     app.press("label:全局规则")?;
@@ -3790,7 +3795,8 @@ fn rule_edits_preserve_yaml_and_validate_from_profile_and_rules() -> Result<(), 
     app.press("label:添加后置规则")?;
     app.press("label:YAML")?;
     let text = app.screen().input_field_text(input)?.unwrap().to_owned();
-    let rules = crate::config::parse(&text).map_err(|e| e.to_string())?;
+    let source = crate::config::parse(&text).map_err(|e| e.to_string())?;
+    let rules = &source["rule-overrides"];
     assert_eq!(
         rules["prepend"][0],
         "IP-CIDR6,2001:db8::/32,DIRECT,no-resolve,src"

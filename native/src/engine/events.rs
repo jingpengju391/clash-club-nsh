@@ -98,12 +98,11 @@ pub enum Change {
     Source(Kind, String, u64, Value),
     Remove(Kind, String),
     Move(Kind, String, isize),
-    Attach {
+    OverrideScope {
         id: String,
         profile: String,
-        enabled: bool,
+        scope: crate::config::OverrideScope,
     },
-    Global(String, bool),
     Write(Editor),
     RuleOverrides {
         revision: u64,
@@ -111,6 +110,7 @@ pub enum Change {
         global: Option<String>,
         local: Option<String>,
         binding: Option<String>,
+        override_text: Option<String>,
     },
     WireGuard {
         fields: Fields,
@@ -148,6 +148,7 @@ pub enum Action {
     Probe(super::probe::Request),
     Refresh,
     Read(Document),
+    ExportOverride(String, PathBuf),
     RuleOverrides { profile: String, global: bool },
     ConnectionRules { profile: String, connection: String },
     MeshTargets,

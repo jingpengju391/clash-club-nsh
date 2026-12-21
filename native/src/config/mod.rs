@@ -105,6 +105,13 @@ fn control_defaults() -> Value {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverrideScope {
+    None,
+    Subscription,
+    Global,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Profile,
     Override,
@@ -220,6 +227,7 @@ impl Catalog {
             }
             let mut draft = c.draft();
             draft.migrate_subscription_rules(ws)?;
+            draft.refresh_override_kinds(ws);
             draft.save_indices(&c)?;
             changes.extend(draft.changes);
             if !changes.is_empty() {
@@ -476,7 +484,13 @@ impl Draft {
                     ensure!(rules.is_object(), "rule-overrides 应为映射");
                     compile::validate_rules(rules)?;
                 }
-                self.catalog.item_mut(Kind::Override, id)?["updated"] = json!(now())
+                let item = self.catalog.item_mut(Kind::Override, id)?;
+                item["updated"] = json!(now());
+                item["ruleOnly"] = json!(
+                    v.get(rule_edits::OVERRIDE_KEY).is_some()
+                        && v.as_object().is_some_and(|o| o.len() == 1)
+                );
+                item["hasRules"] = json!(v.get(rule_edits::OVERRIDE_KEY).is_some());
             }
             Document::Rules(_) | Document::GlobalRules => compile::validate_rules(&v)?,
         }
@@ -545,6 +559,43 @@ impl Draft {
                 .map(|i| i["id"].clone())
                 .unwrap_or_default();
         }
+        Ok(())
+    }
+
+    pub(crate) fn refresh_override_kinds(&mut self, ws: &Workspace) {
+        let ids: Vec<_> = self
+            .catalog
+            .items(Kind::Override)
+            .iter()
+            .map(|item| string(item, "id").to_owned())
+            .collect();
+        for id in ids {
+            let value = self
+                .catalog
+                .path(&Document::Override(id.clone()))
+                .ok()
+                .and_then(|path| self.file(ws, &path).ok().flatten())
+                .and_then(|text| parse(&text).ok())
+                .unwrap_or_default();
+            if let Ok(item) = self.catalog.item_mut(Kind::Override, &id) {
+                let has_rules =
+                    item["ext"] != "js" && value.get(rule_edits::OVERRIDE_KEY).is_some();
+                item["hasRules"] = json!(has_rules);
+                item["ruleOnly"] =
+                    json!(has_rules && value.as_object().is_some_and(|o| o.len() == 1));
+            }
+        }
+    }
+
+    pub fn override_scope(&mut self, id: &str, profile: &str, scope: OverrideScope) -> Result<()> {
+        self.catalog.item(Kind::Override, id)?;
+        if !profile.is_empty() && profile != "default" {
+            self.attach(id, profile, scope == OverrideScope::Subscription)?;
+        } else {
+            ensure!(scope != OverrideScope::Subscription, "请先选择订阅");
+        }
+        self.catalog.item_mut(Kind::Override, id)?["global"] =
+            json!(scope == OverrideScope::Global);
         Ok(())
     }
 

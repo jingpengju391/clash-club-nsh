@@ -235,6 +235,7 @@ fn bind_rules(s: State, profile: String, id: String) {
             global: None,
             local: None,
             binding: Some(id),
+            override_text: None,
         });
     }
 }
@@ -287,55 +288,121 @@ fn entry(
             actions = actions.child(secondary("请在旧版更新此订阅"));
         }
     }
+    let mut bound_editor = None;
     if kind == Kind::Override {
+        use crate::config::OverrideScope;
+        let profile = c.item(Kind::Profile, managed).ok();
         let global = item["global"] == true;
-        let key = id.clone();
-        actions = actions.child(secondary("全局")).child(toggle(
-            "全局覆写",
-            move || global,
-            move || s.change(Change::Global(key.clone(), !global)),
-        ));
-        if let Ok(profile) = c.item(Kind::Profile, managed) {
-            if profile["ruleOverride"] == id {
-                let pid = managed.to_owned();
-                actions = actions.child(button("已绑定订阅规则", move || {
-                    s.send(Action::RuleOverrides {
-                        profile: pid.clone(),
-                        global: false,
-                    });
-                }));
-            } else if crate::config::rule_edits::bindable(item) {
-                let pid = managed.to_owned();
+        let attached = profile.is_some_and(|p| array(p, "override").iter().any(|v| v == &id));
+        if item["ruleOnly"] != true {
+            let scope = if global {
+                OverrideScope::Global
+            } else if attached {
+                OverrideScope::Subscription
+            } else {
+                OverrideScope::None
+            };
+            let mut scopes = row().gap(px(3.)).flex_wrap();
+            for (value, title) in [
+                (OverrideScope::None, "未应用"),
+                (
+                    OverrideScope::Subscription,
+                    if managed == c.current() {
+                        "当前订阅"
+                    } else {
+                        "所选订阅"
+                    },
+                ),
+                (OverrideScope::Global, "全局"),
+            ] {
                 let key = id.clone();
-                actions = actions.child(button("绑定订阅规则", move || {
-                    bind_rules(s, pid.clone(), key.clone());
-                }));
+                let pid = managed.to_owned();
+                scopes = scopes.child(
+                    chip(
+                        title,
+                        move || scope == value,
+                        move || {
+                            if scope != value {
+                                s.change(Change::OverrideScope {
+                                    id: key.clone(),
+                                    profile: pid.clone(),
+                                    scope: value,
+                                });
+                            }
+                        },
+                    )
+                    .disabled(profile.is_none() && value == OverrideScope::Subscription),
+                );
             }
-            let key = id.clone();
-            let pid = managed.to_owned();
-            let attached = array(profile, "override").iter().any(|v| v == &id);
-            actions = actions.child(button(
-                if attached {
-                    "取消关联"
-                } else if managed == c.current() {
-                    "关联当前订阅"
+            let effective = global
+                || c.item(Kind::Profile, c.current())
+                    .is_ok_and(|p| array(p, "override").iter().any(|v| v == &id));
+            actions =
+                actions.child(secondary("配置覆写")).child(scopes).child(
+                    secondary(if effective { "已生效" } else { "未应用" })
+                        .text_color(if effective { good() } else { muted() }),
+                );
+        }
+        let bindings: Vec<_> = c
+            .items(Kind::Profile)
+            .iter()
+            .filter(|p| p["ruleOverride"] == id)
+            .collect();
+        if !bindings.is_empty() || item["hasRules"] == true {
+            let names = bindings
+                .iter()
+                .map(|p| string(p, "name"))
+                .collect::<Vec<_>>()
+                .join("、");
+            let effective = bindings.iter().any(|p| p["id"] == c.current());
+            actions = actions
+                .child(secondary("规则绑定"))
+                .child(label(if names.is_empty() {
+                    "未绑定".into()
                 } else {
-                    "关联所选订阅"
-                },
-                move || {
-                    s.change(Change::Attach {
-                        id: key.clone(),
-                        profile: pid.clone(),
-                        enabled: !attached,
-                    })
-                },
-            ));
+                    names
+                }))
+                .child(
+                    secondary(if effective { "已生效" } else { "未应用" })
+                        .text_color(if effective { good() } else { muted() }),
+                );
+        }
+        if let Some(profile) = profile
+            .filter(|p| p["ruleOverride"] == id)
+            .or_else(|| bindings.first().copied())
+        {
+            bound_editor = Some(string(profile, "id").to_owned());
+        }
+        if profile.is_some_and(|p| p["ruleOverride"] != id)
+            && crate::config::rule_edits::bindable(item)
+        {
+            let pid = managed.to_owned();
+            let key = id.clone();
+            actions = actions.child(button("绑定订阅规则", move || {
+                bind_rules(s, pid.clone(), key.clone())
+            }));
+        }
+        if item["hasRules"] == true || bound_editor.is_some() {
+            let key = id.clone();
+            actions = actions.child(button("导出", move || {
+                let key = key.clone();
+                save_as(s, "override.yaml", move |path| {
+                    s.send(Action::ExportOverride(key, path))
+                });
+            }));
         }
     }
     let key = id.clone();
     actions = actions.child(if aggregate {
         button("编辑聚合", move || {
             s.panel.set(Some(Panel::Aggregate(Some(key.clone()))))
+        })
+    } else if let Some(profile) = bound_editor {
+        button("编辑规则", move || {
+            s.send(Action::RuleOverrides {
+                profile: profile.clone(),
+                global: false,
+            })
         })
     } else {
         let doc = if kind == Kind::Profile {

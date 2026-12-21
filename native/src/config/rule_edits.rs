@@ -7,7 +7,7 @@ use std::{collections::HashSet, sync::Arc};
 
 // The dot can't occur in a profile ID. "default" is the legacy no-profile scope.
 pub(super) const GLOBAL_PATH: &str = "rules/global.rules.yaml";
-pub(super) const OVERRIDE_KEY: &str = "rule-overrides";
+pub(crate) const OVERRIDE_KEY: &str = "rule-overrides";
 pub const NEW_OVERRIDE: &str = "@new";
 const EMPTY: &str = "prepend: []\nappend: []\ndelete: []\n";
 
@@ -38,7 +38,7 @@ fn embedded(source: &Value) -> Result<Value> {
     Ok(rules)
 }
 
-fn empty_edits(edits: &Value) -> bool {
+pub(crate) fn empty_edits(edits: &Value) -> bool {
     edits.as_object().is_some_and(|fields| {
         fields.iter().all(|(key, value)| {
             matches!(key.as_str(), "prepend" | "append" | "delete")
@@ -82,6 +82,40 @@ impl Draft {
                 self.save_subscription_rules(ws, &profile, Some(text), None)?;
             }
         }
+        Ok(())
+    }
+
+    pub(crate) fn save_full_subscription_override(
+        &mut self,
+        profile: &str,
+        destination: Option<String>,
+        text: String,
+    ) -> Result<()> {
+        let source = parse(&text)?;
+        embedded(&source)?;
+        let previous = binding(&self.catalog, profile);
+        let target = destination.as_deref().unwrap_or(&previous);
+        let id = if target.is_empty() || target == NEW_OVERRIDE {
+            let name = format!(
+                "{} 规则",
+                string(self.catalog.item(Kind::Profile, profile)?, "name")
+            );
+            let name: String = name.chars().take(160).collect();
+            self.add(
+                Kind::Override,
+                json!({"name":name,"type":"local","ext":"yaml"}),
+                text,
+            )?
+        } else {
+            ensure!(
+                bindable(self.catalog.item(Kind::Override, target)?),
+                "请选择本地 YAML 覆写"
+            );
+            self.edit(&Document::Override(target.into()), text)?;
+            target.to_owned()
+        };
+        self.catalog.item_mut(Kind::Profile, profile)?["ruleOverride"] = json!(id);
+        self.edit(&Document::Rules(profile.into()), EMPTY.into())?;
         Ok(())
     }
 
@@ -150,6 +184,7 @@ pub struct Book {
     pub global: String,
     pub local: String,
     pub binding: String,
+    pub override_sources: std::collections::HashMap<String, String>,
     pub nodes: Vec<String>,
     pub groups: Vec<String>,
     pub sub_rules: Vec<String>,
@@ -170,6 +205,17 @@ impl Book {
         let global = c.read(ws, &Document::GlobalRules)?;
         let local = c.draft().subscription_rule_text(ws, &profile)?;
         let binding = binding(c, &profile);
+        let override_sources = c
+            .items(Kind::Override)
+            .iter()
+            .filter(|item| bindable(item))
+            .filter_map(|item| {
+                let id = string(item, "id").to_owned();
+                c.read(ws, &Document::Override(id.clone()))
+                    .ok()
+                    .map(|text| (id, text))
+            })
+            .collect();
         let mut book = Self {
             profile,
             name,
@@ -177,6 +223,7 @@ impl Book {
             global,
             local,
             binding,
+            override_sources,
             nodes: vec![],
             groups: vec![],
             sub_rules: vec![],
@@ -264,6 +311,16 @@ impl Book {
         }
         Ok(Sheet { rows, edits })
     }
+}
+
+pub(crate) fn full_document(source: Option<&str>, rules: &str) -> Result<String> {
+    let mut source = source.map(parse).transpose()?.unwrap_or_else(|| json!({}));
+    source[OVERRIDE_KEY] = document(rules)?;
+    yaml(&source)
+}
+
+pub(crate) fn rules_from_full(text: &str) -> Result<String> {
+    yaml(&embedded(&parse(text)?)?)
 }
 
 pub fn document(text: &str) -> Result<Value> {
@@ -409,6 +466,72 @@ impl Sheet {
 mod tests {
     use super::*;
     use crate::config::{backup, local::Form};
+
+    #[test]
+    fn full_override_and_rule_edits_share_one_file_and_scope() -> Result<()> {
+        use crate::config::OverrideScope;
+        let dir = tempfile::tempdir()?;
+        let ws = Workspace::open(dir.path().into())?;
+        let old = Catalog::load(&ws)?;
+        let mut d = old.draft();
+        let a = d.add(
+            Kind::Profile,
+            json!({"name":"A"}),
+            "rules: ['MATCH,DIRECT']".into(),
+        )?;
+        let b = d.add(
+            Kind::Profile,
+            json!({"name":"B"}),
+            "rules: ['MATCH,DIRECT']".into(),
+        )?;
+        let text = "rule-overrides:\n  prepend: ['DOMAIN,local,TAILSCALE']\ntun:\n  route-exclude-address: [192.168.9.0/24]\n";
+        d.save_full_subscription_override(&a, None, text.into())?;
+        let id = binding(&d.catalog, &a);
+        let item = d.catalog.item(Kind::Override, &id)?;
+        assert_eq!(item["hasRules"], true);
+        assert_eq!(item["ruleOnly"], false);
+        d.override_scope(&id, &a, OverrideScope::Subscription)?;
+        assert_eq!(
+            d.before_rules(&ws, &a)?.0["tun"]["route-exclude-address"],
+            json!(["192.168.9.0/24"])
+        );
+        assert_ne!(
+            d.before_rules(&ws, &b)?.0["tun"]["route-exclude-address"],
+            json!(["192.168.9.0/24"])
+        );
+        d.override_scope(&id, &b, OverrideScope::Global)?;
+        assert_eq!(
+            d.before_rules(&ws, &b)?.0["tun"]["route-exclude-address"],
+            json!(["192.168.9.0/24"])
+        );
+        d.override_scope(&id, &b, OverrideScope::None)?;
+        assert_eq!(
+            d.before_rules(&ws, &a)?.0["tun"]["route-exclude-address"],
+            json!(["192.168.9.0/24"])
+        );
+        assert_ne!(
+            d.before_rules(&ws, &b)?.0["tun"]["route-exclude-address"],
+            json!(["192.168.9.0/24"])
+        );
+        d.save_subscription_rules(
+            &ws,
+            &a,
+            Some("prepend: ['DOMAIN,changed,DIRECT']".into()),
+            None,
+        )?;
+        let source = override_source(&d, &ws, &id)?;
+        assert_eq!(
+            source["tun"]["route-exclude-address"],
+            json!(["192.168.9.0/24"])
+        );
+        assert_eq!(source[OVERRIDE_KEY]["prepend"][0], "DOMAIN,changed,DIRECT");
+        d.save_indices(&old)?;
+        ws.stage(&d.changes)?.commit()?;
+        let c = Catalog::load_for_service(&ws)?;
+        let book = Book::read(&c, &ws, a, 1)?;
+        assert_eq!(parse(&book.override_sources[&id])?, source);
+        Ok(())
+    }
 
     #[test]
     fn subscription_rules_migrate_on_startup_and_create_on_first_save() -> Result<()> {

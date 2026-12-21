@@ -1894,16 +1894,8 @@ impl Service {
                 d.reorder(kind, &id, n)?;
                 reload = kind == Kind::Override;
             }
-            Change::Attach {
-                id,
-                profile,
-                enabled,
-            } => {
-                reload = profile == d.catalog.current();
-                d.attach(&id, &profile, enabled)?;
-            }
-            Change::Global(id, enabled) => {
-                d.catalog.item_mut(Kind::Override, &id)?["global"] = json!(enabled);
+            Change::OverrideScope { id, profile, scope } => {
+                d.override_scope(&id, &profile, scope)?;
             }
             Change::RuleOverrides {
                 revision,
@@ -1911,6 +1903,7 @@ impl Service {
                 global,
                 local,
                 binding,
+                override_text,
             } => {
                 ensure!(
                     self.revision == revision,
@@ -1924,7 +1917,10 @@ impl Service {
                 if let Some(text) = global {
                     d.edit(&Document::GlobalRules, text)?;
                 }
-                if local.is_some() || binding.is_some() {
+                if let Some(text) = override_text {
+                    d.save_full_subscription_override(&profile, binding, text)?;
+                    reload = true;
+                } else if local.is_some() || binding.is_some() {
                     if profile != "default" {
                         d.catalog.item(Kind::Profile, &profile)?;
                     }
@@ -2273,6 +2269,11 @@ impl Service {
                 };
                 self.restore(d).await?;
             }
+            ExportOverride(id, path) => {
+                let text = self.catalog.read(&self.ws, &Document::Override(id))?;
+                storage::atomic_write(&path, text.as_bytes())?;
+                self.emit(Event::Notice("已导出覆写".into())).await;
+            }
             Backup(path) => {
                 ensure!(!path.try_exists()?, "备份文件已存在，请使用新文件名");
                 storage::atomic_write(&path, &backup::export(&self.ws, &self.catalog)?)?;
@@ -2308,6 +2309,7 @@ impl Service {
     async fn restore(&mut self, mut draft: Draft) -> Result<()> {
         ensure!(self.updating.is_empty(), "请等待订阅下载完成");
         draft.migrate_subscription_rules(&self.ws)?;
+        draft.refresh_override_kinds(&self.ws);
         draft.compile(&self.ws)?;
         let saved = backup::export(&self.ws, &self.catalog)?;
         storage::atomic_write(
@@ -2453,6 +2455,7 @@ mod tests {
             global: Some("prepend: ['DOMAIN,global,DIRECT']".into()),
             local: Some(local.into()),
             binding: None,
+            override_text: None,
         };
         assert!(service.change(update("append: 42")).await.is_err());
         assert!(
