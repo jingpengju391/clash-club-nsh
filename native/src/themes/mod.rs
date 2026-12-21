@@ -606,7 +606,8 @@ impl Store {
         let mut store: Self = serde_json::from_slice(&read_limited(&path, STORE_LIMIT)?)?;
         store.validate()?;
         for plugin in &mut store.plugins {
-            let upgraded = if plugin.id == "example.system" && plugin.author == "Clash Party 示例"
+            let upgraded = if plugin.id == "example.system"
+                && matches!(plugin.author.as_str(), "Clash Party 示例" | "Clash Club")
             {
                 bundled_system().is_some_and(|current| {
                     if plugin.version != current.version {

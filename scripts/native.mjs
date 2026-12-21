@@ -54,7 +54,7 @@ function buildNative() {
       '--release',
       '--locked',
       '--bin',
-      'clash-party-native',
+      'clash-club-native',
       '--message-format=json-render-diagnostics'
     ],
     true
@@ -62,8 +62,7 @@ function buildNative() {
     .split('\n')
     .map((line) => JSON.parse(line))
   const bin = messages.find(
-    (m) =>
-      m.reason === 'compiler-artifact' && m.target.name === 'clash-party-native' && m.executable
+    (m) => m.reason === 'compiler-artifact' && m.target.name === 'clash-club-native' && m.executable
   )
   const build = messages.find(
     (m) => m.reason === 'build-script-executed' && m.package_id === bin?.package_id
@@ -374,7 +373,7 @@ async function pack() {
 
 switch (process.argv[2]) {
   case 'dev':
-    cargo(['run', '--locked', '--bin', 'clash-party-native'])
+    cargo(['run', '--locked', '--bin', 'clash-club-native'])
     break
   case 'test':
     cargo(['test', '--locked', '--all-targets'])

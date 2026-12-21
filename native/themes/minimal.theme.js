@@ -3,7 +3,7 @@ defineTheme({
   apiVersion: 1,
   id: 'example.harbor',
   name: '港湾',
-  author: 'Clash Party 示例',
+  author: 'Clash Club',
   version: '1.0.0',
   cssVars: { light: { primary: '#006b60' }, dark: { primary: '#61e4c8' } },
   shell({ ui, compact }) {

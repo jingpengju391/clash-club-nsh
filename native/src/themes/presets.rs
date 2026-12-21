@@ -15,7 +15,7 @@ pub(crate) static BUILTINS: LazyLock<Vec<Plugin>> = LazyLock::new(|| {
     let preset = |key: &str, name: &str, chart, radius: u8, light, dark| Plugin {
         id: format!("builtin:{key}"),
         name: name.to_owned(),
-        author: "Clash Party".into(),
+        author: "Clash Club".into(),
         api_version: 1,
         version: "1.0.0".into(),
         cover: None,

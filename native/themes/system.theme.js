@@ -1,11 +1,11 @@
 /* global defineTheme */
-// macOS 液态玻璃主题：全窗通透材质、全高毛玻璃侧边栏、顶部模式切换与 Liquid Glass Bento 卡片。
+// macOS 液态玻璃主题：全窗通透材质、全高毛玻璃侧边栏、边缘状态引导与 Liquid Glass Bento 卡片。
 defineTheme({
   apiVersion: 1,
   id: 'example.system',
   name: '系统原生',
-  author: 'Clash Party 示例',
-  version: '1.2.1',
+  author: 'Clash Club',
+  version: '1.3.0',
   systemAccent: true,
   windowBackdrop: 'window',
   chart: 'wave',
@@ -105,14 +105,33 @@ defineTheme({
     }
     const kpis = ui.row(
       { gap: 12, align: 'stretch' },
-      ui.card({ ...glassCard, grow: true }, ui.metric('status'), ui.metric('mode')),
-      ui.card({ ...glassCard, grow: true }, ui.counter('connections')),
-      ui.card({ ...glassCard, grow: true }, ui.metric('downloadTotal'), ui.metric('uploadTotal'))
+      ui.card({ ...glassCard, grow: true }, ui.counter('connections'), ui.metric('memory')),
+      ui.card({ ...glassCard, grow: true }, ui.metric('downloadTotal'), ui.metric('uploadTotal')),
+      ui.card({ ...glassCard, grow: true }, ui.metric('status'), ui.metric('mode'))
+    )
+    const liveChart = ui.stack(
+      { gap: 10 },
+      ui.row({ gap: 20 }, ui.counter('upload'), ui.counter('download')),
+      ui.chart('wave', compact ? 110 : 156)
+    )
+    const stoppedGuide = ui.when(
+      'configured',
+      ui.stack(
+        { gap: 10, padding: 8 },
+        ui.text('内核已就绪', 'ink', 18, true),
+        ui.text('点击右上角「启动内核」开始代理，或先前往代理组预设节点', 'muted', 13),
+        ui.row({ gap: 8 }, ui.nav('proxies', 'button'), ui.nav('core', 'button'))
+      ),
+      ui.stack(
+        { gap: 10, padding: 8 },
+        ui.text('添加订阅以开始使用', 'ink', 18, true),
+        ui.text('导入订阅或本地配置后，即可接管系统代理与查看实时流量', 'muted', 13),
+        ui.row({ gap: 8 }, ui.nav('profiles', 'button'))
+      )
     )
     const chartCard = ui.card(
       { ...glassCard, widthPercent: compact ? 100 : 62, padding: 16, gap: 10 },
-      ui.row({ gap: 20 }, ui.counter('upload'), ui.counter('download')),
-      ui.chart('wave', compact ? 110 : 156)
+      ui.when('running', liveChart, stoppedGuide)
     )
     const switchCard = ui.card(
       { ...glassCard, grow: true, padding: 16, gap: 12 },

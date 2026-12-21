@@ -488,7 +488,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "clash-party-native"
+name = "clash-club-native"
 version = "0.0.0"
 dependencies = [
  "age",

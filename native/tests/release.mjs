@@ -67,7 +67,7 @@ function releaseFixture(t) {
   writeFileSync(
     join(native, 'Cargo.toml'),
     `[package]
-name = "clash-party-native"
+name = "clash-club-native"
 version = "0.0.0"
 edition = "2024"
 

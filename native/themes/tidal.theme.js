@@ -5,7 +5,7 @@ defineTheme({
   id: 'example.tidal',
   name: '潮汐',
   version: '1.0.0',
-  author: 'Clash Party 示例',
+  author: 'Clash Club',
   cssVars: {
     theme: { radius: '16px' },
     light: {

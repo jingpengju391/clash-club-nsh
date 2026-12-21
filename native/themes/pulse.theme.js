@@ -4,7 +4,7 @@ defineTheme({
   apiVersion: 1,
   id: 'example.pulse',
   name: '脉冲控制台',
-  author: 'Clash Party 示例',
+  author: 'Clash Club',
   version: '1.0.0',
   chart: 'pulse',
   cssVars: {

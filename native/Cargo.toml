@@ -1,5 +1,5 @@
 [package]
-name = "clash-party-native"
+name = "clash-club-native"
 edition = "2024"
 rust-version = "1.97"
 publish = false
@@ -84,7 +84,7 @@ debug = 0
 
 # Local test binaries have no debug info to strip. Avoid invoking a separate
 # objcopy for each test host, especially through macOS compiler wrappers.
-[profile.dev.package.clash-party-native]
+[profile.dev.package.clash-club-native]
 strip = "none"
 
 [profile.release]
