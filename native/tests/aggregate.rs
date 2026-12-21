@@ -1,6 +1,6 @@
 //! Standalone aggregate profiles, migration and Concord's provider contract.
 use anyhow::Result;
-use clash_party_native::{
+use clash_club_native::{
     config::{
         Catalog, Document, Draft, Kind,
         aggregate::{self, GROUP, Input, Source},

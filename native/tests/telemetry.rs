@@ -1,6 +1,6 @@
 //! Repeatable, offline telemetry workload. No Concord binary or network.
 use anyhow::Result;
-use clash_party_native::engine::{
+use clash_club_native::engine::{
     api::{Connections, Summary},
     usage::{Counters, Dimension, Range, Recorder},
 };

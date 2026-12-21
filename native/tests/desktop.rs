@@ -1,5 +1,5 @@
 //! Native NSH renderer, real event loop and isolated on-disk state.
-use clash_party_native::App;
+use clash_club_native::App;
 use nsh_core::prelude::{px, size};
 use nsh_engine::{EngineConfig, Root};
 use nsh_testing::Headless;
@@ -245,8 +245,8 @@ fn native_desktop() -> Result<(), String> {
         assert!(folder.path().join("concord.yaml").is_file());
         assert!(folder.path().join("profile.yaml").is_file());
         assert!(!folder.path().join(".pending").exists());
-        let ws = clash_party_native::storage::Workspace::open(folder.path().to_owned()).unwrap();
-        let cfg = clash_party_native::config::Catalog::load(&ws).unwrap();
+        let ws = clash_club_native::storage::Workspace::open(folder.path().to_owned()).unwrap();
+        let cfg = clash_club_native::config::Catalog::load(&ws).unwrap();
         let themes: serde_json::Value =
             serde_json::from_slice(&fs::read(folder.path().join("themes.json")).unwrap()).unwrap();
         assert_eq!(themes["active"], "builtin:obsidian");
@@ -290,9 +290,9 @@ fn native_desktop() -> Result<(), String> {
         return Ok(());
     }
     let folder = PathBuf::from(env::var_os(CHILD).unwrap());
-    assert_eq!(clash_party_native::storage::data_dir().unwrap(), folder);
+    assert_eq!(clash_club_native::storage::data_dir().unwrap(), folder);
     assert_eq!(
-        clash_party_native::storage::assets().unwrap(),
+        clash_club_native::storage::assets().unwrap(),
         folder.join("empty-assets")
     );
     let mut config = EngineConfig::new(Root::of::<App>());

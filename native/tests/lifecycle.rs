@@ -64,7 +64,7 @@ fn serve_http(mut stream: impl std::io::Read + std::io::Write, secret: &str) -> 
 
 #[cfg(unix)]
 fn fake_embedded(addr: &str) -> Result<()> {
-    use clash_party_native::engine::process::concord::{
+    use clash_club_native::engine::process::concord::{
         initiate_handshake, read_frame, write_frame,
     };
     use std::{fs, io::BufRead, net::TcpListener};
@@ -196,7 +196,7 @@ fn fake_embedded(addr: &str) -> Result<()> {
 
 #[cfg(unix)]
 async fn lifecycle() -> Result<()> {
-    use clash_party_native::{
+    use clash_club_native::{
         config::{
             Catalog, Document, Kind,
             aggregate::{Input, Source},

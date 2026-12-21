@@ -1,7 +1,7 @@
 //! Offline actor and HTTP contract tests with synthetic data and loopback listeners.
 //! Only the explicitly ignored Concord test requires a bundled sidecar.
 use anyhow::{Context, Result, ensure};
-use clash_party_native::{
+use clash_club_native::{
     config::{Catalog, Kind},
     engine::{
         events::{Action, Change, Event, Status},
@@ -146,7 +146,7 @@ async fn loopback_mcp_runtime_tools() -> Result<()> {
     ws.stage(&draft.changes)?.commit()?;
     drop(ws);
     let (client, mut events) =
-        Client::start(dir.path().into(), clash_party_native::storage::assets()?)?;
+        Client::start(dir.path().into(), clash_club_native::storage::assets()?)?;
     status(&mut events).await?;
     let running = status(&mut events).await?;
     let version = http.call("get_core_version", json!({})).await?;
@@ -366,7 +366,7 @@ async fn local_mcp_approvals_and_conflicts() -> Result<()> {
 
 #[tokio::test]
 async fn bundled_core_and_preferences_survive_restore_and_restart() -> Result<()> {
-    use clash_party_native::config::backup;
+    use clash_club_native::config::backup;
     use std::fs;
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -424,7 +424,7 @@ async fn bundled_core_and_preferences_survive_restore_and_restart() -> Result<()
 
 #[tokio::test]
 async fn remove_and_undo_restores_files_order_and_links_without_overwriting() -> Result<()> {
-    use clash_party_native::config::Document;
+    use clash_club_native::config::Document;
 
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -536,7 +536,7 @@ async fn unreadable_theme_data_keeps_the_workspace_usable() -> Result<()> {
 
 #[tokio::test]
 async fn proxies_preview_follows_active_profile_and_smart_without_a_core() -> Result<()> {
-    use clash_party_native::engine::{api::Proxies, events::Page};
+    use clash_club_native::engine::{api::Proxies, events::Page};
     use std::sync::Arc;
     async fn snapshot(rx: &mut Receiver<Event>) -> Result<Arc<Proxies>> {
         loop {
@@ -602,7 +602,7 @@ proxy-groups:
 
 #[test]
 fn preview_handles_providers_without_loading_remote_data() -> Result<()> {
-    use clash_party_native::engine::api::Proxies;
+    use clash_club_native::engine::api::Proxies;
     let p = Proxies::preview(&json!({
         "proxies":[{"name":"Local", "type":"http"}],
         "proxy-providers":{

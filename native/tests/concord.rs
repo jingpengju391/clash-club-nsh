@@ -1,7 +1,7 @@
 //! Uses an isolated, loopback core and no real subscriptions. Run with
 //! cargo test --test concord -- --ignored when the sidecars are available.
 use anyhow::Result;
-use clash_party_native::{
+use clash_club_native::{
     config::{Catalog, Kind},
     engine::{
         api::{Connections, Speed},
