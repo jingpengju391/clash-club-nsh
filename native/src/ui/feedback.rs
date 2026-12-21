@@ -13,6 +13,7 @@ pub(super) enum Intent {
     Rule(usize, bool),
     Save,
     Download,
+    QuickDownload,
     Geo,
     Tool,
     Update(Kind, String),
@@ -51,6 +52,9 @@ impl Intent {
                 | Change::WireGuard { .. },
             ) => Self::Save,
             A::Change(Change::Settings(p)) if p.get("webdavUrl").is_some() => Self::Save,
+            A::Fetch(Kind::Profile, _) if s.panel.with_untracked(Option::is_none) => {
+                Self::QuickDownload
+            }
             A::Fetch(..) => Self::Download,
             A::UpdateGeo => Self::Geo,
             A::Tool(_) => Self::Tool,
@@ -90,7 +94,7 @@ impl Intent {
             Self::Proxy(..) => "正在切换节点…",
             Self::Rule(..) => "正在更新规则…",
             Self::Save => "正在保存…",
-            Self::Download => "正在下载配置…",
+            Self::Download | Self::QuickDownload => "正在下载配置…",
             Self::Geo => "正在更新地理数据…",
             Self::Tool => "正在等待内核工具结果…",
             Self::Update(..) => "正在更新配置…",
@@ -161,6 +165,7 @@ impl Feedback {
                 (Rule(i, _), Rule(j, _)) => i == j,
                 (Core(..), Core(..)) => true,
                 (Profile(_), Profile(_)) | (Mode(_), Mode(_)) | (Remove(_), Remove(_)) => true,
+                (Download | QuickDownload, Download | QuickDownload) => true,
                 (Test, Test) => false, // a new test cancels and replaces the previous batch
                 _ => current == next,
             })
@@ -381,7 +386,9 @@ impl State {
                 Intent::Proxy(group, node) => format!("无法切换到「{group} / {node}」。{error}"),
                 Intent::Mode(_) => format!("无法切换代理模式。{error}"),
                 Intent::Profile(_) => format!("无法切换订阅。{error}"),
-                Intent::Download | Intent::Update(..) => format!("下载配置失败。{error}"),
+                Intent::Download | Intent::QuickDownload | Intent::Update(..) => {
+                    format!("下载配置失败。{error}")
+                }
                 _ => error,
             };
             let target = if from_form {
@@ -393,6 +400,9 @@ impl State {
             return;
         }
         match intent {
+            Intent::QuickDownload => {
+                self.notice.set(Some((false, "已下载并保存配置".into())));
+            }
             Intent::Save | Intent::Download => {
                 if from_form {
                     self.close()

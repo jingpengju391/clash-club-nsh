@@ -35,7 +35,7 @@ fn available(s: State) -> bool {
 
 fn can_find(s: State) -> bool {
     match s.page.get() {
-        Page::Profiles | Page::Overrides | Page::Rules => true,
+        Page::Overrides | Page::Rules => true,
         Page::Proxies => s.has_profile(),
         Page::Connections | Page::Logs | Page::Providers => s.running(),
         _ => false,
@@ -158,7 +158,6 @@ fn choices(s: State) -> Vec<Choice> {
     if can_find(s) {
         let title = match page {
             Page::Proxies => "搜索全部节点",
-            Page::Profiles => "查找订阅",
             Page::Overrides => "查找覆写",
             Page::Logs => "筛选日志",
             Page::Providers => "查找外部资源",

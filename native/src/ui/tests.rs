@@ -3311,6 +3311,80 @@ fn http_test_requires_a_valid_port_and_explicit_consent() -> Result<(), String> 
 }
 
 #[test]
+fn subscription_toolbar_opens_dialog_and_downloads_clipboard() -> Result<(), String> {
+    #[component]
+    fn QuickSubscriptionFixture() -> impl IntoElement {
+        let s = running_state();
+        let (client, mut actions) = crate::engine::service::Client::capture();
+        s.client.replace(Some(client));
+        s.goto(Page::Profiles);
+        let task = spawn(async move {
+            let mut attempts = 0;
+            while let Some((action, ticket)) = actions.recv().await {
+                if let Action::Fetch(kind, item) = action {
+                    assert_eq!(kind, Kind::Profile);
+                    assert_eq!(item["interval"], 0);
+                    assert_eq!(item["useProxy"], false);
+                    assert_eq!(item["autoUpdate"], false);
+                    let url = string(&item, "url");
+                    attempts += 1;
+                    let result = if attempts == 1 {
+                        assert_eq!(url, "https://first.example/sub");
+                        Err("模拟下载失败".into())
+                    } else {
+                        assert_eq!(
+                            url,
+                            if attempts == 2 {
+                                "https://first.example/sub"
+                            } else {
+                                "https://clipboard.example/sub"
+                            }
+                        );
+                        Ok(())
+                    };
+                    s.receive(Event::Completed(ticket.unwrap(), result));
+                }
+            }
+        });
+        cleanup(move || task.cancel());
+        crate::window(s)
+    }
+
+    let mut app = fixture_on(
+        Root::of::<QuickSubscriptionFixture>(),
+        nsh_core::platform::Os::MacOs,
+        1120.,
+        740.,
+    );
+    app.wait_for("label:添加订阅")?;
+    assert!(!app.shows("label:订阅地址"));
+    app.press("label:添加订阅")?;
+    app.wait_for("role:dialog[添加订阅]")?;
+    app.press("label:返回")?;
+    app.wait_for_gone("role:dialog", Duration::from_secs(1))?;
+    app.set_clipboard(Some("invalid".into()));
+    app.press("label:粘贴")?;
+    app.wait_for("请输入 HTTP 或 HTTPS 地址")?;
+    app.set_clipboard(Some("https://first.example/sub".into()));
+    app.press("label:粘贴")?;
+    app.wait_for("下载配置失败。模拟下载失败")?;
+    app.press("label:粘贴")?;
+    app.wait_for("已下载并保存配置")?;
+    app.press("label:添加订阅")?;
+    app.wait_for("role:dialog[添加订阅]")?;
+    app.press("label:返回")?;
+    app.wait_for_gone("role:dialog", Duration::from_secs(1))?;
+    app.set_clipboard(None);
+    app.press("label:粘贴")?;
+    app.wait_for("剪贴板中没有订阅地址")?;
+    app.set_clipboard(Some("  https://clipboard.example/sub  ".into()));
+    app.press("label:粘贴")?;
+    app.wait_for("已下载并保存配置")?;
+    assert!(!app.shows("role:dialog[添加订阅]"));
+    Ok(())
+}
+
+#[test]
 fn inactive_subscription_preview_and_test_stay_separate_from_activation() -> Result<(), String> {
     #[component]
     fn PreviewFixture() -> impl IntoElement {
@@ -3320,7 +3394,7 @@ fn inactive_subscription_preview_and_test_stay_separate_from_activation() -> Res
         let other = draft
             .add(
                 Kind::Profile,
-                json!({"name":"Second"}),
+                json!({"name":"Second","type":"remote","updated":1760000000000_i64,"extra":{"upload": 0, "download": 50 * 1024 * 1024 * 1024_u64, "total": 100 * 1024 * 1024 * 1024_u64,"expire":1800000000_i64}}),
                 "rules: ['MATCH,DIRECT']".into(),
             )
             .unwrap();
@@ -3374,8 +3448,48 @@ fn inactive_subscription_preview_and_test_stay_separate_from_activation() -> Res
             h,
         );
         app.wait_for("Live endpoint")?;
+        let title = app.screen().layout("text:订阅管理")?.unwrap().bounds;
+        let aggregate = app.screen().layout("label:新建聚合")?.unwrap().bounds;
+        let backup = app.screen().layout("label:导入与备份")?.unwrap().bounds;
+        let paste = app.screen().layout("label:粘贴")?.unwrap().bounds;
+        let add = app.screen().layout("label:添加订阅")?.unwrap().bounds;
+        let center_y = |bounds: Bounds<Points>| bounds.origin.y.0 + bounds.size.height.0 / 2.;
+        for control in [aggregate, backup, paste] {
+            assert!((center_y(title) - center_y(control)).abs() < 2.);
+            assert!((control.size.height.0 - add.size.height.0).abs() < 1.);
+        }
+        assert!((center_y(title) - center_y(add)).abs() < 2.);
+        assert!(title.origin.x.0 < aggregate.origin.x.0 && paste.origin.x.0 < add.origin.x.0);
+        let count = app.screen().layout("text:共 2 份订阅")?.unwrap().bounds;
+        let gap = count.origin.y.0 - add.origin.y.0 - add.size.height.0;
+        assert!((0. ..=18.).contains(&gap), "toolbar to count gap: {gap}");
         let target = "label:预览订阅 Second";
-        app.press(target)?;
+        app.wait_for("剩余 50.0 GiB")?;
+        let badge = app.screen().layout("text:远程")?.unwrap();
+        let card = app.screen().layout(target)?.unwrap().bounds;
+        let dates = app
+            .screen()
+            .layout("label:预览订阅 Second >> id:subscription-dates")?
+            .unwrap();
+        assert!(!badge.clipped && !dates.clipped);
+        assert!(dates.bounds.origin.y.0 > badge.bounds.origin.y.0);
+        assert!(
+            (card.origin.x.0 + card.size.width.0
+                - dates.bounds.origin.x.0
+                - dates.bounds.size.width.0
+                - 16.)
+                .abs()
+                < 3.
+        );
+        app.press("label:更多操作 Second")?;
+        app.wait_for("label:重命名")?;
+        assert!(app.shows("Live endpoint"));
+        app.press("label:更多操作 Second")?;
+        let bounds = app.screen().layout(target)?.unwrap().bounds;
+        app.press_at(
+            target,
+            point(bounds.size.width - px(8.), bounds.size.height - px(8.)),
+        )?;
         app.wait_for("Other endpoint")?;
         app.wait_for("使用中")?;
         let left = app.screen().layout(target)?.unwrap();
@@ -3717,7 +3831,9 @@ fn rule_edits_manage_another_profile_and_both_scopes() -> Result<(), String> {
     app.wait_for("text:Travel")?;
     app.press("text:Travel")?;
     app.wait_for("label:应用")?;
-    app.wait_for("text:添加规则时自动创建覆写")?;
+    assert!(!app.shows("text:订阅规则保存位置"));
+    assert!(!app.shows("label:当前运行配置"));
+    assert!(!app.shows("text:覆写应用到所选订阅，开启全局时应用到所有订阅。"));
     app.press("label:更多操作 Custom")?;
     app.wait_for("label:绑定订阅规则")?;
     app.press("label:全局规则")?;
@@ -3781,7 +3897,7 @@ fn rule_edits_manage_another_profile_and_both_scopes() -> Result<(), String> {
 }
 
 #[test]
-fn rule_edits_preserve_yaml_and_validate_from_profile_and_rules() -> Result<(), String> {
+fn rule_edits_preserve_yaml_and_validate_from_overrides_and_rules() -> Result<(), String> {
     let mut app = fixture_on(
         Root::of::<RuleEditsFixture>(),
         nsh_core::platform::Os::Windows,
@@ -3789,8 +3905,14 @@ fn rule_edits_preserve_yaml_and_validate_from_profile_and_rules() -> Result<(), 
         760.,
     );
     app.press("label:订阅管理")?;
+    app.wait_for("label:添加订阅")?;
+    assert!(!app.shows("label:运行配置"));
     app.press("label:更多操作 Offline")?;
-    app.press("label:规则覆写")?;
+    for label in ["内核解析", "导出分享链接", "导出展开的 YAML", "规则覆写"] {
+        assert!(!app.shows(&format!("label:{label}")));
+    }
+    app.press("覆写")?;
+    app.press("label:订阅规则")?;
     app.wait_for("role:dialog[规则覆写]")?;
     app.press("label:YAML")?;
     let input = "label:规则覆写 YAML";
@@ -3807,9 +3929,9 @@ fn rule_edits_preserve_yaml_and_validate_from_profile_and_rules() -> Result<(), 
     let yaml = "# sample\nrule-overrides:\n  prepend: ['DOMAIN,manual.test,DIRECT']\ntun:\n  route-exclude-address: [192.168.1.0/24]";
     app.clear(input)?;
     app.type_text(input, yaml)?;
-    app.press("label:全局规则")?;
+    app.press("role:dialog[规则覆写] >> label:全局规则")?;
     assert_eq!(app.screen().input_field_text(input)?, Some("{}"));
-    app.press("label:订阅规则")?;
+    app.press("role:dialog[规则覆写] >> label:订阅规则")?;
     app.press("label:图形编辑")?;
     app.wait_for("text:manual.test")?;
     app.press("label:YAML")?;

@@ -59,13 +59,15 @@ pub(super) fn import(s: State, path: PathBuf) {
 
 fn metadata(item: &Value, kind: Kind) -> String {
     let mut parts = vec![];
-    parts.push(if is_aggregate(item) {
-        format!("聚合 · {} 个来源", array(item, "sources").len())
-    } else if item["type"] == "remote" {
-        "远程".to_owned()
-    } else {
-        "本地".to_owned()
-    });
+    if kind != Kind::Profile || item["type"] != "remote" {
+        parts.push(if is_aggregate(item) {
+            format!("聚合 · {} 个来源", array(item, "sources").len())
+        } else if item["type"] == "remote" {
+            "远程".to_owned()
+        } else {
+            "本地".to_owned()
+        });
+    }
     if kind == Kind::Override {
         parts.push(
             if item["ext"] == "js" {
@@ -78,6 +80,20 @@ fn metadata(item: &Value, kind: Kind) -> String {
     } else if !array(item, "override").is_empty() {
         parts.push(format!("{} 项覆写", array(item, "override").len()));
     }
+    if let Some(note) = item["linkImport"].as_str() {
+        parts.push(note.to_owned());
+    }
+    if kind != Kind::Profile {
+        let dates = profile_dates(item);
+        if !dates.is_empty() {
+            parts.push(dates);
+        }
+    }
+    parts.join("    ·    ")
+}
+
+fn profile_dates(item: &Value) -> String {
+    let mut parts = vec![];
     if let Some(t) = item["updated"]
         .as_i64()
         .and_then(chrono::DateTime::from_timestamp_millis)
@@ -88,18 +104,7 @@ fn metadata(item: &Value, kind: Kind) -> String {
                 .to_string(),
         );
     }
-    if let Some(note) = item["linkImport"].as_str() {
-        parts.push(note.to_owned());
-    }
-    let extra = &item["extra"];
-    if let Some(total) = extra["total"].as_u64().filter(|n| *n > 0) {
-        let used = extra["upload"]
-            .as_u64()
-            .unwrap_or_default()
-            .saturating_add(extra["download"].as_u64().unwrap_or_default());
-        parts.push(format!("已用 {} / {}", bytes(used), bytes(total)));
-    }
-    if let Some(t) = extra["expire"]
+    if let Some(t) = item["extra"]["expire"]
         .as_i64()
         .filter(|n| *n > 0)
         .and_then(|sec| chrono::DateTime::from_timestamp(sec, 0))
@@ -156,33 +161,6 @@ fn more_actions(
         let key = id.clone();
         actions = actions.child(button("订阅设置", move || {
             s.panel.set(Some(Panel::Source(kind, key.clone())))
-        }));
-    }
-    if kind == Kind::Profile {
-        let key = id.clone();
-        let profile = id.clone();
-        actions = actions.child(button("内核解析", move || {
-            s.send(Action::Profile(crate::engine::profiles::Request::Inspect(
-                profile.clone(),
-            )))
-        }));
-        for (links, title, name) in [
-            (true, "导出分享链接", "nodes.txt"),
-            (false, "导出展开的 YAML", "profile.yaml"),
-        ] {
-            let profile = id.clone();
-            actions=actions.child(button(title,move||{
-                let id=profile.clone();
-                save_as(s,name,move|path|{
-                    s.confirm(title,if links {"将使用明文保存节点链接和凭据。仅导出内核支持分享格式的静态节点，请妥善保管。"}else{"将明文保存订阅及密钥，展开 YAML 引用。副本不包含应用覆写和 DNS 保护，请勿直接分享。"},Action::Profile(crate::engine::profiles::Request::Export{id,path,links}));
-                });
-            }));
-        }
-        actions = actions.child(button("规则覆写", move || {
-            s.send(Action::RuleOverrides {
-                profile: key.clone(),
-                global: false,
-            })
         }));
     }
     if kind == Kind::Override
@@ -355,6 +333,7 @@ fn entry(
                         });
                     },
                 )
+                .opacity(if attached && !global { 0.50 } else { 1.0 })
                 .disabled(move || global || !has_profile || s.busy.get())
             });
         if let Some(profile) = profile.filter(|p| p["ruleOverride"] == id).or_else(|| {
@@ -411,10 +390,22 @@ fn entry(
     )
     .label(format!("更多操作 {name}"));
     let details = metadata(item, kind);
+    let remote_badge = (kind == Kind::Profile && item["type"] == "remote").then(|| {
+        row()
+            .gap(px(6.))
+            .rounded(px(6.))
+            .px(px(7.))
+            .py(px(3.))
+            .flex_shrink_0()
+            .bg(tint())
+            .child(dot(accent()))
+            .child(secondary("远程").text_color(accent()).text_size(px(11.)))
+    });
     let title = row()
         .min_w(px(0.))
         .gap(px(8.))
         .child(heading(name).truncate().min_w(px(0.)))
+        .children(remote_badge)
         .child(when(selected, move || {
             row()
                 .transition_colors()
@@ -469,16 +460,62 @@ fn entry(
     let managed = managed.to_owned();
     let target = id.clone();
     let highlight = id.clone();
-    let info = if kind == Kind::Profile {
-        control(
-            format!("预览订阅 {}", string(item, "name")),
-            move || s.preview.id.set(target.clone()),
-        )
-        .hover(|h| h.bg(inset()))
-    } else {
+    let mut entry_card = card();
+    if kind == Kind::Profile {
+        entry_card = entry_card
+            .role(AccessibilityRole::Button)
+            .label(format!("预览订阅 {}", string(item, "name")))
+            .focusable(true)
+            .cursor_pointer()
+            .focus_visible(|v| v.outline(px(2.)).outline_color(accent()))
+            .hover(|v| v.bg(hover()))
+            .on_press(move || s.preview.id.set(target.clone()));
+    }
+    let (used, total, usage) = sidebar::usage(item, false);
+    let quota = (kind == Kind::Profile && total > 0).then(|| {
         view()
-    };
-    card()
+            .pl(px(50.))
+            .gap(px(6.))
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .child(secondary(format!("已用 {usage}")).flex_1())
+                    .child(label(format!("剩余 {}", bytes(total.saturating_sub(used))))),
+            )
+            .child(
+                view()
+                    .w_full()
+                    .h(px(6.))
+                    .rounded(px(3.))
+                    .bg(inset())
+                    .overflow_hidden()
+                    .child(
+                        view()
+                            .w(relative(used.min(total) as f32 / total as f32))
+                            .h_full()
+                            .rounded(px(3.))
+                            .bg(if used >= total {
+                                danger()
+                            } else {
+                                selected_edge()
+                            }),
+                    ),
+            )
+    });
+    if kind == Kind::Profile {
+        let dates = profile_dates(item);
+        if !dates.is_empty() {
+            actions = actions.child(
+                secondary(dates)
+                    .text_right()
+                    .flex_1()
+                    .min_w(px(118.))
+                    .test_id("subscription-dates"),
+            );
+        }
+    }
+    entry_card
         .key(id)
         .transition_colors()
         .duration(transitions::RESPONSE)
@@ -495,7 +532,8 @@ fn entry(
             row()
                 .gap(px(12.))
                 .child(
-                    info.flex_1()
+                    view()
+                        .flex_1()
                         .min_w(px(0.))
                         .flex_row()
                         .items_center()
@@ -507,11 +545,12 @@ fn entry(
                                 .flex_1()
                                 .gap(px(5.))
                                 .child(title)
-                                .child(secondary(details)),
+                                .children((!details.is_empty()).then(|| secondary(details))),
                         ),
                 )
                 .child(more),
         )
+        .children(quota)
         .child(actions.pl(px(50.)))
         .child(when(
             move || open.get(),
@@ -533,6 +572,36 @@ fn entry(
         ))
 }
 
+fn add_subscription(s: State, address: &str) {
+    let url = address.trim();
+    if crate::config::subscription::parse_url(url).is_err() {
+        s.error("请输入 HTTP 或 HTTPS 地址".into());
+        return;
+    }
+    s.send(Action::Fetch(
+        Kind::Profile,
+        json!({
+            "name": "",
+            "url": url,
+            "useProxy": false,
+            "interval": 0,
+            "autoUpdate": false,
+            "allowFixedInterval": true
+        }),
+    ));
+}
+
+fn paste_subscription(s: State) {
+    spawn(async move {
+        let address = clipboard_text().await;
+        if address.trim().is_empty() {
+            s.error("剪贴板中没有订阅地址".into());
+            return;
+        }
+        add_subscription(s, &address);
+    });
+}
+
 pub(super) fn library(s: State, kind: Kind) -> View {
     let profiles = kind == Kind::Profile;
     let expanded = signal(String::new());
@@ -549,27 +618,38 @@ pub(super) fn library(s: State, kind: Kind) -> View {
             c.current().to_owned()
         }
     });
-    let mut toolbar = row().gap(px(7.)).child(primary_button(
-        if profiles {
-            "添加订阅"
-        } else {
-            "添加覆写"
-        },
-        move || s.add(kind),
-    ));
-    if profiles {
-        toolbar = toolbar
-            .child(button("新建聚合", move || {
-                s.panel.set(Some(Panel::Aggregate(None)))
-            }))
-            .child(disclosure(
-                "导入与备份",
-                move || backups.get(),
-                move || backups.update(|v| *v = !*v),
-            ));
+    let downloading = move || {
+        s.busy.get()
+            || s.feedback.has(|intent| {
+                matches!(
+                    intent,
+                    feedback::Intent::Download | feedback::Intent::QuickDownload
+                )
+            })
+    };
+    let toolbar = if profiles {
+        row()
+            .gap(px(8.))
+            .child(
+                button("新建聚合", move || {
+                    s.panel.set(Some(Panel::Aggregate(None)))
+                })
+                .min_h(px(35.)),
+            )
+            .child(
+                disclosure(
+                    "导入与备份",
+                    move || backups.get(),
+                    move || backups.update(|v| *v = !*v),
+                )
+                .min_h(px(35.)),
+            )
     } else {
-        toolbar = toolbar.child(button("添加 WireGuard", move || s.wg()).test_id("add-wg"));
-    }
+        row()
+            .gap(px(7.))
+            .child(primary_button("添加覆写", move || s.add(kind)))
+            .child(button("添加 WireGuard", move || s.wg()).test_id("add-wg"))
+    };
     let what = if profiles { "订阅" } else { "覆写" };
     let entries = view()
         .flex_1()
@@ -609,7 +689,79 @@ pub(super) fn library(s: State, kind: Kind) -> View {
         .min_h(px(0.))
         .gap_3()
         .child(if profiles {
-            settings::check_report(s)
+            view()
+                .gap(px(0.))
+                .child(
+                    page_header(s, Page::Profiles).child(spacer()).child(
+                        row()
+                            .gap(px(8.))
+                            .child(toolbar.flex_shrink_0())
+                            .child(
+                                control("粘贴", move || paste_subscription(s))
+                                    .size(px(35.))
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(surface())
+                                    .border_1()
+                                    .border_color(outline())
+                                    .hover(|s| s.bg(hover()))
+                                    .child(icon(
+                                        "M8 5H5v16h14V5h-3M8 3h8v4H8zM8 12h8M8 16h6",
+                                        18.,
+                                        ink(),
+                                    ))
+                                    .disabled(downloading),
+                            )
+                            .child(
+                                primary_button("添加订阅", move || s.add(Kind::Profile))
+                                    .disabled(downloading),
+                            ),
+                    ),
+                )
+                .child(when(
+                    move || !s.preflight.with(String::is_empty),
+                    move || settings::check_report(s).pb(px(12.)),
+                ))
+                .child(when(
+                    move || backups.get(),
+                    move || {
+                        view().pb(px(12.)).child(
+                            card()
+                                .p(px(11.))
+                                .gap_2()
+                                .child(
+                                    row()
+                                        .flex_wrap()
+                                        .child(
+                                            button("从旧版导入", move || migrate(s))
+                                                .disabled(move || s.running()),
+                                        )
+                                        .child(
+                                            button("导入备份", move || restore(s))
+                                                .disabled(move || s.running()),
+                                        )
+                                        .child(button("导出备份", move || backup(s))),
+                                )
+                                .child(secondary(move || {
+                                    if s.running() {
+                                        "导入前请先停止内核。运行期间仍可导出备份。"
+                                    } else {
+                                        "导入会替换当前配置，替换前会自动备份。"
+                                    }
+                                })),
+                        )
+                    },
+                ))
+                .child(
+                    secondary(move || {
+                        s.config().map_or_else(String::new, |c| {
+                            let count = c.items(kind).len();
+                            format!("共 {count} 份订阅")
+                        })
+                    })
+                    .truncate(),
+                )
         } else {
             let choices = move || {
                 s.config().map_or_else(Vec::new, |c| {
@@ -633,7 +785,7 @@ pub(super) fn library(s: State, kind: Kind) -> View {
             // The theme can replace the first frame before NSH mounts the
             // select. Bind it only once its host has survived layout.
             let mounted = signal(false);
-            row()
+            let management = row()
                 .child(secondary("管理订阅"))
                 .child(
                     view()
@@ -654,101 +806,12 @@ pub(super) fn library(s: State, kind: Kind) -> View {
                         )),
                 )
                 .child(button("全局规则", move || open(true)))
-                .child(button("订阅规则", move || open(false)))
+                .child(button("订阅规则", move || open(false)));
+            view()
+                .gap_3()
+                .child(management)
+                .child(toolbar.child(activity::search(s, "搜索覆写名称", false)))
         })
-        .child(when(
-            move || {
-                !profiles
-                    && s.config()
-                        .is_some_and(|c| c.item(Kind::Profile, &managed.get()).is_ok())
-            },
-            move || {
-                dynamic(move || {
-                    let profile = managed.get();
-                    let Some(c) = s.config() else {
-                        return view();
-                    };
-                    let bound = crate::config::rule_edits::binding(&c, &profile);
-                    let mut line = row()
-                        .gap_2()
-                        .flex_wrap()
-                        .child(secondary("订阅规则保存位置"));
-                    if bound.is_empty() {
-                        line = line.child(secondary("添加规则时自动创建覆写"));
-                    } else if let Ok(item) = c.item(Kind::Override, &bound) {
-                        line = line.child(label(string(item, "name").to_owned()));
-                    }
-                    line
-                })
-            },
-        ))
-        .child(toolbar.child(activity::search(
-            s,
-            if profiles {
-                "搜索订阅名称"
-            } else {
-                "搜索覆写名称"
-            },
-            false,
-        )))
-        .child(when(
-            move || profiles && backups.get(),
-            move || {
-                card()
-                    .p(px(11.))
-                    .gap_2()
-                    .child(
-                        row()
-                            .flex_wrap()
-                            .child(
-                                button("从旧版导入", move || migrate(s))
-                                    .disabled(move || s.running()),
-                            )
-                            .child(
-                                button("导入备份", move || restore(s))
-                                    .disabled(move || s.running()),
-                            )
-                            .child(button("导出备份", move || backup(s))),
-                    )
-                    .child(secondary(move || {
-                        if s.running() {
-                            "导入前请先停止内核。运行期间仍可导出备份。"
-                        } else {
-                            "导入会替换当前配置，替换前会自动备份。"
-                        }
-                    }))
-            },
-        ))
-        .child(
-            row()
-                .child(
-                    secondary(move || {
-                        s.config().map_or_else(String::new, |c| {
-                            if profiles {
-                                let count = c.items(kind).len();
-                                format!("共 {count} 份订阅")
-                            } else {
-                                "覆写应用到所选订阅，开启全局时应用到所有订阅。".to_owned()
-                            }
-                        })
-                    })
-                    .flex_1()
-                    .truncate(),
-                )
-                .child(when(
-                    move || s.config().is_some_and(|c| c.has_profile()),
-                    move || {
-                        button(
-                            if profiles {
-                                "运行配置"
-                            } else {
-                                "当前运行配置"
-                            },
-                            move || s.send(Action::Read(Document::Runtime)),
-                        )
-                    },
-                )),
-        )
         .child(if profiles {
             row()
                 .flex_1()

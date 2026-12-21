@@ -347,7 +347,7 @@ impl State {
                 && self.feedback.duplicate(next)
             {
                 match next {
-                    feedback::Intent::Download => {
+                    feedback::Intent::Download | feedback::Intent::QuickDownload => {
                         self.error("上次添加的配置仍在下载，请等下载完成后再保存。".into())
                     }
                     feedback::Intent::Save => self.error("上次修改仍在保存，请稍后重试。".into()),
