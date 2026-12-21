@@ -5,7 +5,7 @@ defineTheme({
   id: 'example.system',
   name: '系统原生',
   author: 'Clash Club',
-  version: '1.4.2',
+  version: '1.4.3',
   systemAccent: true,
   windowBackdrop: 'window',
   fullBleed: true,
@@ -102,12 +102,10 @@ defineTheme({
             )
           ),
           ui.stack(
-            { gap: 8, padding: 2 },
+            { gap: 6, padding: 2 },
             ui.slot('subscription'),
-            ui.slot('commands'),
-            ui.row({ align: 'center', gap: 4 }, ui.slot('themes'), ui.slot('pin'), ui.spacer())
-          ),
-          ui.nav('settings', 'sidebar', nav)
+            ui.nav('settings', 'sidebar', nav)
+          )
         )
     return {
       topBar: false,
@@ -169,6 +167,14 @@ defineTheme({
     return [
       ui.stack(
         { padding: 20, gap: 12 },
+        ui.row(
+          { align: 'center', gap: 8 },
+          ui.value('profile', 'ink', 15, true),
+          ui.spacer(),
+          ui.slot('commands'),
+          ui.slot('themes'),
+          ui.slot('pin')
+        ),
         kpis,
         ...middle,
         ui.card(glassCard, ui.slot('exit')),

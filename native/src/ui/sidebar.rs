@@ -279,6 +279,14 @@ fn quota(item: &Value, meter: Entrance) -> View {
 }
 
 pub(super) fn profile(s: State) -> View {
+    profile_card(s, true)
+}
+
+pub(in crate::ui) fn profile_slot(s: State) -> View {
+    profile_card(s, false)
+}
+
+fn profile_card(s: State, show_inspect: bool) -> View {
     let meter = Entrance::meter();
     view()
         .relative()
@@ -315,7 +323,13 @@ pub(super) fn profile(s: State) -> View {
                 .child(
                     row()
                         .h(px(20.))
-                        .pr(px(if can_update { 49. } else { 23. }))
+                        .pr(px(if show_inspect && can_update {
+                            49.
+                        } else if show_inspect || can_update {
+                            23.
+                        } else {
+                            0.
+                        }))
                         .child(
                             label(title)
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -330,17 +344,15 @@ pub(super) fn profile(s: State) -> View {
                 });
             let mut panel = view().relative().size_full().child(card);
             if let Some(item) = active {
-                let mut actions = row()
-                    .gap(px(0.))
-                    .absolute()
-                    .right(px(4.))
-                    .top(px(3.))
-                    .child(rail_action(
+                let mut actions = row().gap(px(0.)).absolute().right(px(4.)).top(px(3.));
+                if show_inspect {
+                    actions = actions.child(rail_action(
                         "查看运行配置",
                         Page::Profiles.path(),
                         rail_muted(),
                         move || s.send(Action::Read(Document::Runtime)),
                     ));
+                }
                 if can_update {
                     let id = string(item, "id").to_owned();
                     let updating = id.clone();
