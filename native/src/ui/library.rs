@@ -689,22 +689,17 @@ pub(super) fn library(s: State, kind: Kind) -> View {
                 };
                 return stack().gap(px(10.)).children(rows);
             }
+            let separator = |label: &'static str| {
+                row()
+                    .gap(px(8.))
+                    .child(secondary(label))
+                    .child(view().h(px(1.)).flex_1().bg(border()))
+            };
             stack()
                 .gap(px(10.))
-                .child(
-                    row()
-                        .gap(px(8.))
-                        .child(secondary("已启用"))
-                        .child(divider().flex_1()),
-                )
+                .child(separator("已启用"))
                 .children(enabled)
-                .child(
-                    row()
-                        .pt(px(4.))
-                        .gap(px(8.))
-                        .child(secondary("未启用"))
-                        .child(divider().flex_1()),
-                )
+                .child(separator("未启用").pt(px(4.)))
                 .children(disabled)
         })));
     view()
@@ -824,35 +819,32 @@ pub(super) fn library(s: State, kind: Kind) -> View {
             // The theme can replace the first frame before NSH mounts the
             // select. Bind it only once its host has survived layout.
             let mounted = signal(false);
-            row()
-                .gap(px(8.))
-                .child(primary_button("添加覆写", move || s.add(kind)).flex_shrink_0())
-                .child(
-                    activity::search(s, "搜索覆写名称", false)
-                        .flex_1()
-                        .min_w(px(140.)),
-                )
-                .child(secondary("管理订阅").flex_shrink_0())
-                .child(
-                    view()
-                        .h(px(38.))
-                        .flex_1()
-                        .min_w(px(140.))
-                        .on_layout(move |_: &Bounds<Points>| mounted.set(true))
-                        .child(when(
-                            move || mounted.get(),
-                            move || {
-                                rule_edits::picker(
-                                    "管理订阅",
-                                    choices,
-                                    move || managed.get(),
-                                    move |v| selection.set(v),
-                                )
-                            },
-                        )),
-                )
-                .child(button("全局规则", move || open(true)).flex_shrink_0())
-                .child(button("订阅规则", move || open(false)).flex_shrink_0())
+            page_header(s, Page::Overrides).child(spacer()).child(
+                row()
+                    .gap(px(8.))
+                    .child(secondary("管理订阅").flex_shrink_0())
+                    .child(
+                        view()
+                            .h(px(38.))
+                            .w(px(200.))
+                            .min_w(px(120.))
+                            .on_layout(move |_: &Bounds<Points>| mounted.set(true))
+                            .child(when(
+                                move || mounted.get(),
+                                move || {
+                                    rule_edits::picker(
+                                        "管理订阅",
+                                        choices,
+                                        move || managed.get(),
+                                        move |v| selection.set(v),
+                                    )
+                                },
+                            )),
+                    )
+                    .child(button("全局规则", move || open(true)).flex_shrink_0())
+                    .child(button("订阅规则", move || open(false)).flex_shrink_0())
+                    .child(primary_button("添加覆写", move || s.add(kind)).flex_shrink_0()),
+            )
         })
         .child(if profiles {
             row()
