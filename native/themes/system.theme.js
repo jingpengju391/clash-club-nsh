@@ -5,7 +5,7 @@ defineTheme({
   id: 'example.system',
   name: '系统原生',
   author: 'Clash Club',
-  version: '1.5.1',
+  version: '1.5.2',
   systemAccent: true,
   windowBackdrop: 'window',
   fullBleed: true,
@@ -202,8 +202,9 @@ defineTheme({
     )
     const switchCard = ui.card(
       { ...glassCard, grow: true, gap: 12 },
-      ui.slot('segments'),
-      ui.slot('network')
+      ui.slot('network'),
+      ui.spacer(),
+      ui.slot('segments')
     )
     const middle = compact
       ? [chartCard, switchCard]

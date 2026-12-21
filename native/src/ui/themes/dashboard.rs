@@ -90,16 +90,20 @@ fn reading(s: State, key: Reading) -> String {
             .find(|(id, _)| s.mode_is(id))
             .map_or("—", |(_, title)| title)
             .to_string(),
-        Reading::Status => s.feedback.status_progress().unwrap_or_else(|| {
-            if s.listening() {
-                "运行中"
-            } else if s.running() {
-                "就绪"
-            } else {
-                "已停止"
-            }
-            .to_owned()
-        }),
+        Reading::Status => s
+            .feedback
+            .core_message()
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                if s.listening() {
+                    "运行中"
+                } else if s.running() {
+                    "就绪"
+                } else {
+                    "已停止"
+                }
+                .to_owned()
+            }),
         Reading::Core => s.status.with(|st| {
             st.as_ref()
                 .map(|v| {
