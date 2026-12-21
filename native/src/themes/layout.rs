@@ -123,6 +123,8 @@ impl GlassStyle {
 pub struct Frame {
     #[serde(default)]
     pub top: Vec<Widget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar: Option<Widget>,
     #[serde(
         default,
         rename = "topBackdrop",
@@ -137,6 +139,8 @@ pub struct Frame {
         skip_serializing_if = "Option::is_none"
     )]
     pub top_bg_alpha: Option<f32>,
+    #[serde(default, rename = "topBorder", skip_serializing_if = "Option::is_none")]
+    pub top_border: Option<bool>,
     pub body: Widget,
     #[serde(default)]
     pub pages: BTreeMap<Page, Widget>,
@@ -374,6 +378,7 @@ pub enum Nav {
     Icon,
     Tile,
     Button,
+    Sidebar,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -891,6 +896,14 @@ impl Frame {
             bar.pages == 0 && bar.charts == 0,
             "标题栏不能包含页面或图表"
         );
+        if let Some(sidebar) = &self.sidebar {
+            let mut side = Check::default();
+            side.widget(theme, sidebar, 1)?;
+            ensure!(
+                side.pages == 0 && side.charts == 0,
+                "侧边栏不能包含页面或图表"
+            );
+        }
         for body in std::iter::once(&self.body).chain(self.pages.values()) {
             let mut check = Check::default();
             check.widget(theme, body, 1)?;

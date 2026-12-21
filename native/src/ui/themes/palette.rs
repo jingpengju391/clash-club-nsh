@@ -65,8 +65,24 @@ impl Palette {
         let background = solid(theme.background);
         let surface = solid(explicit("card", background));
         let ink = legible(theme.foreground, surface, 5.);
+        let deepen_for_white = |color: Hsla| {
+            let white = Hsla::white();
+            if color.contrast_ratio(white) >= 4.5 || color.l > 0.72 {
+                return color;
+            }
+            let black = Hsla::black();
+            for i in 1..=10 {
+                let candidate = color.mix_oklab(black, i as f32 * 0.05);
+                if candidate.contrast_ratio(white) >= 4.5 {
+                    return candidate;
+                }
+            }
+            color
+        };
         let accent_source = if plugin.system_accent {
-            system_accent.unwrap_or(theme.primary)
+            system_accent
+                .map(|c| AdaptiveColor::new(deepen_for_white(c.light), deepen_for_white(c.dark)))
+                .unwrap_or(theme.primary)
         } else {
             theme.primary
         };

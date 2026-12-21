@@ -12,11 +12,14 @@ pub(in crate::ui) fn workspace(s: State) -> Option<View> {
     let small = computed(compact);
     let frames = Arc::new(shell);
     let nav = frames.clone();
+    let side_frames = frames.clone();
     let order = computed(move || s.themes.preferences.with(|p| p.order.clone()));
     // The app keeps its own drag region, command palette, and escape
     // route back to the store even if a plugin mis-sizes its body.
+    let has_split = frames.wide.sidebar.is_some() || frames.compact.sidebar.is_some();
     let top_backdrop = frames.wide.top_backdrop;
     let top_glass = frames.wide.top_glass;
+    let top_border = frames.wide.top_border.unwrap_or(true);
     let top_bg_alpha = frames.wide.top_bg_alpha.or_else(|| {
         (top_backdrop.is_some() || top_glass.is_some() || s.themes.window_backdrop().is_some())
             .then_some(0.72)
@@ -25,7 +28,6 @@ pub(in crate::ui) fn workspace(s: State) -> Option<View> {
         .window_drag(true)
         .h(px(TITLE_BAR_HEIGHT))
         .flex_shrink_0()
-        .pl(title_bar_padding)
         .pr(px(15.))
         .bg(move || {
             let color = surface();
@@ -34,9 +36,15 @@ pub(in crate::ui) fn workspace(s: State) -> Option<View> {
             } else {
                 color
             }
-        })
-        .border_b_1()
-        .border_color(border());
+        });
+    top = if has_split {
+        top.pl(px(15.))
+    } else {
+        top.pl(title_bar_padding)
+    };
+    if top_border {
+        top = top.border_b_1().border_color(border());
+    }
     if let Some(material) = top_backdrop {
         let mut backdrop = nsh_core::MacOsBackdrop::default();
         backdrop.material = material.to_macos();
@@ -91,6 +99,51 @@ pub(in crate::ui) fn workspace(s: State) -> Option<View> {
             };
             untracked(|| dashboard::widget(s, item)).flex_1()
         }));
+    if has_split {
+        let sidebar = dynamic(move || {
+            let frame = side_frames.at(small.get());
+            let Some(sidebar) = &frame.sidebar else {
+                return view();
+            };
+            let content = untracked(|| dashboard::widget(s, sidebar))
+                .h_full()
+                .pt(px(TITLE_BAR_HEIGHT));
+            view()
+                .h_full()
+                .relative()
+                .border_r_1()
+                .border_color(border())
+                .child(content)
+                .child(
+                    view()
+                        .absolute()
+                        .top(px(0.))
+                        .left(px(0.))
+                        .right(px(0.))
+                        .h(px(TITLE_BAR_HEIGHT))
+                        .window_drag(true),
+                )
+        });
+        let main = view()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .child(top)
+            .child(body);
+        return Some(
+            view()
+                .size_full()
+                .child(
+                    row()
+                        .gap(px(0.))
+                        .size_full()
+                        .items_stretch()
+                        .child(sidebar)
+                        .child(main),
+                )
+                .child(notices(s)),
+        );
+    }
     Some(view().size_full().child(top).child(body).child(notices(s)))
 }
 
@@ -170,7 +223,14 @@ pub(super) fn navigation(s: State, page: Page, style: Nav, options: NavOptions) 
         return nav_style(button, style, options, move || s.page.get() == page);
     }
     link(s, page, style, options, None).bg(move || {
-        if s.page.get() == page {
+        let selected = s.page.get() == page;
+        if style == Nav::Sidebar {
+            if selected {
+                rail_selected()
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        } else if selected {
             primary()
         } else if matches!(style, Nav::Tile | Nav::Icon) {
             rail()
@@ -282,14 +342,22 @@ fn link(
     let current = move || s.page.get() == page;
     let label_text = s.themes.title(page);
     let pill = style == Nav::Pill;
+    let sidebar_item = style == Nav::Sidebar;
     let rail_item = matches!(style, Nav::Tile | Nav::Icon);
-    let color = move || match (current(), rail_item) {
-        (true, _) => on_primary(),
-        (false, true) => rail_muted(),
-        (false, false) if pill => ink(),
-        (false, false) => muted(),
+    let color = move || match (current(), rail_item, sidebar_item) {
+        (true, _, true) => rail_ink(),
+        (false, _, true) => rail_muted(),
+        (true, _, false) => on_primary(),
+        (false, true, false) => rail_muted(),
+        (false, false, false) if pill => ink(),
+        (false, false, false) => muted(),
     };
-    let path = link_path(s, page, pill);
+    let icon_color = move || match (current(), sidebar_item) {
+        (true, true) => rail_accent(),
+        (false, true) => rail_muted(),
+        _ => color(),
+    };
+    let path = link_path(s, page, pill || sidebar_item);
     let link = control(label_text.clone(), move || s.goto(page))
         .accessibility_state(move || selected_state(current()))
         .items_center()
@@ -304,12 +372,30 @@ fn link(
             19.
         } else if pill {
             18.
+        } else if sidebar_item {
+            16.
         } else {
             15.
         };
-        link.child(icon(path, size, color))
+        link.child(icon(path, size, icon_color))
     };
     match style {
+        Nav::Sidebar => {
+            let title = label(pill_title(page, label_text))
+                .flex_1()
+                .truncate()
+                .text_color(color)
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM);
+            link.flex_row()
+                .justify_start()
+                .w_full()
+                .px(px(10.))
+                .h(px(30.))
+                .gap(px(9.))
+                .rounded(px(options.radius.unwrap_or(7) as f32))
+                .child(title)
+        }
         Nav::Pill => {
             let mut title = label(pill_title(page, label_text))
                 .max_w(px(if compact() { 80. } else { 132. }))

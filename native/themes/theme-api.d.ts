@@ -243,7 +243,7 @@ interface ThemeUI {
   chart(style?: ThemePlot, height?: number, stretch?: boolean): ThemeWidget
   nav(
     page: ThemeDestination,
-    style?: 'icon' | 'tab' | 'tile' | 'button' | 'pill',
+    style?: 'icon' | 'tab' | 'tile' | 'button' | 'pill' | 'sidebar',
     options?: ThemeNavOptions
   ): ThemeWidget
   slot(name: ThemeSlot): ThemeWidget
@@ -288,9 +288,11 @@ declare function defineTheme(plugin: {
   }
   shell?(context: ThemeContext): {
     top?: ThemeWidget[]
+    sidebar?: ThemeWidget
     topBackdrop?: ThemeBackdropMaterial
     topGlass?: ThemeGlassStyle
     topBgAlpha?: number
+    topBorder?: boolean
     body: ThemeWidget
     pages?: Partial<Record<Exclude<ThemePage, 'themes'>, ThemeWidget>>
   }

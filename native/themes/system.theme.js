@@ -1,11 +1,11 @@
 /* global defineTheme */
-// 系统原生主题：跟随系统强调色，侧栏与标题栏使用原生毛玻璃材质，卡片启用 Liquid Glass / 半透明表面。
+// macOS 原生风格主题：全高毛玻璃侧边栏、统一内容区工具栏、系统强调色与 Bento 分组卡片。
 defineTheme({
   apiVersion: 1,
   id: 'example.system',
   name: '系统原生',
   author: 'Clash Party 示例',
-  version: '1.0.0',
+  version: '1.1.0',
   systemAccent: true,
   windowBackdrop: 'window',
   chart: 'area',
@@ -15,113 +15,163 @@ defineTheme({
       background: '#f5f5f7',
       card: '#ffffff',
       foreground: '#1d1d1f',
-      primary: '#007aff',
+      primary: '#0066cc',
+      'primary-foreground': '#ffffff',
       'muted-foreground': '#6e6e73',
-      border: '#d2d2d7',
+      border: '#e5e5ea',
       sidebar: '#ececef',
-      'chart-2': '#34c759'
+      'sidebar-foreground': '#1d1d1f',
+      'sidebar-accent': '#dcdce0',
+      'chart-2': '#28cd41'
     },
     dark: {
-      background: '#1c1c1e',
-      card: '#2c2c2e',
+      background: '#1e1e1e',
+      card: '#2a2a2c',
       foreground: '#f5f5f7',
-      primary: '#0a84ff',
-      'muted-foreground': '#98989d',
-      border: '#38383a',
-      sidebar: '#1c1c1e',
+      primary: '#0066dc',
+      'primary-foreground': '#ffffff',
+      'muted-foreground': '#98989f',
+      border: '#38383c',
+      sidebar: '#232325',
+      'sidebar-foreground': '#f5f5f7',
+      'sidebar-accent': '#38383c',
       'chart-2': '#30d158'
     }
   },
   shell({ ui, compact }) {
     /** @type {ThemeNavOptions} */
-    const nav = { ring: 'none', radius: 8, hoverBg: 'tint', transitionMs: 80 }
+    const nav = { ring: 'none', radius: 7, hoverBg: 'tint', transitionMs: 80 }
     /** @type {ThemePage[]} */
-    const pages = ['overview', 'proxies', 'profiles', 'connections', 'rules', 'traffic', 'logs']
+    const primaryPages = ['overview', 'proxies', 'profiles', 'connections']
+    /** @type {ThemePage[]} */
+    const toolPages = ['rules', 'traffic', 'logs']
     const sidebar = compact
       ? ui.stack(
           {
-            width: 64,
+            width: 60,
             backdrop: 'sidebar',
             backdropBlending: 'behindWindow',
             bg: 'rail',
-            bgAlpha: 0.42,
+            bgAlpha: 0.35,
             align: 'center',
             padding: 8,
             gap: 4
           },
-          ...pages.map((p) => ui.nav(p, 'icon', nav)),
+          ...primaryPages.map((p) => ui.nav(p, 'icon', nav)),
+          ...toolPages.map((p) => ui.nav(p, 'icon', nav)),
           ui.spacer(),
           ui.nav('settings', 'icon', nav)
         )
       : ui.stack(
           {
-            width: 204,
+            width: 206,
             backdrop: 'sidebar',
             backdropBlending: 'behindWindow',
             bg: 'rail',
-            bgAlpha: 0.42,
-            padding: 12,
-            gap: 4
+            bgAlpha: 0.35,
+            padding: 10,
+            gap: 3
           },
-          ...pages.map((p) => ui.nav(p, 'pill', nav)),
+          ...primaryPages.map((p) => ui.nav(p, 'sidebar', nav)),
+          ui.stack({ height: 8 }, ui.spacer()),
+          ...toolPages.map((p) => ui.nav(p, 'sidebar', nav)),
           ui.spacer(),
-          ui.nav('settings', 'pill', nav)
+          ui.nav('settings', 'sidebar', nav)
         )
-    const content = ui.stack({ grow: true, bg: 'canvas', bgAlpha: 0.78 }, ui.page())
     return {
-      top: [
-        ui.slot('brand'),
-        ui.spacer(),
-        ui.value('mode', 'muted', 12, false),
-        ui.value('status', 'good', 13),
-        ui.slot('power')
-      ],
-      topBackdrop: 'titlebar',
-      topBgAlpha: 0.65,
-      body: ui.row({ gap: 0, align: 'stretch' }, sidebar, content)
+      top: [ui.slot('brand'), ui.spacer(), ui.slot('power')],
+      topBackdrop: 'headerView',
+      topBgAlpha: 0.45,
+      topBorder: true,
+      sidebar,
+      body: ui.stack({ grow: true, bg: 'canvas', bgAlpha: 0.88 }, ui.page())
     }
   },
   nodes({ compact }) {
     return { columns: compact ? 1 : 2, fields: ['state', 'name', 'protocol'] }
   },
   dashboard({ ui, compact }) {
-    const hero = ui.card(
-      { glass: 'regular', bg: 'surface', bgAlpha: 0.68, padding: 16, gap: 12 },
-      ui.row(
-        { align: 'center', gap: 12 },
-        ui.stack(
-          { grow: true, gap: 2 },
-          ui.value('profile', 'ink', 16, true),
-          ui.value('core', 'muted', 12, false)
-        ),
-        ui.counter('connectionsInline'),
-        ui.slot('engine')
+    const kpis = ui.row(
+      { gap: 12 },
+      ui.card(
+        { grow: true, bg: 'surface', bgAlpha: 0.72, border: 'border', padding: 14, radius: 10 },
+        ui.counter('download')
       ),
-      ui.row(ui.counter('download'), ui.counter('upload'), ui.counter('connections')),
-      ui.chart('area', compact ? 100 : 150)
+      ui.card(
+        { grow: true, bg: 'surface', bgAlpha: 0.72, border: 'border', padding: 14, radius: 10 },
+        ui.counter('upload')
+      ),
+      ui.card(
+        { grow: true, bg: 'surface', bgAlpha: 0.72, border: 'border', padding: 14, radius: 10 },
+        ui.counter('connections')
+      )
+    )
+    const chartCard = ui.card(
+      {
+        glass: 'regular',
+        bg: 'surface',
+        bgAlpha: 0.65,
+        border: 'border',
+        padding: 16,
+        gap: 10,
+        radius: 12
+      },
+      ui.row(
+        { align: 'center', gap: 10 },
+        ui.value('profile', 'ink', 15, true),
+        ui.value('core', 'muted', 12, false),
+        ui.spacer(),
+        ui.value('downloadTotal', 'muted', 12, false),
+        ui.nav('traffic', 'button', { ring: 'none', hoverBg: 'tint', radius: 6 })
+      ),
+      ui.chart('area', compact ? 104 : 148)
     )
     const controls = compact
       ? [
-          ui.card({ glass: 'regular', bg: 'surface', bgAlpha: 0.68 }, ui.slot('segments')),
-          ui.card({ glass: 'regular', bg: 'surface', bgAlpha: 0.68 }, ui.slot('network'))
+          ui.card(
+            { bg: 'surface', bgAlpha: 0.72, border: 'border', padding: 14, radius: 10 },
+            ui.slot('segments')
+          ),
+          ui.card(
+            { bg: 'surface', bgAlpha: 0.72, border: 'border', padding: 14, radius: 10 },
+            ui.slot('network')
+          )
         ]
       : [
           ui.row(
             { gap: 12, align: 'stretch' },
             ui.card(
-              { grow: true, glass: 'regular', bg: 'surface', bgAlpha: 0.68 },
+              {
+                grow: true,
+                bg: 'surface',
+                bgAlpha: 0.72,
+                border: 'border',
+                padding: 14,
+                radius: 10
+              },
               ui.slot('segments')
             ),
             ui.card(
-              { grow: true, glass: 'regular', bg: 'surface', bgAlpha: 0.68 },
+              {
+                grow: true,
+                bg: 'surface',
+                bgAlpha: 0.72,
+                border: 'border',
+                padding: 14,
+                radius: 10
+              },
               ui.slot('network')
             )
           )
         ]
     return [
-      hero,
+      kpis,
+      chartCard,
       ...controls,
-      ui.slot('exit'),
+      ui.card(
+        { bg: 'surface', bgAlpha: 0.72, border: 'border', padding: 14, radius: 10 },
+        ui.slot('exit')
+      ),
       ui.slot('services', {
         items: ['github', 'chatgpt', 'claude', 'gemini', 'youtube', 'netflix'],
         limit: compact ? 4 : 6,
