@@ -5,7 +5,7 @@ defineTheme({
   id: 'example.system',
   name: '系统原生',
   author: 'Clash Club',
-  version: '1.4.3',
+  version: '1.5.0',
   systemAccent: true,
   windowBackdrop: 'window',
   fullBleed: true,
@@ -110,7 +110,14 @@ defineTheme({
     return {
       topBar: false,
       sidebar,
-      body: ui.stack({ grow: true }, ui.page())
+      body: ui.stack(
+        {
+          grow: true,
+          backdrop: 'underWindowBackground',
+          backdropBlending: 'behindWindow'
+        },
+        ui.page()
+      )
     }
   },
   nodes({ compact }) {
@@ -121,21 +128,36 @@ defineTheme({
     const glassCard = {
       glass: 'regular',
       bg: 'surface',
-      bgAlpha: 0.14,
+      bgAlpha: 0.16,
       border: 'border',
-      padding: 14,
-      radius: 14
+      padding: 16,
+      radius: 12
     }
+    const header = ui.row(
+      { align: 'center', gap: 10 },
+      ui.text('概览', 'ink', 18, true),
+      ui.value('profile', 'muted', 13, false),
+      ui.spacer(),
+      ui.slot('commands'),
+      ui.slot('themes'),
+      ui.slot('pin')
+    )
     const kpis = ui.row(
       { gap: 12, align: 'stretch' },
-      ui.card({ ...glassCard, grow: true }, ui.counter('connections'), ui.metric('memory')),
-      ui.card({ ...glassCard, grow: true }, ui.metric('downloadTotal'), ui.metric('uploadTotal')),
-      ui.card({ ...glassCard, grow: true }, ui.metric('status'), ui.metric('mode'))
+      ui.card({ ...glassCard, grow: true }, ui.counter('downloadCard')),
+      ui.card({ ...glassCard, grow: true }, ui.counter('uploadCard')),
+      ui.card({ ...glassCard, grow: true }, ui.counter('connections'), ui.metric('memory'))
     )
     const liveChart = ui.stack(
       { gap: 10 },
-      ui.row({ gap: 20 }, ui.counter('upload'), ui.counter('download')),
-      ui.chart('wave', compact ? 110 : 152)
+      ui.row(
+        { align: 'center', gap: 16 },
+        ui.text('流量趋势', 'ink', 14, true),
+        ui.spacer(),
+        ui.metric('downloadTotal'),
+        ui.metric('uploadTotal')
+      ),
+      ui.chart('wave', compact ? 104 : 144)
     )
     const stoppedGuide = ui.when(
       'configured',
@@ -153,11 +175,11 @@ defineTheme({
       )
     )
     const chartCard = ui.card(
-      { ...glassCard, widthPercent: compact ? 100 : 62, padding: 16, gap: 10 },
+      { ...glassCard, widthPercent: compact ? 100 : 62, gap: 10 },
       ui.when('running', liveChart, stoppedGuide)
     )
     const switchCard = ui.card(
-      { ...glassCard, grow: true, padding: 16, gap: 12 },
+      { ...glassCard, grow: true, gap: 12 },
       ui.slot('segments'),
       ui.slot('network')
     )
@@ -167,28 +189,18 @@ defineTheme({
     return [
       ui.stack(
         { padding: 20, gap: 12 },
-        ui.row(
-          { align: 'center', gap: 8 },
-          ui.value('profile', 'ink', 15, true),
-          ui.spacer(),
-          ui.slot('commands'),
-          ui.slot('themes'),
-          ui.slot('pin')
-        ),
+        header,
         kpis,
         ...middle,
         ui.card(glassCard, ui.slot('exit')),
-        ui.card(
-          glassCard,
-          ui.slot('services', {
-            items: ['github', 'chatgpt', 'claude', 'gemini', 'youtube', 'netflix'],
-            limit: compact ? 4 : 6,
-            columns: compact ? 2 : 3,
-            showIp: !compact,
-            showRegion: true,
-            gap: 10
-          })
-        )
+        ui.slot('services', {
+          items: ['github', 'chatgpt', 'claude', 'gemini', 'youtube', 'netflix'],
+          limit: compact ? 4 : 6,
+          columns: compact ? 2 : 3,
+          showIp: !compact,
+          showRegion: true,
+          gap: 10
+        })
       )
     ]
   }

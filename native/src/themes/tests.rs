@@ -815,7 +815,7 @@ fn system_native_theme_and_backdrop_options_validate_and_round_trip() -> Result<
 
     let invalid_alpha = Example::System
         .source()
-        .replace("bgAlpha: 0.14", "bgAlpha: 1.5");
+        .replace("bgAlpha: 0.16", "bgAlpha: 1.5");
     assert!(compiler::compile(&invalid_alpha).is_err());
     Ok(())
 }
