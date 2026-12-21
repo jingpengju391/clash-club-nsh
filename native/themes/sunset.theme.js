@@ -4,7 +4,7 @@ defineTheme({
   apiVersion: 1,
   id: 'example.sunset',
   name: '日落橘猫',
-  version: '1.4.1',
+  version: '1.5.0',
   author: 'Clash Party',
   fullBleed: true,
   dashboardScroll: false,
@@ -67,6 +67,9 @@ defineTheme({
   nodes({ compact }) {
     return { columns: compact ? 2 : 3, fields: ['state', 'name', 'protocol'] }
   },
+  settingsPage(items) {
+    return items.filter((item) => item !== 'tailscale')
+  },
   pages: {
     more: {
       title: '更多',
@@ -97,6 +100,7 @@ defineTheme({
           [
             ['dns', ui.preview('dns')],
             ['sniffer', ui.preview('sniffer')],
+            ['tailscale', ui.preview('tailscale')],
             ['core', ui.preview('core')]
           ],
           [

@@ -370,7 +370,16 @@ fn remote_only_aggregate_is_selectable_without_cached_profile_or_download() -> R
 async fn packaged_concord_accepts_generated_providers() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let ws = Workspace::open(tmp.path().into())?;
-    let (mut d, _, _) = fixture(&ws)?;
+    let (mut d, _, id) = fixture(&ws)?;
+    // A MATCH-only profile never exercises Windows MMDB path handling.
+    d.edit(
+        &Document::GlobalRules,
+        "prepend: ['GEOIP,CN,DIRECT']".into(),
+    )?;
+    d.edit(
+        &Document::Rules(id),
+        format!("prepend: ['DOMAIN,local.invalid,{GROUP}']\nappend: ['1,IP-CIDR6,2001:db8::/32,DIRECT,no-resolve,src']"),
+    )?;
     for port in ["mixed-port", "port", "socks-port"] {
         d.catalog.control[port] = Value::from(0);
     }
@@ -378,12 +387,12 @@ async fn packaged_concord_accepts_generated_providers() -> Result<()> {
     let files = CoreFiles::locate(&ws, &assets()?, &d.catalog)?;
     for smart_groups in [false, true] {
         d.catalog.app["enableSmartOverride"] = json!(smart_groups);
-        let mut compiled = d.compile(&ws)?;
-        // A MATCH-only profile never exercises Windows MMDB path handling.
-        compiled["rules"]
-            .as_array_mut()
-            .unwrap()
-            .insert(0, json!("GEOIP,CN,DIRECT"));
+        let compiled = d.compile(&ws)?;
+        assert_eq!(compiled["rules"][1], "GEOIP,CN,DIRECT");
+        assert_eq!(
+            compiled["rules"][2],
+            "IP-CIDR6,2001:db8::/32,DIRECT,no-resolve,src"
+        );
         files.check(&compiled).await?;
     }
     Ok(())

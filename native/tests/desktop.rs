@@ -279,6 +279,14 @@ fn native_desktop() -> Result<(), String> {
         );
         assert_eq!(runtime["proxy-groups"][0]["use"][0], "其他线路");
         assert_eq!(runtime["proxy-groups"][0]["use"][1], "测试订阅");
+        assert_eq!(
+            runtime["rules"],
+            serde_json::json!([
+                "DOMAIN,local.invalid,REJECT",
+                "DOMAIN,global.invalid,DIRECT",
+                "MATCH,节点选择"
+            ])
+        );
         return Ok(());
     }
     let folder = PathBuf::from(env::var_os(CHILD).unwrap());
@@ -432,6 +440,20 @@ fn native_desktop() -> Result<(), String> {
     app.wait_for("添加订阅")?;
     app.wait_for("测试聚合")?;
     app.press("覆写")?;
+    app.press("label:全局规则")?;
+    app.wait_for("role:dialog[规则覆写]")?;
+    app.wait_for("text:其余请求")?;
+    app.type_text("label:匹配内容", "global.invalid")?;
+    app.press("label:添加前置规则")?;
+    app.press("role:dialog[规则覆写] >> label:订阅规则")?;
+    app.wait_for("text:global.invalid")?;
+    app.type_text("label:匹配内容", "local.invalid")?;
+    app.press("label:代理节点")?;
+    app.press("text:REJECT")?;
+    app.press("label:添加前置规则")?;
+    app.wait_for("text:local.invalid")?;
+    app.press_key("mod+s")?;
+    app.wait_for_gone("role:dialog", Duration::from_secs(2))?;
     app.press("添加 WireGuard")?;
     app.wait_for("上传二维码")?;
     app.wait_for("粘贴图片或文本")?;

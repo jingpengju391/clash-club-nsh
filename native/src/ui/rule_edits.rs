@@ -1,0 +1,628 @@
+use super::*;
+use crate::config::{
+    local::Form,
+    rule_edits::{Book, Origin, Row, Sheet, document},
+};
+use anyhow::{Result, ensure};
+use nsh_base::{SelectEntry, SelectItem};
+use std::sync::Arc;
+
+const TYPES: &[&str] = &[
+    "DOMAIN",
+    "DOMAIN-SUFFIX",
+    "DOMAIN-KEYWORD",
+    "DOMAIN-REGEX",
+    "DOMAIN-WILDCARD",
+    "GEOSITE",
+    "GEOIP",
+    "SRC-GEOIP",
+    "IP-ASN",
+    "SRC-IP-ASN",
+    "IP-CIDR",
+    "IP-CIDR6",
+    "SRC-IP-CIDR",
+    "IP-SUFFIX",
+    "SRC-IP-SUFFIX",
+    "SRC-PORT",
+    "DST-PORT",
+    "IN-PORT",
+    "DSCP",
+    "PROCESS-NAME",
+    "PROCESS-PATH",
+    "PROCESS-NAME-WILDCARD",
+    "PROCESS-PATH-WILDCARD",
+    "PROCESS-NAME-REGEX",
+    "PROCESS-PATH-REGEX",
+    "UID",
+    "NETWORK",
+    "IN-TYPE",
+    "IN-NAME",
+    "IN-USER",
+    "RULE-SET",
+    "AND",
+    "OR",
+    "NOT",
+    "MATCH",
+];
+
+pub(super) fn picker(
+    title: &'static str,
+    choices: impl Fn() -> Vec<SelectItem> + 'static,
+    chosen: impl Fn() -> String + Copy + 'static,
+    change: impl Fn(String) + 'static,
+) -> View {
+    let items = computed(choices);
+    let trigger = row()
+        .bg(style::canvas())
+        .border_1()
+        .border_color(outline())
+        .rounded(px(8.))
+        .h(px(38.))
+        .px(px(10.))
+        .hover(|h| h.bg(hover()))
+        .focus_within(|s| s.border_color(accent()))
+        .child(
+            label(move || {
+                let id = chosen();
+                items.with(|v| {
+                    v.iter()
+                        .find(|i| i.value.as_str() == id)
+                        .map_or_else(|| "未选择".into(), |i| i.title.clone())
+                })
+            })
+            .flex_1()
+            .truncate(),
+        )
+        .child(icon("M6 9l6 6 6-6", 15., muted()));
+    view().child(
+        nsh_base::select()
+            .items(move || items.get())
+            .disabled(move || items.with(Vec::is_empty))
+            .value(move || Some(SharedString::from(chosen())))
+            .searchable(true)
+            .cover(false)
+            .search_placeholder("搜索…")
+            .search_accessibility_label(format!("搜索{title}"))
+            .accessibility_label(title)
+            .trigger(trigger)
+            .popup_class("bg-popover border border-border rounded-lg p-1 max-h-[320px]")
+            .search_class("h-[34px] px-2 text-[13px] text-foreground")
+            .item_class(
+                "h-[34px] justify-center rounded-md px-2 focus:bg-accent hover:bg-secondary",
+            )
+            .empty(secondary("没有匹配项"))
+            .render_item(|e: &SelectEntry| label(e.title.clone()).truncate())
+            .on_change(move |v: &Option<SharedString>| {
+                if let Some(v) = v {
+                    change(v.to_string());
+                }
+            }),
+    )
+}
+
+#[derive(Clone, Copy)]
+struct Editor {
+    state: State,
+    book: Stored<Arc<Book>>,
+    global: Signal<bool>,
+    code: Signal<bool>,
+    global_text: Signal<String>,
+    local_text: Signal<String>,
+    sheet: Signal<Sheet>,
+    search: Signal<String>,
+    list: ElementRef,
+}
+
+impl Editor {
+    fn text(self) -> Signal<String> {
+        if self.global.get_untracked() {
+            self.global_text
+        } else {
+            self.local_text
+        }
+    }
+
+    fn preview(self, global: bool) -> Result<Sheet> {
+        self.global_text.with_untracked(|text| {
+            self.local_text
+                .with_untracked(|local| self.book.get().preview(text, (!global).then_some(local)))
+        })
+    }
+
+    fn switch(self, global: bool, code: bool) {
+        if global == self.global.get_untracked() && code == self.code.get_untracked() {
+            return;
+        }
+        self.state.messages().set(None);
+        if !code {
+            match self.preview(global) {
+                Ok(sheet) => self.sheet.set(sheet),
+                Err(e) => {
+                    self.state.error(e.to_string());
+                    self.code.set(true);
+                    self.global.set(global);
+                    return;
+                }
+            }
+        }
+        self.search.set(String::new());
+        self.global.set(global);
+        self.code.set(code);
+    }
+
+    fn edit(self, op: impl FnOnce(&Sheet) -> Result<String>) -> bool {
+        let result = self.sheet.with_untracked(op).and_then(|text| {
+            let book = self.book.get();
+            let sheet = if self.global.get_untracked() {
+                book.preview(&text, None)?
+            } else {
+                self.global_text
+                    .with_untracked(|global| book.preview(global, Some(&text)))?
+            };
+            self.text().set(text);
+            self.sheet.set(sheet);
+            Ok(())
+        });
+        match result {
+            Ok(()) => {
+                self.state.messages().set(None);
+                true
+            }
+            Err(e) => {
+                self.state.error(e.to_string());
+                false
+            }
+        }
+    }
+
+    fn save(self) {
+        let book = self.book.get();
+        let global = self
+            .global_text
+            .with_untracked(|v| (v != &book.global).then(|| v.clone()));
+        let local = self
+            .local_text
+            .with_untracked(|v| (v != &book.local).then(|| v.clone()));
+        for (scope, text) in [(true, &global), (false, &local)] {
+            if let Some(text) = text
+                && let Err(e) = document(text)
+            {
+                self.switch(scope, true);
+                self.state.error(e.to_string());
+                return;
+            }
+        }
+        if global.is_none() && local.is_none() {
+            self.state.close();
+            return;
+        }
+        self.state.change(Change::RuleOverrides {
+            revision: book.revision,
+            profile: book.profile.clone(),
+            global,
+            local,
+        });
+    }
+
+    fn form(
+        self,
+        kind: Signal<String>,
+        pattern: Signal<String>,
+        target: Signal<String>,
+        no_resolve: Signal<bool>,
+        src: Signal<bool>,
+    ) -> View {
+        let types = move || {
+            let mut items: Vec<_> = TYPES.iter().map(|t| SelectItem::new(*t, *t)).collect();
+            if !self.book.get().sub_rules.is_empty() {
+                items.push(SelectItem::new("SUB-RULE", "SUB-RULE"));
+            }
+            items
+        };
+        let sub = computed(move || kind.get() == "SUB-RULE");
+        let targets = move || {
+            let book = self.book.get();
+            let items = if sub.get() {
+                &book.sub_rules
+            } else {
+                &book.targets
+            };
+            items
+                .iter()
+                .map(|t| SelectItem::new(t.clone(), t.clone()))
+                .collect()
+        };
+        let supports_flag = move || {
+            matches!(
+                kind.get().as_str(),
+                "GEOIP" | "IP-ASN" | "IP-CIDR" | "IP-CIDR6" | "IP-SUFFIX" | "RULE-SET"
+            )
+        };
+        let add = move |append| {
+            let ty = kind.get_untracked();
+            let form = Form {
+                pattern: if ty == "MATCH" {
+                    String::new()
+                } else {
+                    pattern.get_untracked()
+                },
+                kind: ty,
+                target: target.get_untracked(),
+                flags: match (no_resolve.get_untracked(), src.get_untracked()) {
+                    (true, true) => "no-resolve,src",
+                    (true, false) => "no-resolve",
+                    (false, true) => "src",
+                    _ => "",
+                }
+                .into(),
+                ..Form::default()
+            };
+            if self.edit(|sheet| {
+                let raw = form.rule()?;
+                ensure!(
+                    matches!(
+                        form.kind.as_str(),
+                        "AND"
+                            | "SUB-RULE"
+                            | "OR"
+                            | "NOT"
+                            | "DOMAIN-REGEX"
+                            | "PROCESS-NAME-REGEX"
+                            | "PROCESS-PATH-REGEX"
+                    ) || !form.pattern.contains(','),
+                    "匹配内容不能含逗号"
+                );
+                if matches!(form.kind.as_str(), "IP-CIDR" | "IP-CIDR6" | "SRC-IP-CIDR") {
+                    let net = form.pattern.trim().parse::<ipnet::IpNet>();
+                    ensure!(
+                        net.is_ok_and(|net| form.kind != "IP-CIDR6" || net.addr().is_ipv6()),
+                        "请填写有效的 CIDR 网段"
+                    );
+                }
+                sheet.add(&raw, append)
+            }) {
+                pattern.set(String::new());
+                self.search.set(String::new());
+                let index = if append {
+                    self.sheet.with_untracked(|s| {
+                        s.rows
+                            .iter()
+                            .rposition(|r| matches!(r.origin, Origin::Post))
+                            .unwrap_or(0)
+                    })
+                } else {
+                    0
+                };
+                self.list
+                    .scroll_to_index(index as u32, Percentage(0.5), px(0.), false);
+            }
+        };
+        stack()
+            .gap(px(10.))
+            .child(view().gap_1().child(secondary("规则类型")).child(picker(
+                "规则类型",
+                types,
+                move || kind.get(),
+                move |v| {
+                    if v == "SUB-RULE" {
+                        if let Some(name) = self.book.get().sub_rules.first() {
+                            target.set(name.clone());
+                        }
+                    } else if sub.get() {
+                        target.set("DIRECT".into());
+                    }
+                    kind.set(v);
+                    src.set(false);
+                    no_resolve.set(false)
+                },
+            )))
+            .child(dynamic(move || {
+                let hint = match kind.get().as_str() {
+                    "MATCH" => return view().child(secondary("MATCH 匹配所有剩余请求")),
+                    "IP-CIDR" | "SRC-IP-CIDR" => "192.168.0.0/16",
+                    "IP-CIDR6" => "2001:db8::/32",
+                    "PROCESS-NAME" => "进程名称",
+                    "DST-PORT" | "SRC-PORT" | "IN-PORT" => "443",
+                    "NETWORK" => "TCP / UDP",
+                    "RULE-SET" => "规则集名称",
+                    t if t.starts_with("DOMAIN") => "example.com",
+                    _ => "输入匹配内容",
+                };
+                field("匹配内容", hint, pattern, false)
+            }))
+            .child(
+                view()
+                    .gap_1()
+                    .child(secondary(move || {
+                        if sub.get() {
+                            "子规则"
+                        } else {
+                            "代理节点"
+                        }
+                    }))
+                    .child(picker(
+                        "代理节点",
+                        targets,
+                        move || target.get(),
+                        move |v| target.set(v),
+                    )),
+            )
+            .child(when(supports_flag, move || {
+                view()
+                    .gap_2()
+                    .child(row().child(secondary("不解析域名").flex_1()).child(toggle(
+                        "no-resolve",
+                        move || no_resolve.get(),
+                        move || no_resolve.update(|v| *v = !*v),
+                    )))
+                    .child(row().child(secondary("匹配源地址").flex_1()).child(toggle(
+                        "src",
+                        move || src.get(),
+                        move || src.update(|v| *v = !*v),
+                    )))
+            }))
+            .child(primary_button("添加前置规则", move || add(false)))
+            .child(button("添加后置规则", move || add(true)))
+            .child(
+                view()
+                    .border_t_1()
+                    .border_color(border())
+                    .pt(px(12.))
+                    .gap_2()
+                    .child(heading("使用说明"))
+                    .child(secondary(
+                        "规则从上到下匹配。后置规则排在末尾，遇到 MATCH 时请上移。",
+                    ))
+                    .child(secondary(
+                        "可移动新增规则。删除原规则会屏蔽所有相同条目，支持撤销。",
+                    )),
+            )
+    }
+
+    fn line(self, index: usize, rule: &Row) -> View {
+        let (kind, pattern, target) = match Form::parse_rule(&rule.raw) {
+            Ok(f) => {
+                let pattern = if f.kind == "MATCH" {
+                    "其余请求".into()
+                } else {
+                    f.pattern
+                };
+                let target = if f.flags.is_empty() {
+                    f.target
+                } else {
+                    format!("{} · {}", f.target, f.flags)
+                };
+                (f.kind, pattern, target)
+            }
+            Err(_) => ("原文".into(), rule.raw.to_string(), String::new()),
+        };
+        let tag = match rule.origin {
+            Origin::Missing => "未匹配",
+            _ if rule.deleted => "已删除",
+            Origin::Pre => "前置",
+            Origin::Post => "后置",
+            Origin::Global => "全局",
+            Origin::Base => "",
+        };
+        let deleted = rule.deleted;
+        let mut actions = row().gap(px(2.));
+        for (step, title, path) in [
+            (-1, "上移", "M12 20V4M5 11l7-7 7 7"),
+            (1, "下移", "M12 4v16M5 13l7 7 7-7"),
+        ] {
+            let enabled = self.sheet.with_untracked(|s| s.can_move(index, step));
+            actions = actions.child(
+                icon_button(
+                    format!("{title}规则 {}", index + 1),
+                    path,
+                    muted(),
+                    move || {
+                        if self.edit(|s| s.move_row(index, step)) {
+                            self.search.set(String::new());
+                            self.list.scroll_to_index(
+                                index.checked_add_signed(step).unwrap() as u32,
+                                Percentage(0.5),
+                                px(0.),
+                                false,
+                            );
+                        }
+                    },
+                )
+                .disabled(!enabled)
+                .opacity(if enabled { 1. } else { 0.32 }),
+            );
+        }
+        let (action, path, color) = if deleted {
+            ("撤销删除", "M9 5L3 11l6 6M3 11h12a6 6 0 0 1 6 6", accent())
+        } else {
+            (
+                "删除",
+                "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5",
+                danger(),
+            )
+        };
+        actions = actions.child(icon_button(
+            format!("{action}规则 {}", index + 1),
+            path,
+            color,
+            move || {
+                self.edit(|s| s.remove_or_restore(index));
+            },
+        ));
+        let mut info = row().gap(px(6.));
+        if !tag.is_empty() {
+            info = info.child(secondary(tag).text_color(if deleted { danger() } else { accent() }));
+        }
+        view().h(px(61.)).pb(px(6.)).child(
+            row()
+                .flex_1()
+                .rounded(px(9.))
+                .px(px(9.))
+                .bg(surface())
+                .gap(px(8.))
+                .child(
+                    view()
+                        .rounded(px(6.))
+                        .bg(inset())
+                        .px(px(6.))
+                        .py(px(4.))
+                        .child(secondary(kind).text_size(px(11.))),
+                )
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .gap(px(2.))
+                        .child(label(pattern).truncate().text_color(if deleted {
+                            muted()
+                        } else {
+                            ink()
+                        }))
+                        .child(info.child(secondary(target).flex_1().truncate())),
+                )
+                .child(actions),
+        )
+    }
+
+    fn rules(self) -> View {
+        let rows = computed(move || {
+            let q = self.search.get().trim().to_lowercase();
+            self.sheet.with(|s| {
+                s.rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| activity::matches_filter(&q, &r.raw))
+                    .map(|(i, _)| i)
+                    .collect::<Vec<_>>()
+            })
+        });
+        let body = list(
+            move || rows.with(Vec::len),
+            move |at| {
+                dynamic(move || {
+                    let Some(index) = rows.with(|v| v.get(at.index()).copied()) else {
+                        return view();
+                    };
+                    self.sheet.with(|sheet| {
+                        sheet
+                            .rows
+                            .get(index)
+                            .map_or_else(view, |r| self.line(index, r))
+                    })
+                })
+            },
+        )
+        .fade_edges_with(self.list)
+        .estimated_item_size(px(61.))
+        .flex_1()
+        .empty(empty("没有匹配的规则", "可添加规则或清除搜索内容。"));
+        view()
+            .flex_1()
+            .min_w(px(0.))
+            .gap_2()
+            .child(
+                row()
+                    .child(heading("当前规则"))
+                    .child(secondary(move || format!("{} 条", rows.with(Vec::len))))
+                    .child(spacer())
+                    .child(
+                        input_box("搜索规则", "搜索规则、内容或目标", self.search, false)
+                            .w(px(200.)),
+                    ),
+            )
+            .child(body)
+    }
+}
+
+pub(super) fn panel(s: State, book: Arc<Book>, global: bool) -> View {
+    let preview = book.preview(&book.global, (!global).then_some(&book.local));
+    let error = preview.as_ref().err().map(ToString::to_string);
+    let editor = Editor {
+        state: s,
+        book: stored(book.clone()),
+        global: signal(global),
+        code: signal(error.is_some()),
+        global_text: signal(book.global.clone()),
+        local_text: signal(book.local.clone()),
+        sheet: signal(preview.unwrap_or_default()),
+        search: signal(String::new()),
+        list: element_ref(),
+    };
+    if let Some(message) = error {
+        s.error(message);
+    }
+    let mut bar = row().gap(px(6.));
+    for (scope, title) in [
+        (true, "全局规则"),
+        (
+            false,
+            if book.profile == "default" {
+                "默认规则"
+            } else {
+                "订阅规则"
+            },
+        ),
+    ] {
+        bar = bar.child(chip(
+            title,
+            move || editor.global.get() == scope,
+            move || editor.switch(scope, editor.code.get_untracked()),
+        ));
+    }
+    bar = bar.child(secondary(book.name.clone()).flex_1().truncate());
+    for (code, title) in [(false, "图形编辑"), (true, "YAML")] {
+        bar = bar.child(chip(
+            title,
+            move || editor.code.get() == code,
+            move || editor.switch(editor.global.get_untracked(), code),
+        ));
+    }
+    let kind = signal("DOMAIN".to_owned());
+    let pattern = signal(String::new());
+    let target = signal("DIRECT".to_owned());
+    let no_resolve = signal(false);
+    let src = signal(false);
+    let body = view().flex_1().min_h(px(0.)).gap_2()
+        .child(bar)
+        .child(secondary(move || {
+            if editor.global.get() {
+                "应用到所有订阅。以所选订阅预览，建议使用内置策略或各订阅同名的代理组。"
+            } else if editor.book.get().profile == "default" {
+                "仅在未选择订阅时生效，排在全局规则之后。"
+            } else {
+                "仅应用到所选订阅。列表已包含全局规则，保存时会一并提交两个范围的修改。"
+            }
+        }))
+        .child(dynamic(move || {
+            if editor.code.get() {
+                let text = if editor.global.get() { editor.global_text } else { editor.local_text };
+                return view().flex_1().gap_2()
+                    .child(secondary("使用 prepend、append 和 delete 调整规则。带位置的规则示例为 '1,MATCH,DIRECT'。"))
+                    .child(area("规则覆写 YAML", "YAML", text));
+            }
+            row().flex_1().min_h(px(0.)).items_stretch().gap(px(14.)).pt(px(6.))
+                .child(view().w(move || px((window().width.0 * 0.27).clamp(225., 290.)))
+                    .pr(px(14.)).border_r_1().border_color(border())
+                    .child(scrolled(editor.form(kind, pattern, target, no_resolve, src))))
+                .child(editor.rules())
+        }));
+    forms::content(
+        s,
+        "规则覆写",
+        row()
+            .child(secondary(move || {
+                let book = editor.book.get();
+                let global = editor.global_text.with(|v| v != &book.global);
+                let local = editor.local_text.with(|v| v != &book.local);
+                match (global, local) {
+                    (true, true) => "两处修改将一起保存",
+                    (true, false) => "全局规则已修改",
+                    (false, true) if book.profile == "default" => "默认规则已修改",
+                    (false, true) => "订阅规则已修改",
+                    _ => "",
+                }
+            }))
+            .child(forms::submit(s, "保存", move || editor.save())),
+        body,
+    )
+}

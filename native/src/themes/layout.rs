@@ -112,6 +112,43 @@ pub enum Destination {
     Custom(String),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SettingsItem {
+    Appearance,
+    LaunchAtLogin,
+    AutoStartCore,
+    TraySpeed,
+    TrafficLogger,
+    AutoCloseConnection,
+    UserAgents,
+    Updates,
+    Mcp,
+    Backup,
+    About,
+    #[serde(untagged)]
+    Link(Destination),
+}
+
+pub const DEFAULT_SETTINGS: &[SettingsItem] = {
+    use SettingsItem::*;
+    &[
+        Appearance,
+        Link(Destination::Builtin(Page::Themes)),
+        LaunchAtLogin,
+        AutoStartCore,
+        TraySpeed,
+        TrafficLogger,
+        AutoCloseConnection,
+        Link(Destination::Builtin(Page::Tailscale)),
+        UserAgents,
+        Updates,
+        Mcp,
+        Backup,
+        About,
+    ]
+};
+
 impl Destination {
     pub(crate) fn resolve(&self, theme: &Plugin) -> Option<Page> {
         match self {
@@ -162,6 +199,7 @@ pub enum Preview {
     Tun,
     Core,
     Sniffer,
+    Tailscale,
     Navigation,
     Portrait,
 }

@@ -30,6 +30,7 @@ fn running_state() -> State {
     s.receive(Event::Ready(Status {
         config: Arc::new(d.catalog),
         smart_groups:Arc::default(),
+        mesh_dialer_missing:false,
         rule_preview: Rule::preview(&json!({"rules":["DOMAIN-SUFFIX,example.org,DIRECT", "GEOIP,CN,DIRECT,no-resolve", "MATCH,Test group"]})),
         core_installed: true,
         capabilities: Arc::default(),
@@ -760,6 +761,7 @@ fn theme_pages_cards_open_native_destinations_and_fit_the_window() -> Result<(),
                 "前往DNS",
                 "前往域名嗅探",
                 "前往内核设置",
+                "前往Tailscale 组网",
                 "前往系统代理",
                 "前往虚拟网卡",
                 "前往个人画像",
@@ -778,10 +780,11 @@ fn theme_pages_cards_open_native_destinations_and_fit_the_window() -> Result<(),
         for (target, content) in [
             ("个人画像", "等待首航"),
             ("流量统计", "出站"),
-            ("覆写", "还没有覆写"),
+            ("覆写", "还没有文件覆写"),
             ("DNS", "DNS 覆写"),
             ("域名嗅探", "启用嗅探"),
             ("内核设置", "监听端口"),
+            ("Tailscale 组网", "接受子网路由"),
             ("系统代理", "代理开关"),
             ("虚拟网卡", "拥塞控制"),
         ] {
@@ -798,6 +801,9 @@ fn theme_pages_cards_open_native_destinations_and_fit_the_window() -> Result<(),
         app.press("label:返回更多")?;
         app.wait_for("example.org")?;
         assert!(!app.shows("label:返回主题设置"));
+        app.press("label:应用设置")?;
+        app.wait_for("打开主题商店")?;
+        assert!(!app.shows("label:前往Tailscale 组网"));
     }
     Ok(())
 }
@@ -3033,7 +3039,8 @@ fn MeshPeersFixture() -> impl IntoElement {
     let mut status = s.status.get_untracked().unwrap();
     Arc::make_mut(&mut status.config).control["mesh"]["tailscale"]["enable"] = json!(true);
     s.receive(Event::Ready(status));
-    s.page.set(Page::Core);
+    s.page.set(Page::Settings);
+    s.follow_card(Page::Tailscale);
     s.mesh.set(crate::engine::mesh::Status::parse(&json!({
         "state":"running","peers":[{"name":"fixture","id":"device",
             "addrs":["100.64.0.7"],"exitOption":true,"online":false}]
@@ -3049,6 +3056,8 @@ fn mesh_unknown_presence_keeps_ping_and_exit_confirmation_available() -> Result<
         1120.,
         900.,
     );
+    app.wait_for("已连接")?;
+    app.press("label:状态")?;
     app.wait_for("组网设备（1）")?;
     app.press("组网设备（1）")?;
     app.wait_for("探测延迟")?;
@@ -3057,6 +3066,13 @@ fn mesh_unknown_presence_keeps_ping_and_exit_confirmation_available() -> Result<
     app.wait_for("切换组网出口")?;
     app.press("label:返回 >> nth=0")?;
     app.wait_for("探测延迟")?;
+    app.press("label:返回Tailscale 组网")?;
+    app.wait_for("已连接")?;
+    app.press("label:退出登录")?;
+    app.wait_for("退出 Tailscale 登录")?;
+    app.press("label:返回 >> nth=0")?;
+    app.press("label:返回应用设置")?;
+    app.wait_for("打开主题商店")?;
     Ok(())
 }
 
@@ -3065,11 +3081,29 @@ fn mesh_enabling_requires_local_confirmation() -> Result<(), String> {
     let mut app = fixture(1120., 900.);
     app.wait_for("停止内核")?;
     app.press("label:内核设置 >> nth=0")?;
-    app.wait_for("Tailscale 组网")?;
-    app.press("label:启用组网 >> nth=0")?;
-    app.wait_for("启用 Tailscale")?;
+    app.wait_for("检查 MITM 配置")?;
+    assert!(!app.shows("label:启用 Tailscale"));
+    app.press("label:应用设置")?;
+    app.wait_for("label:前往Tailscale 组网")?;
+    app.press("label:前往Tailscale 组网")?;
+    app.wait_for("Tailscale 设置")?;
+    for label in [
+        "设备名称",
+        "临时设备",
+        "前置代理",
+        "接受子网路由",
+        "使用出口节点时允许访问局域网",
+        "控制服务器",
+        "认证密钥",
+    ] {
+        let node = app.screen().layout(&format!("label:{label}"))?.unwrap();
+        assert!(!node.hidden && !node.clipped, "{label}: {node:?}");
+    }
+    app.press("label:启用 Tailscale")?;
+    app.wait_for("role:alertdialog")?;
     app.press("label:返回 >> nth=0")?;
-    app.wait_for("刷新组网状态")?;
+    app.wait_for("label:返回应用设置")?;
+    assert!(!app.shows("label:刷新组网状态"));
     Ok(())
 }
 
@@ -3080,7 +3114,7 @@ fn https_diagnostic_actions_require_confirmation() -> Result<(), String> {
     app.press("label:内核设置 >> nth=0")?;
     app.wait_for("检查 MITM 配置")?;
     for action in ["创建本机 CA", "本机签发自检"] {
-        app.scroll("label:启用组网 >> nth=0", px(150.))?;
+        app.scroll("检查 MITM 配置", px(150.))?;
         app.press(action)?;
         app.wait_for("label:返回 >> nth=0")?;
         app.press("label:返回 >> nth=0")?;
@@ -3250,5 +3284,324 @@ fn proxy_delay_reorders_before_batch_finishes() -> Result<(), String> {
     app.wait_for("label:测速中")?;
     assert_eq!(app.screen().layout(a)?.unwrap().bounds.origin, before);
     assert!(app.shows("8"));
+    Ok(())
+}
+
+#[test]
+fn settings_page_respects_theme_order_and_link_back_stack() -> Result<(), String> {
+    #[component]
+    fn SettingsLinksFixture() -> impl IntoElement {
+        let s = sunset_state();
+        let mut theme = s.themes.current(Clone::clone);
+        theme.settings_page =
+            Some(serde_json::from_value(json!(["dns", "custom:more", "appearance"])).unwrap());
+        theme.validate().unwrap();
+        s.themes
+            .saved(Arc::new(crate::themes::Store::default().select(&theme)));
+        s.goto(Page::Settings);
+        crate::window(s)
+    }
+    let mut app = fixture_on(
+        Root::of::<SettingsLinksFixture>(),
+        nsh_core::platform::Os::MacOs,
+        892.,
+        600.,
+    );
+    app.wait_for("label:前往更多")?;
+    let y = |name| app.screen().layout(name).unwrap().unwrap().bounds.origin.y;
+    assert!(y("label:前往DNS") < y("label:前往更多") && y("label:前往更多") < y("外观"));
+    assert!(!app.shows("打开主题商店") && !app.shows("登录时启动") && !app.shows("数据与备份"));
+    app.press("label:前往更多")?;
+    app.press("label:前往Tailscale 组网")?;
+    app.wait_for("Tailscale 设置")?;
+    app.press("label:返回更多")?;
+    app.press("label:返回应用设置")?;
+    app.wait_for("label:前往DNS")?;
+    Ok(())
+}
+
+#[test]
+fn mesh_missing_proxy_is_visible_on_more_and_settings() -> Result<(), String> {
+    #[component]
+    fn MissingProxyFixture() -> impl IntoElement {
+        let s = sunset_state();
+        let mut status = s.status.get_untracked().unwrap();
+        let c = Arc::make_mut(&mut status.config);
+        c.control["mesh"]["tailscale"]["enable"] = json!(true);
+        crate::config::mesh::Field::Proxy.save(c, "Paris").unwrap();
+        status.mesh_dialer_missing = true;
+        s.receive(Event::Ready(status));
+        crate::window(s)
+    }
+    let mut app = fixture_on(
+        Root::of::<MissingProxyFixture>(),
+        nsh_core::platform::Os::MacOs,
+        892.,
+        600.,
+    );
+    app.press("label:更多")?;
+    app.wait_for("暂用直连")?;
+    app.press("label:前往Tailscale 组网")?;
+    app.wait_for("Paris（已失效，暂用直连）")?;
+    Ok(())
+}
+
+#[test]
+fn mesh_can_edit_device_credentials_and_filter_profile_targets() -> Result<(), String> {
+    #[component]
+    fn MeshFormsFixture() -> impl IntoElement {
+        let s = sunset_state();
+        let (client, mut actions) = crate::engine::service::Client::capture();
+        s.client.replace(Some(client));
+        s.goto(Page::Tailscale);
+        let task = spawn(async move {
+            while let Some((action, ticket)) = actions.recv().await {
+                let mut status = s.status.get_untracked().unwrap();
+                match action {
+                    Action::MeshTargets => {
+                        let targets = crate::config::mesh::targets(&json!({
+                            "proxy-groups":[{"name":"Paris","type":"select"}],
+                            "proxies":[{"name":"Tokyo","type":"ss"}]
+                        }));
+                        s.receive(Event::MeshTargets(status.revision, targets.into()));
+                    }
+                    Action::Change(Change::Tailscale(rev, field, value)) => {
+                        assert_eq!(rev, status.revision);
+                        field
+                            .save(Arc::make_mut(&mut status.config), &value)
+                            .unwrap();
+                        status.revision += 1;
+                        s.receive(Event::Ready(status));
+                        s.receive(Event::Completed(ticket.unwrap(), Ok(())));
+                    }
+                    _ => {}
+                }
+            }
+        });
+        cleanup(move || task.cancel());
+        crate::window(s)
+    }
+    let mut app = fixture_on(
+        Root::of::<MeshFormsFixture>(),
+        nsh_core::platform::Os::MacOs,
+        1120.,
+        900.,
+    );
+    app.wait_for("Tailscale 设置")?;
+    for (field, value, expected) in [
+        ("设备名称", "work-laptop", "work-laptop"),
+        (
+            "控制服务器",
+            "https://local.invalid",
+            "https://local.invalid",
+        ),
+        ("认证密钥", "test-key", "••••••••"),
+    ] {
+        app.press(&format!("label:{field}"))?;
+        app.wait_for("label:保存")?;
+        app.type_text(&format!("label:{field}"), value)?;
+        app.press("label:保存")?;
+        app.wait_for(&format!("text:{expected}"))?;
+    }
+    assert!(!app.shows("test-key"));
+    app.press("label:认证密钥")?;
+    app.press("label:清除密钥")?;
+    app.wait_for("使用浏览器登录")?;
+    app.press("label:前置代理")?;
+    app.wait_for("Paris")?;
+    app.type_text("label:搜索前置代理", "tok")?;
+    app.wait_for("Tokyo")?;
+    assert!(!app.shows("Paris"));
+    app.press("label:选择前置代理 Tokyo")?;
+    app.press("label:保存")?;
+    app.wait_for_gone("label:搜索前置代理", Duration::from_secs(2))?;
+    app.wait_for("Tokyo")?;
+    Ok(())
+}
+
+#[component]
+fn RuleEditsFixture() -> impl IntoElement {
+    use crate::config::rule_edits::Book;
+    let s = running_state();
+    let mut status = s.status.get_untracked().unwrap();
+    let c = Arc::make_mut(&mut status.config);
+    let mut d = c.draft();
+    let other = d
+        .add(Kind::Profile, json!({"name":"Travel"}), "rules: []".into())
+        .unwrap();
+    d.add(
+        Kind::Override,
+        json!({"name":"Custom","ext":"yaml"}),
+        "dns: {}".into(),
+    )
+    .unwrap();
+    *c = d.catalog;
+    s.receive(Event::Ready(status));
+    let (client, mut actions) = crate::engine::service::Client::capture();
+    s.client.replace(Some(client));
+    s.goto(Page::Overrides);
+    let task = spawn(async move {
+        while let Some((action, ticket)) = actions.recv().await {
+            match action {
+                Action::RuleOverrides { profile, global } => {
+                    let c = s.config().unwrap();
+                    let name = string(c.item(Kind::Profile, &profile).unwrap(), "name").to_owned();
+                    s.receive(Event::RuleOverrides(
+                        Arc::new(Book {
+                            profile,
+                            name,
+                            revision: 1,
+                            global: "{}".into(),
+                            local: "{}".into(),
+                            base: vec!["DOMAIN,base.example,DIRECT".into(), "MATCH,DIRECT".into()],
+                            targets: vec!["DIRECT".into(), "REJECT".into(), "Video".into()],
+                            sub_rules: vec!["network".into()],
+                            preview_error: None,
+                        }),
+                        global,
+                    ));
+                }
+                Action::Change(Change::RuleOverrides {
+                    profile,
+                    global,
+                    local,
+                    ..
+                }) => {
+                    assert_eq!(profile, other);
+                    assert_eq!(
+                        crate::config::parse(&global.unwrap()).unwrap()["prepend"][0],
+                        "DOMAIN-SUFFIX,alpha.test,Video"
+                    );
+                    let edits = crate::config::parse(&local.unwrap()).unwrap();
+                    assert_eq!(edits["append"][0], "1,DOMAIN-SUFFIX,beta.test,Video");
+                    assert_eq!(edits["delete"], json!(["DOMAIN,base.example,DIRECT"]));
+                    s.receive(Event::Completed(ticket.unwrap(), Ok(())));
+                }
+                Action::Change(Change::SelectProfile(_)) => {
+                    panic!("editing must not switch profiles")
+                }
+                _ => {}
+            }
+        }
+    });
+    cleanup(move || task.cancel());
+    crate::window(s)
+}
+
+#[test]
+fn rule_edits_manage_another_profile_and_both_scopes() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<RuleEditsFixture>(),
+        nsh_core::platform::Os::MacOs,
+        892.,
+        600.,
+    );
+    app.wait_for("label:管理订阅")?;
+    app.press("label:管理订阅")?;
+    app.wait_for("text:Travel")?;
+    app.press("text:Travel")?;
+    app.wait_for("label:关联所选订阅")?;
+    app.press("label:全局规则")?;
+    app.wait_for("role:dialog[规则覆写]")?;
+    app.wait_for("text:base.example")?;
+    for label in [
+        "规则类型",
+        "代理节点",
+        "添加后置规则",
+        "保存",
+        "搜索规则",
+        "删除规则 2",
+    ] {
+        let item = app.screen().layout(&format!("label:{label}"))?.unwrap();
+        assert!(!item.hidden && !item.clipped, "{item:?}");
+    }
+    app.press("label:规则类型")?;
+    app.wait_for("label:搜索规则类型")?;
+    app.type_text("label:搜索规则类型", "SUFFIX")?;
+    app.press("text:DOMAIN-SUFFIX")?;
+    app.type_text("label:匹配内容", "alpha.test")?;
+    app.press("label:代理节点")?;
+    app.wait_for("text:Video")?;
+    app.press("text:Video")?;
+    app.press("label:添加前置规则")?;
+    app.wait_for("text:alpha.test")?;
+    app.press("label:YAML")?;
+    app.wait_for("label:规则覆写 YAML")?;
+    app.press("label:图形编辑")?;
+    app.wait_for("text:alpha.test")?;
+    app.press("role:dialog[规则覆写] >> label:订阅规则")?;
+    app.wait_for("role:dialog[规则覆写] >> text:全局")?;
+    app.type_text("label:匹配内容", "beta.test")?;
+    app.press("label:添加后置规则")?;
+    app.wait_for("text:beta.test")?;
+    app.press("label:上移规则 4")?;
+    app.wait_for("label:下移规则 3")?;
+    app.type_text("label:搜索规则", "base.example")?;
+    app.press("label:删除规则 2")?;
+    app.wait_for("label:撤销删除规则 2")?;
+    app.press("label:撤销删除规则 2")?;
+    app.wait_for("label:删除规则 2")?;
+    app.press("label:删除规则 2")?;
+    app.press("label:保存")?;
+    app.wait_for_gone("role:dialog[规则覆写]", Duration::from_secs(2))?;
+    Ok(())
+}
+
+#[test]
+fn rule_edits_preserve_yaml_and_validate_from_profile_and_rules() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<RuleEditsFixture>(),
+        nsh_core::platform::Os::Windows,
+        1120.,
+        760.,
+    );
+    app.press("label:订阅管理")?;
+    app.press("label:更多操作 Offline")?;
+    app.press("label:规则覆写")?;
+    app.wait_for("role:dialog[规则覆写]")?;
+    app.press("label:YAML")?;
+    let input = "label:规则覆写 YAML";
+    app.clear(input)?;
+    app.type_text(input, "prepend: [2]")?;
+    app.press("label:图形编辑")?;
+    app.wait_for("订阅规则：prepend 应为规则字符串列表")?;
+    app.press("label:保存")?;
+    app.wait_for("prepend 应为规则字符串列表")?;
+    assert_eq!(app.screen().input_field_text(input)?, Some("prepend: [2]"));
+    let yaml = "# sample\nprepend: ['DOMAIN,manual.test,DIRECT']";
+    app.clear(input)?;
+    app.type_text(input, yaml)?;
+    app.press("label:全局规则")?;
+    assert_eq!(app.screen().input_field_text(input)?, Some("{}"));
+    app.press("label:订阅规则")?;
+    app.press("label:图形编辑")?;
+    app.wait_for("text:manual.test")?;
+    app.press("label:YAML")?;
+    assert_eq!(app.screen().input_field_text(input)?, Some(yaml));
+    app.press("label:返回")?;
+    app.press("label:路由规则")?;
+    app.press("label:编辑规则覆写")?;
+    app.wait_for("role:dialog[规则覆写]")?;
+    app.wait_for("text:base.example")?;
+    assert!(!app.shows("manual.test"));
+    app.press("label:规则类型")?;
+    app.type_text("label:搜索规则类型", "IP-CIDR6")?;
+    app.press("text:IP-CIDR6")?;
+    app.type_text("label:匹配内容", "2001:db8::/32")?;
+    app.press("label:no-resolve")?;
+    app.press("label:src")?;
+    app.press("label:添加前置规则")?;
+    app.press("label:规则类型")?;
+    app.type_text("label:搜索规则类型", "MATCH")?;
+    app.press("text:MATCH")?;
+    app.press("label:添加后置规则")?;
+    app.press("label:YAML")?;
+    let text = app.screen().input_field_text(input)?.unwrap().to_owned();
+    let rules = crate::config::parse(&text).map_err(|e| e.to_string())?;
+    assert_eq!(
+        rules["prepend"][0],
+        "IP-CIDR6,2001:db8::/32,DIRECT,no-resolve,src"
+    );
+    assert_eq!(rules["append"][0], "MATCH,DIRECT");
     Ok(())
 }

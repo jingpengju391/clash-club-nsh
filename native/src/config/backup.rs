@@ -36,11 +36,15 @@ fn documents(c: &Catalog) -> Result<Vec<String>> {
         out.push(c.path(&Document::Override(string(item, "id").into()))?);
     }
     out.push("rules/default.yaml".into());
+    out.push(super::rule_edits::GLOBAL_PATH.into());
     Ok(out)
 }
 
 fn allowed(path: &str) -> bool {
-    if INDICES.contains(&path) || path == LEGACY_CONTROL_FILE {
+    if INDICES.contains(&path)
+        || path == LEGACY_CONTROL_FILE
+        || path == super::rule_edits::GLOBAL_PATH
+    {
         return true;
     }
     let Some((folder, file)) = path.split_once('/') else {

@@ -172,7 +172,10 @@ fn more_actions(s: State, kind: Kind, item: &Value, position: usize, c: &Catalog
             }));
         }
         actions = actions.child(button("规则覆写", move || {
-            s.send(Action::Read(Document::Rules(key.clone())))
+            s.send(Action::RuleOverrides {
+                profile: key.clone(),
+                global: false,
+            })
         }));
     }
     let len = c.items(kind).len();
@@ -221,7 +224,14 @@ fn more_actions(s: State, kind: Kind, item: &Value, position: usize, c: &Catalog
     )
 }
 
-fn entry(s: State, c: &Catalog, kind: Kind, position: usize, expanded: Signal<String>) -> View {
+fn entry(
+    s: State,
+    c: &Catalog,
+    kind: Kind,
+    position: usize,
+    expanded: Signal<String>,
+    managed: &str,
+) -> View {
     let item = &c.items(kind)[position];
     let id = string(item, "id").to_owned();
     let name = string(item, "name").to_owned();
@@ -270,15 +280,17 @@ fn entry(s: State, c: &Catalog, kind: Kind, position: usize, expanded: Signal<St
             move || global,
             move || s.change(Change::Global(key.clone(), !global)),
         ));
-        if let Ok(profile) = c.item(Kind::Profile, c.current()) {
+        if let Ok(profile) = c.item(Kind::Profile, managed) {
             let key = id.clone();
-            let pid = c.current().to_owned();
+            let pid = managed.to_owned();
             let attached = array(profile, "override").iter().any(|v| v == &id);
             actions = actions.child(button(
                 if attached {
                     "取消关联"
-                } else {
+                } else if managed == c.current() {
                     "关联当前订阅"
+                } else {
+                    "关联所选订阅"
                 },
                 move || {
                     s.change(Change::Attach {
@@ -453,6 +465,18 @@ pub(super) fn library(s: State, kind: Kind) -> View {
     let profiles = kind == Kind::Profile;
     let expanded = signal(String::new());
     let backups = signal(false);
+    let selection = signal(String::new());
+    let managed = computed(move || {
+        let Some(c) = s.config() else {
+            return String::new();
+        };
+        let id = selection.get();
+        if c.item(Kind::Profile, &id).is_ok() {
+            id
+        } else {
+            c.current().to_owned()
+        }
+    });
     let mut toolbar = row().gap(px(7.)).child(primary_button(
         if profiles {
             "添加订阅"
@@ -481,12 +505,13 @@ pub(super) fn library(s: State, kind: Kind) -> View {
         .child(scroll().fade_edges().flex_1().child(dynamic(move || {
             let c = s.config().unwrap();
             let items = c.items(kind);
+            let profile = managed.get();
             if items.is_empty() {
                 return empty(
                     if profiles {
                         "还没有订阅"
                     } else {
-                        "还没有覆写"
+                        "还没有文件覆写"
                     },
                     if profiles {
                         "添加远程地址、本地 YAML，或导入已有配置。"
@@ -500,7 +525,7 @@ pub(super) fn library(s: State, kind: Kind) -> View {
                 .iter()
                 .enumerate()
                 .filter(|(_, item)| activity::matches_filter(&q, string(item, "name")))
-                .map(|(i, _)| entry(s, &c, kind, i, expanded))
+                .map(|(i, _)| entry(s, &c, kind, i, expanded, &profile))
                 .collect();
             if rows.is_empty() {
                 return activity::clear_filter(s, what);
@@ -514,7 +539,50 @@ pub(super) fn library(s: State, kind: Kind) -> View {
         .child(if profiles {
             settings::check_report(s)
         } else {
-            view()
+            let choices = move || {
+                s.config().map_or_else(Vec::new, |c| {
+                    c.items(Kind::Profile)
+                        .iter()
+                        .map(|p| {
+                            nsh_base::SelectItem::new(
+                                string(p, "id").to_owned(),
+                                string(p, "name").to_owned(),
+                            )
+                        })
+                        .collect()
+                })
+            };
+            let open = move |global| {
+                s.send(Action::RuleOverrides {
+                    profile: managed.get(),
+                    global,
+                })
+            };
+            // The theme can replace the first frame before NSH mounts the
+            // select. Bind it only once its host has survived layout.
+            let mounted = signal(false);
+            row()
+                .child(secondary("管理订阅"))
+                .child(
+                    view()
+                        .h(px(38.))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .on_layout(move |_: &Bounds<Points>| mounted.set(true))
+                        .child(when(
+                            move || mounted.get(),
+                            move || {
+                                rule_edits::picker(
+                                    "管理订阅",
+                                    choices,
+                                    move || managed.get(),
+                                    move |v| selection.set(v),
+                                )
+                            },
+                        )),
+                )
+                .child(button("全局规则", move || open(true)))
+                .child(button("订阅规则", move || open(false)))
         })
         .child(toolbar.child(activity::search(
             s,
@@ -562,13 +630,7 @@ pub(super) fn library(s: State, kind: Kind) -> View {
                                 let count = c.items(kind).len();
                                 format!("共 {count} 份订阅")
                             } else {
-                                let current = c
-                                    .item(Kind::Profile, c.current())
-                                    .map(|p| string(p, "name"))
-                                    .unwrap_or("未选择");
-                                format!(
-                                    "当前订阅 · {current}    先执行全局覆写，再按关联顺序执行。"
-                                )
+                                "先执行全局和订阅文件覆写，再应用全局规则和订阅规则。".to_owned()
                             }
                         })
                     })
@@ -578,9 +640,14 @@ pub(super) fn library(s: State, kind: Kind) -> View {
                 .child(when(
                     move || s.config().is_some_and(|c| c.has_profile()),
                     move || {
-                        button("运行配置", move || {
-                            s.send(Action::Read(Document::Runtime))
-                        })
+                        button(
+                            if profiles {
+                                "运行配置"
+                            } else {
+                                "当前运行配置"
+                            },
+                            move || s.send(Action::Read(Document::Runtime)),
+                        )
                     },
                 )),
         )

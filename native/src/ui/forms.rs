@@ -15,6 +15,8 @@ pub(super) fn overlay(s: State, value: Panel) -> View {
         Panel::RuleTools => ("规则集工具".into(), 590., 350.),
         Panel::Detail(title, ..) => (title.clone(), 720., 510.),
         Panel::Rename(..) => ("重命名".into(), 470., 232.),
+        Panel::MeshField(_, field) => (field.title().into(), 510., 275.),
+        Panel::MeshProxy(..) => ("前置代理".into(), 560., 590.),
         Panel::WebDav => ("WebDAV 设置".into(), 620., 540.),
         Panel::UserAgent(id) => (
             if id.is_some() {
@@ -29,6 +31,7 @@ pub(super) fn overlay(s: State, value: Panel) -> View {
         Panel::Add(Kind::Profile) => ("添加订阅".into(), 684., 650.),
         Panel::Add(Kind::Override) => ("添加覆写".into(), 684., 650.),
         Panel::Source(..) => ("订阅设置".into(), 760., 690.),
+        Panel::RuleOverrides(..) => ("规则覆写".into(), 1120., 800.),
         Panel::Edit(_) => ("编辑配置".into(), 1120., 900.),
         Panel::WireGuard => ("添加 WireGuard".into(), 890., 750.),
         Panel::Local(_) => ("本地订阅".into(), 920., 790.),
@@ -177,12 +180,15 @@ fn panel(s: State, panel: Panel, compact: Signal<bool>) -> View {
         Panel::Aggregate(id) => aggregate::panel(s, id),
         Panel::Local(list) => local::panel(s, list),
         Panel::UserAgent(id) => user_agents::editor(s, id),
+        Panel::MeshField(revision, field) => mesh::editor(s, revision, field),
+        Panel::MeshProxy(revision, targets) => mesh::picker(s, revision, targets),
+        Panel::RuleOverrides(book, global) => rule_edits::panel(s, book, global),
         Panel::Edit(editor) => {
             let title = match &editor.document {
                 Document::App => "应用配置",
                 Document::Profile(_) => "订阅配置",
                 Document::Override(_) => "覆写配置",
-                Document::Rules(_) => "规则覆写",
+                Document::Rules(_) | Document::GlobalRules => "规则覆写",
                 Document::Control => "内核配置",
                 Document::Runtime => "运行配置",
             };
@@ -193,7 +199,7 @@ fn panel(s: State, panel: Panel, compact: Signal<bool>) -> View {
                 Document::Control => {
                     "组网 mesh 和 HTTPS 诊断 mitm 仅从本机内核配置读取，不随备份同步。保存前请检查授权、域名和脚本来源。"
                 }
-                Document::Rules(_) => {
+                Document::Rules(_) | Document::GlobalRules => {
                     "使用 prepend、append 和 delete 调整规则。带位置的规则示例为 '1,MATCH,DIRECT'。"
                 }
                 Document::Profile(_) => {

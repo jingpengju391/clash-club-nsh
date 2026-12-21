@@ -1,0 +1,212 @@
+//! Device settings stay in local control YAML. Only the selected profile's
+//! dialer goes to Concord, after overrides and Smart group renames.
+use super::{Catalog, array, string};
+use anyhow::{Result, ensure};
+use serde_json::{Value, json};
+
+const BY_PROFILE: &str = "dialer-proxy-by-profile";
+const DIALER: &str = "dialer-proxy";
+
+pub fn dialer(c: &Catalog) -> &str {
+    let ts = &c.control["mesh"]["tailscale"];
+    ts[BY_PROFILE][c.current()]
+        .as_str()
+        .unwrap_or_else(|| string(ts, DIALER))
+}
+
+pub struct Target {
+    pub name: String,
+    pub kind: String,
+    pub group: bool,
+}
+
+fn candidates(profile: &Value) -> impl Iterator<Item = (&str, &str, bool)> {
+    [("proxy-groups", true), ("proxies", false)]
+        .into_iter()
+        .flat_map(move |(key, group)| {
+            array(profile, key).iter().filter_map(move |entry| {
+                let name = entry["name"].as_str()?;
+                let kind = entry["type"].as_str()?;
+                if name.trim().is_empty()
+                    || kind.is_empty()
+                    || matches!(
+                        name,
+                        "TAILSCALE" | "DIRECT" | "REJECT" | "PASS" | "PASS-RULE" | "COMPATIBLE"
+                    )
+                    || name.starts_with("REJECT-")
+                    || (!group && name == "GLOBAL")
+                {
+                    return None;
+                }
+                Some((name, kind, group))
+            })
+        })
+}
+
+pub fn targets(profile: &Value) -> Vec<Target> {
+    candidates(profile)
+        .map(|(name, kind, group)| Target {
+            name: name.into(),
+            kind: kind.into(),
+            group,
+        })
+        .collect()
+}
+
+pub(super) fn resolve(profile: &mut Value, id: &str) {
+    let Some(ts) = profile
+        .get_mut("mesh")
+        .and_then(|m| m.get_mut("tailscale"))
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    let Some(mapping) = ts.shift_remove(BY_PROFILE) else {
+        return;
+    };
+    // Preserve manually configured dialers for profiles without a UI choice.
+    let Some(name) = mapping[id].as_str() else {
+        return;
+    };
+    ts.shift_remove(DIALER);
+    if !name.is_empty() && candidates(profile).any(|(n, _, _)| n == name) {
+        profile["mesh"]["tailscale"][DIALER] = json!(name);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    Hostname,
+    ControlUrl,
+    AuthKey,
+    Proxy,
+}
+
+impl Field {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Hostname => "hostname",
+            Self::ControlUrl => "control-url",
+            Self::AuthKey => "auth-key",
+            Self::Proxy => DIALER,
+        }
+    }
+
+    fn validate(self, value: &str) -> Result<()> {
+        if value.is_empty() {
+            return Ok(());
+        }
+        match self {
+            Self::Hostname => ensure!(
+                value.parse::<std::net::Ipv6Addr>().is_ok()
+                    || (value.len() <= 253
+                        && value.split('.').all(|part| (1..=63).contains(&part.len())
+                            && !part.starts_with('-')
+                            && !part.ends_with('-')
+                            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))),
+                "请输入有效的设备名称，每段可用字母、数字和短横线"
+            ),
+            Self::ControlUrl => ensure!(
+                value.split_once("://").is_some_and(|(scheme, rest)| {
+                    matches!(scheme, "http" | "https") && !rest.starts_with('/')
+                }) && !value.contains(['\\', '#', '@'])
+                    && !value.contains(char::is_whitespace)
+                    && url::Url::parse(value).is_ok_and(|url| url.has_host()
+                        && url.port() != Some(0)
+                        && url.username().is_empty()
+                        && url.password().is_none()),
+                "请输入完整的 HTTP 或 HTTPS 控制服务器地址，不要包含账号或密码"
+            ),
+            Self::AuthKey => ensure!(
+                !value.contains(char::is_whitespace),
+                "认证密钥不能包含空白字符"
+            ),
+            Self::Proxy => {}
+        }
+        Ok(())
+    }
+
+    pub fn save(self, c: &mut Catalog, value: &str) -> Result<()> {
+        let patch = if self == Self::Proxy {
+            ensure!(c.has_profile(), "请先选择订阅");
+            json!({BY_PROFILE: {c.current(): value}})
+        } else {
+            let value = value.trim();
+            self.validate(value)?;
+            json!({self.key(): value})
+        };
+        super::compile::merge(&mut c.control, json!({"mesh":{"tailscale":patch}}), false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        config::{Document, Kind},
+        storage::Workspace,
+    };
+
+    #[test]
+    fn dialer_is_local_scoped_and_resolved_after_overrides() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let ws = Workspace::open(tmp.path().into())?;
+        let original = Catalog::load(&ws)?;
+        let mut d = original.draft();
+        d.catalog.app["enableSmartOverride"] = json!(false);
+        let first = d.add(
+            Kind::Profile,
+            json!({"name":"first"}),
+            "rules: []\nmesh: {tailscale: {auth-key: injected}}".into(),
+        )?;
+        let second = d.add(
+            Kind::Profile,
+            json!({"name":"second"}),
+            "rules: []\nproxies: [{name: hop, type: http}]".into(),
+        )?;
+        let ov = d.add(
+            Kind::Override,
+            json!({"name":"extra","ext":"yaml"}),
+            "proxy-groups: [{name: group, type: select, proxies: [DIRECT]}]".into(),
+        )?;
+        d.attach(&ov, &first, true)?;
+        d.catalog.control["mesh"]["tailscale"] =
+            json!({"enable": true, "dialer-proxy":"legacy", "state-dir":"kept"});
+        Field::Proxy.save(&mut d.catalog, "group")?;
+        let out = d.compile(&ws)?;
+        let ts = &out["mesh"]["tailscale"];
+        assert_eq!(ts[DIALER], "group");
+        assert_eq!(ts["state-dir"], "kept");
+        assert!(ts.get(BY_PROFILE).is_none() && ts.get("auth-key").is_none());
+        d.catalog.profiles["current"] = json!(second);
+        assert_eq!(dialer(&d.catalog), "legacy");
+        Field::Proxy.save(&mut d.catalog, "")?;
+        assert!(d.compile(&ws)?["mesh"]["tailscale"].get(DIALER).is_none());
+        Field::Proxy.save(&mut d.catalog, "hop")?;
+        d.save_indices(&original)?;
+        ws.stage(&d.changes)?.commit()?;
+        let mut d = Catalog::load(&ws)?.draft();
+        assert_eq!(dialer(&d.catalog), "hop");
+        assert_eq!(d.compile(&ws)?["mesh"]["tailscale"][DIALER], "hop");
+        d.edit(&Document::Profile(second), "rules: []".into())?;
+        assert!(d.compile(&ws)?["mesh"]["tailscale"].get(DIALER).is_none());
+        assert_eq!(dialer(&d.catalog), "hop");
+        d.catalog.profiles["current"] = json!(first);
+        assert_eq!(dialer(&d.catalog), "group");
+        assert_eq!(d.compile(&ws)?["mesh"]["tailscale"][DIALER], "group");
+        Ok(())
+    }
+
+    #[test]
+    fn targets_exclude_reserved_names_and_invalid_nodes() {
+        let list = targets(&json!({
+            "proxy-groups":[{"name":"Paris","type":"select"}, {"name":"DIRECT","type":"select"}],
+            "proxies":[{"name":"TAILSCALE","type":"ss"}, {"name":"REJECT-200","type":"http"},
+                {"name":"GLOBAL","type":"ss"}, {"name":"bad"}, {"name":"  ","type":"ss"},
+                {"name":"Tokyo","type":"ss", "password":"secret"}]
+        }));
+        assert_eq!(list.len(), 2);
+        assert!(list[0].group && list[0].name == "Paris");
+        assert!(!list[1].group && list[1].name == "Tokyo");
+    }
+}

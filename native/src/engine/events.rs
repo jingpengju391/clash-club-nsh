@@ -38,6 +38,9 @@ pub enum Page {
     Tun,
     Dns,
     Sniffer,
+    Tailscale,
+    #[serde(skip)]
+    TailscaleStatus,
     Themes,
     Settings,
     #[serde(skip)]
@@ -51,6 +54,7 @@ pub enum Page {
 pub struct Status {
     pub config: Arc<Catalog>,
     pub smart_groups: Arc<[Value]>,
+    pub mesh_dialer_missing: bool,
     pub rule_preview: Arc<[Rule]>,
     pub core_installed: bool,
     pub capabilities: Arc<Value>,
@@ -76,6 +80,7 @@ pub struct Editor {
 #[derive(Clone)]
 pub enum Change {
     Set(Value),
+    Tailscale(u64, crate::config::mesh::Field, String),
     Settings(Value),
     UserAgentPreset {
         id: Option<String>,
@@ -100,6 +105,12 @@ pub enum Change {
     },
     Global(String, bool),
     Write(Editor),
+    RuleOverrides {
+        revision: u64,
+        profile: String,
+        global: Option<String>,
+        local: Option<String>,
+    },
     WireGuard {
         fields: Fields,
         name: String,
@@ -136,6 +147,8 @@ pub enum Action {
     Probe(super::probe::Request),
     Refresh,
     Read(Document),
+    RuleOverrides { profile: String, global: bool },
+    MeshTargets,
     BrowseLocal(String, local::Section),
     EditLocal(local::Target, local::Operation),
     Fetch(Kind, Value),
@@ -171,6 +184,7 @@ impl Action {
                 | Self::Probe(_)
                 | Self::Usage(_, _)
                 | Self::Read(_)
+                | Self::RuleOverrides { .. }
                 | Self::ForgetRemoval(_)
         )
     }
@@ -209,6 +223,7 @@ pub enum Event {
     Approval(Option<(u64, String)>),
     Ready(Status),
     Editor(Editor),
+    RuleOverrides(Arc<crate::config::rule_edits::Book>, bool),
     Local(Arc<local::List>),
     Proxies(Arc<Proxies>),
     // Automatic groups can switch even without a visible selector.
@@ -224,6 +239,7 @@ pub enum Event {
     Detail(String, String),
     Mesh(super::mesh::Status),
     MeshLogin(String),
+    MeshTargets(u64, Arc<[crate::config::mesh::Target]>),
     MitmModules(Arc<super::mitm::Modules>),
     ReviewScript(super::mitm::Review),
     LocalHttp(Option<Arc<super::mitm::capture::Report>>),

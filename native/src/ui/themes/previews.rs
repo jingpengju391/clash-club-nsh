@@ -133,7 +133,7 @@ fn overrides(c: &Catalog) -> View {
                     ))
                     .child(secondary(title))
                     .child(spacer())
-                    .child(label(format!("{count} 项")))
+                    .child(label(format!("{count} 份文件")))
             }),
     )
 }
@@ -212,6 +212,33 @@ pub(super) fn preview(s: State, kind: Preview) -> View {
             Preview::Overrides => overrides(&c),
             Preview::Dns => dns(s, &c),
             Preview::Sniffer => sniffer(&c),
+            Preview::Tailscale => {
+                let ts = &c.control["mesh"]["tailscale"];
+                let proxy = match crate::config::mesh::dialer(&c) {
+                    "" => "直连",
+                    _ if mesh::dialer_missing(s) => "暂用直连",
+                    name => name,
+                };
+                view()
+                    .gap(px(9.))
+                    .child(
+                        row()
+                            .child(status(ts["enable"] == true))
+                            .child(divider())
+                            .child(secondary(if ts["ephemeral"] == true {
+                                "临时设备"
+                            } else {
+                                "持久设备"
+                            })),
+                    )
+                    .child(
+                        row()
+                            .gap(px(6.))
+                            .child(secondary("前置代理"))
+                            .child(icon(ARROW, 14., muted()))
+                            .child(tag(proxy, accent())),
+                    )
+            }
             Preview::Proxy => {
                 let mode = if c.app["sysProxy"]["mode"] == "auto" {
                     "PAC"

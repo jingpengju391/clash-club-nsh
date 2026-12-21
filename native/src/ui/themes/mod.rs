@@ -116,7 +116,7 @@ impl Selection {
         }
     }
 
-    fn resolve(self, destination: &Destination) -> Option<Page> {
+    pub(super) fn resolve(self, destination: &Destination) -> Option<Page> {
         self.current(|plugin| destination.resolve(plugin))
     }
 
@@ -316,8 +316,8 @@ pub(super) fn preview(s: State, plugin: Arc<Plugin>) {
     s.goto(page);
 }
 
-pub(super) fn settings_link(s: State) -> View {
-    pages::link_card(s, Page::ThemeSettings)
+pub(super) fn settings_link(s: State, page: Page) -> View {
+    pages::link_card(s, page)
 }
 
 pub(super) fn classic_settings(s: State) -> View {

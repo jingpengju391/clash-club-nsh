@@ -42,6 +42,8 @@ impl Intent {
             A::Change(
                 Change::Add(..)
                 | Change::Write(_)
+                | Change::RuleOverrides { .. }
+                | Change::Tailscale(..)
                 | Change::Rename(..)
                 | Change::Source(..)
                 | Change::Aggregate { .. }

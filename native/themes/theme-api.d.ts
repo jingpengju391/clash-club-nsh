@@ -14,13 +14,36 @@ type ThemePage =
   | 'tun'
   | 'dns'
   | 'sniffer'
+  | 'tailscale'
   | 'settings'
   | 'themes'
 type ThemeDestination = ThemePage | `custom:${string}`
+type ThemeSettingsItem =
+  | Exclude<ThemeDestination, 'settings'>
+  | 'appearance'
+  | 'launchAtLogin'
+  | 'autoStartCore'
+  | 'traySpeed'
+  | 'trafficLogger'
+  | 'autoCloseConnection'
+  | 'userAgents'
+  | 'updates'
+  | 'mcp'
+  | 'backup'
+  | 'about'
 type ThemeCondition =
   'running' | 'configured' | 'dark' | 'systemProxy' | 'tun' | `setting:${string}`
 type ThemePreview =
-  'rules' | 'dns' | 'overrides' | 'proxy' | 'tun' | 'core' | 'sniffer' | 'navigation' | 'portrait'
+  | 'rules'
+  | 'dns'
+  | 'overrides'
+  | 'proxy'
+  | 'tun'
+  | 'core'
+  | 'sniffer'
+  | 'navigation'
+  | 'portrait'
+  | 'tailscale'
 type ThemeTone =
   | 'ink'
   | 'muted'
@@ -222,6 +245,7 @@ declare function defineTheme(plugin: {
   chart?: ThemePlot
   fullBleed?: boolean
   dashboardScroll?: boolean
+  settingsPage?(items: ThemeSettingsItem[]): ThemeSettingsItem[]
   settings?: Record<string, { label: string; default: boolean }>
   pages?: Record<
     string,

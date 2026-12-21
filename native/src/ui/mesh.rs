@@ -1,8 +1,10 @@
 use super::*;
+use crate::config::mesh::{self as config, Field, Target};
 use crate::engine::{
     mesh::{Peer, Request},
     tools::Tool,
 };
+use std::sync::Arc;
 
 fn action(request: Request) -> Action {
     Action::Tool(Tool::Mesh(request))
@@ -65,9 +67,6 @@ fn login_actions(s: State, status: &crate::engine::mesh::Status, mut actions: Vi
             }))
         }
         "running" | "needsApproval" => {
-            actions=actions.child(button("退出组网登录",move||{
-                s.confirm("退出组网登录","此设备将退出当前网络，连接可能中断。如使用自动登录密钥，请同时检查本机内核 YAML。",action(Request::Logout))
-            }));
             if status.has_exit {
                 actions = actions.child(button("清除出口", move || {
                     s.confirm(
@@ -142,39 +141,321 @@ fn devices(s: State, expanded: Signal<bool>, offset: Signal<usize>, enabled: boo
     body
 }
 
-pub(super) fn settings(s: State) -> View {
+fn flag(s: State, key: &str) -> bool {
+    s.config()
+        .is_some_and(|c| c.control["mesh"]["tailscale"][key] == true)
+}
+
+fn enabled(s: State) -> bool {
+    flag(s, "enable")
+}
+
+pub(super) fn dialer_missing(s: State) -> bool {
+    s.status
+        .with(|st| st.as_ref().is_some_and(|v| v.mesh_dialer_missing))
+}
+
+pub(super) fn status(s: State) -> View {
     let expanded = signal(false);
     let offset = signal(0usize);
-    let enabled = move || {
-        s.config()
-            .is_some_and(|c| c.control["mesh"]["tailscale"]["enable"] == true)
-    };
-    let switch = toggle("启用组网", enabled, move || {
-        let on = !enabled();
-        let (title, note) = if on {
-            (
-                "启用 Tailscale",
-                "内核将联系组网控制服务器，登录后可改变设备间的路由和名称解析。请先核对本机组网设置。",
-            )
-        } else {
-            (
-                "停用 Tailscale",
-                "停止组网，保留本机登录状态。如需移除设备，请先退出登录。",
-            )
-        };
-        s.confirm(
-            title,
-            note,
-            Action::Change(Change::Set(json!({"mesh":{"tailscale":{"enable":on}}}))),
-        );
-    });
-    section("Tailscale 组网")
-        .child(setting(
-            "启用组网",
-            "使用本机内核 YAML 中的组网设置，状态保存在内核工作目录。",
-            switch,
+    scrolled(stack().child(card().child(dynamic_view(move || {
+        devices(s, expanded, offset, enabled(s))
+    }))))
+}
+
+fn switch(s: State, key: &'static str, title: &'static str) -> View {
+    toggle(title, move || flag(s, key), move || {
+        let on = !flag(s, key);
+        let action = Action::Change(Change::Set(json!({"mesh":{"tailscale":{key:on}}})));
+        match key {
+            "enable" if on => s.confirm("启用 Tailscale",
+                "内核将联系组网控制服务器，登录后可改变设备间的路由和名称解析。请先核对本机组网设置。", action),
+            "enable" => s.confirm("停用 Tailscale",
+                "停止组网，保留本机登录状态。如需移除设备，请先退出登录。", action),
+            _ if enabled(s) && s.running() => s.confirm("更改 Tailscale 设置",
+                if key == "ephemeral" { "更改设备类型将中断当前连接，可能需要重新登录。" }
+                else { "更改路由时，当前组网连接可能会短暂中断。" }, action),
+            _ => s.send(action),
+        }
+    }).disabled(move || s.busy.get())
+}
+
+fn link(
+    title: &'static str,
+    value: impl Fn() -> String + 'static,
+    open: impl Fn() + 'static,
+) -> View {
+    control(title, open)
+        .flex_row()
+        .items_center()
+        .gap(px(8.))
+        .min_h(px(42.))
+        .hover(|v| v.bg(hover()))
+        .child(label(title).font_weight(FontWeight::MEDIUM))
+        .child(spacer())
+        .child(
+            label(value)
+                .text_color(muted())
+                .max_w(relative(0.70))
+                .truncate(),
+        )
+        .child(icon("M9 5l7 7-7 7", 15., muted()))
+}
+
+fn group(title: &'static str, first: View, second: View) -> View {
+    view().gap(px(7.)).child(heading(title).ml(px(16.))).child(
+        card()
+            .py(px(6.))
+            .gap(px(0.))
+            .child(first)
+            .child(view().h(px(1.)).bg(border()))
+            .child(second),
+    )
+}
+
+impl Field {
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Self::ControlUrl => "控制服务器",
+            Self::Hostname => "设备名称",
+            Self::AuthKey => "认证密钥",
+            Self::Proxy => "前置代理",
+        }
+    }
+
+    fn value(self, s: State) -> String {
+        let c = s.config().unwrap();
+        let raw = string(&c.control["mesh"]["tailscale"], self.key());
+        match self {
+            Self::AuthKey if !raw.is_empty() => "••••••••".into(),
+            Self::Proxy => {
+                let proxy = config::dialer(&c);
+                if dialer_missing(s) {
+                    format!("{proxy}（已失效，暂用直连）")
+                } else if proxy.is_empty() {
+                    "直连".into()
+                } else {
+                    proxy.into()
+                }
+            }
+            _ if !raw.is_empty() => raw.into(),
+            Self::Hostname => s.mesh.with(|st| {
+                st.own
+                    .as_ref()
+                    .map(|p| p.name.clone())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| "使用系统设备名".into())
+            }),
+            Self::ControlUrl => "Tailscale 官方".into(),
+            Self::AuthKey => "使用浏览器登录".into(),
+        }
+    }
+
+    fn row(self, s: State) -> View {
+        link(
+            self.title(),
+            move || self.value(s),
+            move || {
+                if self == Self::Proxy {
+                    s.send(Action::MeshTargets);
+                    return;
+                }
+                if let Some(st) = s.status.get_untracked() {
+                    s.close();
+                    if self != Self::AuthKey {
+                        s.draft.set(
+                            string(&st.config.control["mesh"]["tailscale"], self.key()).to_owned(),
+                        );
+                    }
+                    s.panel.set(Some(Panel::MeshField(st.revision, self)));
+                }
+            },
+        )
+        .disabled(move || s.busy.get() || (self == Self::Proxy && !s.has_profile()))
+    }
+}
+
+pub(super) fn settings(s: State) -> View {
+    let connection = card()
+        .py(px(8.))
+        .gap(px(4.))
+        .child(
+            row()
+                .child(emblem(Page::Tailscale.path(), true))
+                .child(heading("启用 Tailscale").flex_1())
+                .child(switch(s, "enable", "启用 Tailscale")),
+        )
+        .child(when(
+            move || enabled(s) && s.running(),
+            move || {
+                view().border_t_1().border_color(border()).child(link(
+                    "状态",
+                    move || s.mesh.with(|v| v.description().to_owned()),
+                    move || s.follow_card(Page::TailscaleStatus),
+                ))
+            },
         ))
-        .child(dynamic_view(move || {
-            devices(s, expanded, offset, enabled())
-        }))
+        .child(when(
+            move || enabled(s) && !s.running(),
+            move || secondary("启动内核后可查看设备和登录状态。"),
+        ));
+    let proxy = view().gap(px(6.)).child(card().py(px(6.)).child(Field::Proxy.row(s)))
+        .child(secondary(move || {
+            let c = s.config().unwrap();
+            match c.item(Kind::Profile, c.current()) {
+                Ok(item) => format!("Tailscale 自身的连接经此代理。仅对当前订阅「{}」生效，切换订阅后使用各自的设置。",string(item,"name")),
+                Err(_) => "选择订阅后可设置 Tailscale 的前置代理。".into()
+            }
+        }).mx(px(16.)));
+    let option = |title, key| setting(title, "", switch(s, key, title));
+    scrolled(stack().gap(px(20.))
+        .child(view().gap(px(6.)).child(connection)
+            .child(when(move || !s.tun(), || secondary("未开启虚拟网卡时，只有使用代理的应用能访问此网络。").mx(px(16.)))))
+        .child(proxy)
+        .child(group("本机", Field::Hostname.row(s), option("临时设备", "ephemeral")))
+        .child(group("路由", option("接受子网路由", "accept-routes"),
+            option("使用出口节点时允许访问局域网", "exit-node-allow-lan-access")))
+        .child(group("登录", Field::ControlUrl.row(s), Field::AuthKey.row(s)))
+        .child(when(move || enabled(s) && s.running() && s.mesh.with(|st| matches!(st.state.as_str(), "running" | "needsApproval")),
+            move || destructive("退出登录", move || {
+                let has_key = s.config().is_some_and(|c| !string(&c.control["mesh"]["tailscale"], "auth-key").is_empty());
+                s.confirm("退出 Tailscale 登录", if has_key {
+                    "此设备将退出当前网络。已保存的认证密钥会保留，如需停止自动登录，请在登录设置中清除密钥。"
+                } else { "此设备将退出当前网络，组网连接会中断。" }, action(Request::Logout))
+            }))))
+}
+
+pub(super) fn editor(s: State, revision: u64, field: Field) -> View {
+    let secure = field == Field::AuthKey;
+    let has_key = secure
+        && s.config()
+            .is_some_and(|c| !string(&c.control["mesh"]["tailscale"], field.key()).is_empty());
+    let hint = match field {
+        Field::AuthKey if has_key => "输入新密钥替换已保存的密钥",
+        Field::AuthKey => "留空使用浏览器登录",
+        Field::ControlUrl => "留空使用 Tailscale 官方服务器",
+        Field::Hostname => "留空使用系统设备名",
+        Field::Proxy => unreachable!(),
+    };
+    let save = forms::submit(s, "保存", move || {
+        let value = s.draft.get_untracked();
+        if has_key && value.trim().is_empty() {
+            s.error("请输入新密钥，或选择清除密钥。".into());
+            return;
+        }
+        s.change(Change::Tailscale(revision, field, value));
+    });
+    let mut body = view()
+        .gap_3()
+        .child(text_field(field.title(), hint, s.draft, secure, true));
+    if secure {
+        body = body.child(secondary("密钥保存在本机内核配置中，不随备份同步。"));
+        if has_key {
+            body = body.child(row().child(destructive("清除密钥", move || {
+                s.change(Change::Tailscale(revision, field, String::new()))
+            })));
+        }
+    }
+    if enabled(s) && s.running() {
+        body = body.child(secondary("保存后组网连接可能中断，部分更改需要重新登录。"));
+    }
+    forms::content(s, field.title(), save, body)
+}
+
+pub(super) fn picker(s: State, revision: u64, targets: Arc<[Target]>) -> View {
+    let current = config::dialer(&s.config().unwrap()).to_owned();
+    let chosen = signal(current.clone());
+    let filter = signal(String::new());
+    let data = stored(targets);
+    let rows = computed(move || {
+        let q = filter.get().trim().to_lowercase();
+        data.get()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, target)| {
+                (q.is_empty()
+                    || target.name.to_lowercase().contains(&q)
+                    || target.kind.to_lowercase().contains(&q))
+                .then_some(i)
+            })
+            .collect::<Vec<_>>()
+    });
+    let save = forms::submit(s, "保存", move || {
+        let name = chosen.get_untracked();
+        if name == current {
+            s.close();
+        } else {
+            s.change(Change::Tailscale(revision, Field::Proxy, name));
+        }
+    });
+    let options = list(
+        move || rows.with(Vec::len),
+        move |at| {
+            let pos = move || rows.with(|v| v.get(at.index()).copied());
+            let name = move || {
+                pos()
+                    .map(|i| data.get()[i].name.clone())
+                    .unwrap_or_default()
+            };
+            let selected = move || chosen.with(|value| *value == name());
+            control("选择前置代理", move || {
+                if let Some(i) = pos() {
+                    chosen.set(data.get()[i].name.clone())
+                }
+            })
+            .label(move || format!("选择前置代理 {}", name()))
+            .accessibility_state(move || selected_state(selected()))
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .min_h(px(42.))
+            .px(px(8.))
+            .bg(move || if selected() { tint() } else { surface() })
+            .hover(|v| v.bg(hover()))
+            .child(label(name).flex_1().truncate())
+            .child(
+                secondary(move || {
+                    let Some(i) = pos() else { return String::new() };
+                    let data = data.get();
+                    let target = &data[i];
+                    format!(
+                        "{} · {}",
+                        if target.group { "代理组" } else { "节点" },
+                        target.kind
+                    )
+                })
+                .truncate()
+                .max_w(relative(0.4)),
+            )
+            .child(label(move || if selected() { "✓" } else { "" }).text_color(accent()))
+        },
+    )
+    .fade_edges()
+    .estimated_item_size(px(42.))
+    .flex_1()
+    .empty(empty("没有可选的代理", "请检查当前订阅或清除筛选。"));
+    let mut body = view()
+        .flex_1()
+        .gap_2()
+        .child(text_field(
+            "搜索前置代理",
+            "搜索代理组或节点",
+            filter,
+            false,
+            true,
+        ))
+        .child(
+            row()
+                .child(chip(
+                    "直连",
+                    move || chosen.with(String::is_empty),
+                    move || chosen.set(String::new()),
+                ))
+                .child(secondary(move || chosen.get()).flex_1().truncate()),
+        )
+        .child(options);
+    if enabled(s) && s.running() {
+        body = body.child(secondary("切换前置代理时，组网连接可能会短暂中断。"));
+    }
+    forms::content(s, "前置代理", save, body)
 }

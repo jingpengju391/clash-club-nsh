@@ -1,4 +1,4 @@
-//! Tailnet controls stay on the native settings page. A watch update replaces
+//! Tailnet controls share a watch on the settings and status pages. Updates replace
 //! the entire snapshot. Never retain the challenge URL in that snapshot.
 use super::{events::Event, process::rpc::Rpc};
 use crate::config::{array, string};
@@ -324,7 +324,7 @@ mod tests {
         let rpc = core.api.ipc()?;
         let (tx, mut rx) = mpsc::channel(16);
         let mut streams = Streams::default();
-        streams.sync(&core.api, &tx, Some(Page::Core), false, false, true);
+        streams.sync(&core.api, &tx, Some(Page::Tailscale), false, false, true);
         timeout(Duration::from_secs(45), async {
             let mut retried = false;
             while let Some(sample) = rx.recv().await {
@@ -359,7 +359,7 @@ mod tests {
         let rpc = core.api.ipc()?;
         let (tx, mut rx) = mpsc::channel(16);
         let mut streams = Streams::default();
-        streams.sync(&core.api, &tx, Some(Page::Core), false, false, true);
+        streams.sync(&core.api, &tx, Some(Page::Tailscale), false, false, true);
         let grade = streams.generation;
         timeout(Duration::from_secs(7), async {
             while let Some(sample) = rx.recv().await {

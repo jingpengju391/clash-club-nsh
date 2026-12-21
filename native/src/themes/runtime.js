@@ -1,5 +1,5 @@
 // QuickJS evaluates this expression in a fresh context on explicit import.
-globalThis.compileTheme = function (source) {
+globalThis.compileTheme = function (source, defaultSettings) {
   'use strict'
   delete globalThis.compileTheme
   const api = {
@@ -102,7 +102,13 @@ globalThis.compileTheme = function (source) {
   if (calls !== 1 || !plugin || typeof plugin !== 'object') {
     throw new Error('请调用一次 defineTheme({...})')
   }
-  const { dashboard, shell, nodes, pages, ...data } = plugin
+  const { dashboard, shell, nodes, pages, settingsPage, ...data } = plugin
+  if (settingsPage !== undefined) {
+    if (typeof settingsPage !== 'function') throw new Error('settingsPage 需要是函数')
+    const items = settingsPage(JSON.parse(defaultSettings))
+    if (!Array.isArray(items)) throw new Error('settingsPage 需要返回设置项列表')
+    data.settingsPage = items
+  }
   data.chart = api.plot(data.chart)
   if (pages !== undefined) {
     if (!pages || typeof pages !== 'object' || Array.isArray(pages)) {

@@ -36,29 +36,30 @@ pub(super) fn compile(source: &str) -> Result<Plugin> {
         let run: rquickjs::Function = ctx
             .eval(include_str!("runtime.js"))
             .map_err(|_| anyhow::anyhow!("无法加载主题 API"))?;
-        run.call((source,)).map_err(|_| {
-            if Instant::now() >= deadline {
-                return anyhow::anyhow!("主题脚本运行超时，请检查循环或简化计算");
-            }
-            let message = ctx
-                .catch()
-                .as_exception()
-                .and_then(|err| err.message())
-                .unwrap_or_default();
-            let detail: String = message
-                .chars()
-                .take(140)
-                .filter(|c| {
-                    !c.is_control()
-                        && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-                })
-                .collect();
-            if detail.is_empty() {
-                anyhow::anyhow!("主题脚本运行失败，请检查语法和内存用量")
-            } else {
-                anyhow::anyhow!("主题脚本报错 · {detail}")
-            }
-        })
+        run.call((source, serde_json::to_string(super::DEFAULT_SETTINGS)?))
+            .map_err(|_| {
+                if Instant::now() >= deadline {
+                    return anyhow::anyhow!("主题脚本运行超时，请检查循环或简化计算");
+                }
+                let message = ctx
+                    .catch()
+                    .as_exception()
+                    .and_then(|err| err.message())
+                    .unwrap_or_default();
+                let detail: String = message
+                    .chars()
+                    .take(140)
+                    .filter(|c| {
+                        !c.is_control()
+                            && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                    })
+                    .collect();
+                if detail.is_empty() {
+                    anyhow::anyhow!("主题脚本运行失败，请检查语法和内存用量")
+                } else {
+                    anyhow::anyhow!("主题脚本报错 · {detail}")
+                }
+            })
     })?;
     ensure!(
         text.len() <= PLUGIN_LIMIT + cover::URI_LIMIT,

@@ -148,6 +148,61 @@ pub struct Form {
 }
 
 impl Form {
+    pub(crate) fn parse_rule(raw: &str) -> Result<Self> {
+        let mut form = Self::default();
+        let (ty, mut rest) = raw.split_once(',').context("请在 YAML 中编辑这条规则")?;
+        form.kind = ty.trim().to_owned();
+        let mut options = vec![];
+        while let Some((prefix, opt)) = rest.rsplit_once(',') {
+            if !matches!(opt.trim(), "no-resolve" | "src") {
+                break;
+            }
+            options.push(opt.trim());
+            rest = prefix;
+        }
+        options.reverse();
+        form.flags = options.join(",");
+        if let Some((pattern, target)) = rest.rsplit_once(',') {
+            form.pattern = pattern.trim().to_owned();
+            form.target = target.trim().to_owned();
+        } else {
+            form.target = rest.trim().to_owned();
+        }
+        Ok(form)
+    }
+
+    pub(crate) fn rule(&self) -> Result<String> {
+        let ty = self.kind.trim();
+        let target = self.target.trim();
+        let pattern = self.pattern.trim();
+        ensure!(
+            !target.is_empty() && !target.contains(',') && !target.chars().any(char::is_control),
+            "请填写有效目标"
+        );
+        ensure!(
+            !pattern.contains(['\n', '\r']) && (ty == "MATCH") == pattern.is_empty(),
+            "MATCH 无需匹配内容，其他规则请填写匹配内容"
+        );
+        let mut parts = vec![ty];
+        if !pattern.is_empty() {
+            parts.push(pattern)
+        }
+        parts.push(target);
+        for option in self
+            .flags
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            ensure!(
+                matches!(option, "src" | "no-resolve"),
+                "选项仅支持 src 和 no-resolve"
+            );
+            parts.push(option);
+        }
+        Ok(parts.join(","))
+    }
+
     pub fn open(section: Section, row: Option<&Value>) -> Result<Self> {
         let mut form = Self::default();
         let Some(row) = row else {
@@ -160,25 +215,7 @@ impl Form {
         };
         if section == Section::Rules {
             let raw = row.as_str().context("请在 YAML 中编辑非文本规则")?;
-            let (ty, mut rest) = raw.split_once(',').context("请在 YAML 中编辑这条规则")?;
-            form.kind = ty.trim().to_owned();
-            let mut options = vec![];
-            while let Some((prefix, opt)) = rest.rsplit_once(',') {
-                if !matches!(opt.trim(), "no-resolve" | "src") {
-                    break;
-                }
-                options.push(opt.trim());
-                rest = prefix;
-            }
-            options.reverse();
-            form.flags = options.join(",");
-            if let Some((pattern, target)) = rest.rsplit_once(',') {
-                form.pattern = pattern.trim().to_owned();
-                form.target = target.trim().to_owned();
-            } else {
-                form.target = rest.trim().to_owned();
-            }
-            return Ok(form);
+            return Self::parse_rule(raw);
         }
         let mut extra = row.clone();
         let map = extra.as_object_mut().context("请在 YAML 中编辑该条目")?;
@@ -223,8 +260,7 @@ impl Form {
         let known = outbounds(cfg);
         if section == Section::Rules {
             let target = self.target.trim();
-            let pattern = self.pattern.trim();
-            ensure!(single(target), "请填写目标");
+
             ensure!(
                 if ty == "SUB-RULE" {
                     cfg["sub-rules"].get(target).is_some()
@@ -233,28 +269,7 @@ impl Form {
                 },
                 "目标不存在，请检查节点、代理组或子规则名称"
             );
-            ensure!(
-                !pattern.contains(['\n', '\r']) && (ty == "MATCH") == pattern.is_empty(),
-                "MATCH 无需匹配内容，其他规则请填写匹配内容"
-            );
-            let mut parts = vec![ty];
-            if !pattern.is_empty() {
-                parts.push(pattern)
-            }
-            parts.push(target);
-            for option in self
-                .flags
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                ensure!(
-                    matches!(option, "src" | "no-resolve"),
-                    "选项仅支持 src 和 no-resolve"
-                );
-                parts.push(option);
-            }
-            return Ok(json!(parts.join(",")));
+            return Ok(json!(self.rule()?));
         }
         let name = self.name.trim();
         ensure!(single(name), "请输入不含逗号或换行符的名称");

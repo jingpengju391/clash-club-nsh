@@ -515,14 +515,10 @@ pub(super) fn rules(s: State) -> View {
                 }))
                 .child(button("编辑规则覆写", move || {
                     if let Some(c) = s.config() {
-                        s.send(Action::Read(Document::Rules(
-                            if c.current().is_empty() {
-                                "default"
-                            } else {
-                                c.current()
-                            }
-                            .into(),
-                        )))
+                        s.send(Action::RuleOverrides {
+                            profile: c.current().into(),
+                            global: false,
+                        })
                     }
                 })),
         )

@@ -5,7 +5,9 @@ pub mod backup;
 pub(crate) mod compile;
 pub mod core;
 pub mod local;
+pub mod mesh;
 mod removal;
+pub mod rule_edits;
 pub(crate) use removal::Removal;
 pub mod subscription;
 pub(crate) mod user_agent;
@@ -116,6 +118,7 @@ pub enum Document {
     Profile(String),
     Override(String),
     Rules(String),
+    GlobalRules,
     Control,
     App,
     Runtime,
@@ -361,6 +364,7 @@ impl Catalog {
                 let ext = if item["ext"] == "js" { "js" } else { "yaml" };
                 format!("override/{}.{ext}", checked_id(id)?)
             }
+            Document::GlobalRules => rule_edits::GLOBAL_PATH.into(),
             Document::Rules(id) => format!("rules/{}.yaml", checked_id(id)?),
             Document::Control => CONTROL_FILE.into(),
             Document::App => "config.yaml".into(),
@@ -383,7 +387,7 @@ impl Catalog {
             Document::Profile(id) if aggregate::is_aggregate(self.item(Kind::Profile, id)?) => {
                 yaml(&self.draft().profile(ws, id)?)
             }
-            Document::Rules(_) => Ok(ws
+            Document::Rules(_) | Document::GlobalRules => Ok(ws
                 .read(&self.path(doc)?)?
                 .unwrap_or_else(|| "prepend: []\nappend: []\ndelete: []\n".into())),
             _ => ws.read(&self.path(doc)?)?.context("未找到配置文件"),
@@ -450,7 +454,7 @@ impl Draft {
             Document::Override(id) => {
                 self.catalog.item_mut(Kind::Override, id)?["updated"] = json!(now())
             }
-            Document::Rules(_) => compile::validate_rules(&v)?,
+            Document::Rules(_) | Document::GlobalRules => compile::validate_rules(&v)?,
         }
         self.changes.insert(path, Some(text));
         Ok(())

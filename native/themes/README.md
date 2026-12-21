@@ -86,6 +86,7 @@ defineTheme({
 | `shell({ ui, compact })`     | 返回 `{ top, body, pages }`。`top` 为可选的标题栏组件数组，`body` 为默认布局，`pages` 按页面名覆盖工作区，如 `{ proxies: ui.row(ui.page(), tools) }`。每个工作区恰好放一个 `ui.page()`。      |
 | `dashboard({ ui, compact })` | 返回概览组件数组。设置顶层 `fullBleed: true` 可以由插件安排页面边距，适合通栏插画。                                                                                                           |
 | `pages`                      | 按 ID 添加主题自己的页面，在顶部栏、卡片或命令面板中打开。                                                                                                                                    |
+| `settingsPage(items)`        | 返回「应用设置」的项目列表，支持筛选、排序和添加页面入口。                                                                                                                                    |
 | `settings`                   | 声明主题的布尔开关和默认值。                                                                                                                                                                  |
 | `nodes({ compact })`         | 返回 `{ columns: 3, fields: ['state', 'name', 'protocol'], solid: false }`。列数 1–5，三个字段各一次。手动指定的列数优先。搜索、选点、测速和虚拟列表由宿主处理。                              |
 | `chart`                      | 顶层默认图表。可以用 `'area'` 绘制下载速率，`'uploadArea'` 绘制上传速率，`'wave'` 绘制双曲线，或传入绘图函数。                                                                                |
@@ -216,6 +217,14 @@ defineTheme({
 - `ui.setting('details')` 生成开关，`ui.when('setting:details', 开启时组件, 关闭时组件)` 在宿主内选择分支。排序控件和每个开关在一个自定义页面中各限一次。使用中的主题会自动保存修改。预览期间只暂存这两类修改，点「使用主题」「安装并使用」或「更新并使用」才保存。
 - 偏好按主题 ID 分开存储。更新主题时，请保留仍在使用的页面和设置 ID。已有排序会保留仍存在的入口，新入口追加到末尾。移除插件会清除其偏好。
 - 每个主题可新增 12 个页面和 16 个布尔设置。两类 ID 都限 1–40 个英文字母、数字、短横线或下划线。页面标题最多 20 字，在同一主题内唯一，图标可选 `grid`（默认）、`sliders`、`bookmark`、`layers`。设置名最多 40 字。
+
+### 调整「应用设置」
+
+省略 `settingsPage` 时沿用原生设置页，默认包含「Tailscale 组网」。导入主题时，宿主把默认项目 ID 列表传入此函数，按返回顺序展示项目。函数只接收 ID，不能读取设置值。安装时保存返回的列表。若要跟随新版客户端的默认项目变化，可重新导入主题。
+
+默认顺序为 `appearance`（外观）、`themes`（主题商店）、`launchAtLogin`、`autoStartCore`、`traySpeed`、`trafficLogger`、`autoCloseConnection`（含从属开关）、`tailscale`、`userAgents`、`updates`、`mcp`、`backup`、`about`。相邻的通用选项自动分组。还可以加入其他内置页（如 `dns`、`tun`）或已声明的自定义页（如 `custom:more`）。列表至少保留一项，不能重复或链接到 `settings` 自身。
+
+例如，在 `defineTheme({...})` 中加入 `settingsPage(items) { return ['dns', ...items.filter((id) => id !== 'tailscale')] }`，即可置顶 DNS 并移除默认组网入口。再在「更多」的 `render` 中加入 `ui.card({ to: 'tailscale' }, ui.preview('tailscale'))`。卡片显示开关、设备类型和前置代理，点击进入原生设置页。完整示例见[日落橘猫](sunset.theme.js)。
 
 ## 运行和保存
 

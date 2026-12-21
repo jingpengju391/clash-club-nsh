@@ -40,6 +40,7 @@ pub(super) enum Panel {
     Add(Kind),
     Aggregate(Option<String>),
     Edit(Editor),
+    RuleOverrides(Arc<crate::config::rule_edits::Book>, bool),
     Rename(Kind, String),
     Source(Kind, String),
     WireGuard,
@@ -55,6 +56,8 @@ pub(super) enum Panel {
     RuleTools,
     WebDav,
     UserAgent(Option<String>),
+    MeshField(u64, crate::config::mesh::Field),
+    MeshProxy(u64, Arc<[crate::config::mesh::Target]>),
 }
 
 #[derive(Clone, Copy)]
@@ -245,7 +248,9 @@ impl State {
         self.card_path.with(|path| {
             if let Some(i) = path.iter().position(|p| *p == page) {
                 path.truncate(i);
-            } else if matches!(current, Page::Custom(_)) || page == Page::ThemeSettings {
+            } else if matches!(current, Page::Custom(_) | Page::Settings)
+                || matches!(page, Page::ThemeSettings | Page::TailscaleStatus)
+            {
                 path.push(current);
             } else {
                 path.clear();
@@ -264,7 +269,13 @@ impl State {
                 .set(page == Page::Proxies && !query.is_empty());
             self.filter.set(query);
         });
-        self.discard_page_data();
+        // Both tailnet views use the same watch. It won't send a second initial snapshot.
+        if !matches!(
+            (old, page),
+            (Page::Tailscale, Page::TailscaleStatus) | (Page::TailscaleStatus, Page::Tailscale)
+        ) {
+            self.discard_page_data();
+        }
         self.feedback.load_error.set(None);
         self.page.set(page);
     }
@@ -277,6 +288,7 @@ impl State {
     // Speed charts alone only need the lightweight traffic stream.
     pub fn view_subscription(self, page: Option<Page>) -> Action {
         match page {
+            Some(Page::TailscaleStatus) => Action::View(Some(Page::Tailscale)),
             Some(Page::Overview) if self.needs_routes() => Action::ViewRoutes,
             Some(Page::Custom(index)) if self.themes.current(|p| p.needs_summary(index)) => {
                 Action::View(Some(Page::Overview))
@@ -651,12 +663,24 @@ impl State {
                 }
             }
             Event::Mesh(status) => {
-                if self.viewing(Page::Core) && self.running() {
+                if (self.viewing(Page::Tailscale) || self.viewing(Page::TailscaleStatus))
+                    && self.running()
+                {
                     self.mesh.set(status);
                 }
             }
+            Event::MeshTargets(revision, targets) => {
+                if self.viewing(Page::Tailscale)
+                    && self.panel.with_untracked(Option::is_none)
+                    && self
+                        .status
+                        .with_untracked(|v| v.as_ref().is_some_and(|st| st.revision == revision))
+                {
+                    self.panel.set(Some(Panel::MeshProxy(revision, targets)));
+                }
+            }
             Event::MeshLogin(raw) => {
-                if self.viewing(Page::Core)
+                if self.viewing(Page::TailscaleStatus)
                     && self.running()
                     && self.panel.with_untracked(Option::is_none)
                 {
@@ -826,6 +850,12 @@ impl State {
                     })
                 {
                     self.panel.set(Some(Panel::Local(list)));
+                }
+            }
+            Event::RuleOverrides(book, global) => {
+                if self.panel.with_untracked(Option::is_none) && !self.palette.get_untracked() {
+                    self.close();
+                    self.panel.set(Some(Panel::RuleOverrides(book, global)));
                 }
             }
             Event::Editor(mut editor) => {

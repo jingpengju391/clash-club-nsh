@@ -375,7 +375,6 @@ fn core(s: State) -> View {
                     )
                 },
             ))
-            .child(mesh::settings(s))
             .child(mitm::settings(s))
             .child(when(move || s.running(), move || maintenance(s)))
             .child(smart_settings(s))
@@ -836,35 +835,161 @@ pub(super) fn appearance(s: State) -> View {
     )
 }
 
-fn settings(s: State) -> View {
+fn backup(s: State) -> View {
     let location = s.status.with(|v| v.as_ref().unwrap().root.clone());
-    scrolled(stack()
-        .child(section("通用")
-            .child(setting("外观","",appearance(s)))
-            .child(setting("主题","切换界面布局，导入或编写 JS 主题插件",button("打开主题商店",move || s.goto(Page::Themes))))
-            .child(when(move || s.themes.current(|p| p.builtin()), move || themes::settings_link(s)))
-            .child(login(s))
-            .child(flag(s,"打开应用时自动启动","有订阅时自动运行，端口被占用时仍可选节点和测速","autoStartCore",true))
-            .child(flag(s,"托盘显示速率","关闭窗口后仍订阅实时速率","traySpeed",true))
-            .child(flag(s,"流量记录","本地明细最多保留 31 天，每日分类汇总保留 366 天","enableTrafficLogger",true))
-            .child(flag(s,"切换节点时关闭连接","让已有连接重新选择出口","autoCloseConnection",true))
-            .child(when(move || s.config().is_some_and(|c| c.app["autoCloseConnection"] == true),
-                move || flag(s,"仅关闭对应代理组的连接","关闭此项时，切换节点会断开所有连接。","autoCloseConnectionOnlyGroup",true))))
-        .child(user_agents::settings(s))
-        .child(updates(s))
-        .child(mcp::settings(s))
-        .child(section("数据与备份")
-            .child(secondary(location.display().to_string()))
-            .child(row().flex_wrap().child(button("打开数据目录",move||{let path=location.clone();spawn(async move{if let Err(e)=open_path(path).await{s.error(e)}});}))
-                .child(button("导出 ZIP",move||library::backup(s)))
-                .child(button("从目录导入",move||library::pick(s,"选择旧版数据目录",true,move|p|library::import(s,p))))
-                .child(button("从 ZIP 恢复",move||library::pick(s,"选择配置备份",false,move|p|library::import(s,p)))))
-            .child(secondary("ZIP 包含订阅地址、脚本和节点密钥，请妥善保管。"))
-            .child(row().flex_wrap().child(button("WebDAV 设置",move||s.panel.set(Some(Panel::WebDav))))
-                .child(button("上传备份",move||s.confirm("上传到 WebDAV","将上传包含订阅和节点配置的备份，覆盖远程目录中的 native.zip。",Action::Upload)))
-                .child(button("恢复备份",move||s.confirm("从 WebDAV 恢复","请确认信任备份中的脚本。将替换订阅、覆写和规则。替换前会自动备份。",Action::Restore)))))
-        .child(section("关于").child(secondary(format!("{APP_NAME}   {DISPLAY_VERSION}")))
-            .child(row().child(button("编辑应用 YAML",move||s.send(Action::Read(Document::App)))))))
+    section("数据与备份")
+        .child(secondary(location.display().to_string()))
+        .child(
+            row()
+                .flex_wrap()
+                .child(button("打开数据目录", move || {
+                    let path = location.clone();
+                    spawn(async move {
+                        if let Err(e) = open_path(path).await {
+                            s.error(e)
+                        }
+                    });
+                }))
+                .child(button("导出 ZIP", move || library::backup(s)))
+                .child(button("从目录导入", move || {
+                    library::pick(s, "选择旧版数据目录", true, move |p| {
+                        library::import(s, p)
+                    })
+                }))
+                .child(button("从 ZIP 恢复", move || {
+                    library::pick(s, "选择配置备份", false, move |p| {
+                        library::import(s, p)
+                    })
+                })),
+        )
+        .child(secondary("ZIP 包含订阅地址、脚本和节点密钥，请妥善保管。"))
+        .child(
+            row()
+                .flex_wrap()
+                .child(button("WebDAV 设置", move || {
+                    s.panel.set(Some(Panel::WebDav))
+                }))
+                .child(button("上传备份", move || {
+                    s.confirm(
+                        "上传到 WebDAV",
+                        "将上传包含订阅和节点配置的备份，覆盖远程目录中的 native.zip。",
+                        Action::Upload,
+                    )
+                }))
+                .child(button("恢复备份", move || {
+                    s.confirm(
+                        "从 WebDAV 恢复",
+                        "请确认信任备份中的脚本。将替换订阅、覆写和规则。替换前会自动备份。",
+                        Action::Restore,
+                    )
+                })),
+        )
+}
+
+fn general_item(s: State, item: &crate::themes::SettingsItem) -> Option<View> {
+    use crate::themes::{Destination, SettingsItem::*};
+    Some(match item {
+        Appearance => setting("外观", "", appearance(s)),
+        Link(Destination::Builtin(Page::Themes)) => {
+            let link = setting(
+                "主题",
+                "切换界面布局，导入或编写 JS 主题插件",
+                button("打开主题商店", move || s.goto(Page::Themes)),
+            );
+            if s.themes.current(|p| p.builtin()) {
+                view()
+                    .gap(px(10.))
+                    .child(link)
+                    .child(themes::settings_link(s, Page::ThemeSettings))
+            } else {
+                link
+            }
+        }
+        LaunchAtLogin => login(s),
+        AutoStartCore => flag(
+            s,
+            "打开应用时自动启动",
+            "有订阅时自动运行，端口被占用时仍可选节点和测速",
+            "autoStartCore",
+            true,
+        ),
+        TraySpeed => flag(
+            s,
+            "托盘显示速率",
+            "关闭窗口后仍订阅实时速率",
+            "traySpeed",
+            true,
+        ),
+        TrafficLogger => flag(
+            s,
+            "流量记录",
+            "本地明细最多保留 31 天，每日分类汇总保留 366 天",
+            "enableTrafficLogger",
+            true,
+        ),
+        AutoCloseConnection => view()
+            .gap(px(10.))
+            .child(flag(
+                s,
+                "切换节点时关闭连接",
+                "让已有连接重新选择出口",
+                "autoCloseConnection",
+                true,
+            ))
+            .child(when(
+                move || {
+                    s.config()
+                        .is_some_and(|c| c.app["autoCloseConnection"] == true)
+                },
+                move || {
+                    flag(
+                        s,
+                        "仅关闭对应代理组的连接",
+                        "关闭此项时，切换节点会断开所有连接。",
+                        "autoCloseConnectionOnlyGroup",
+                        true,
+                    )
+                },
+            )),
+        _ => return None,
+    })
+}
+
+fn settings(s: State) -> View {
+    use crate::themes::{DEFAULT_SETTINGS, SettingsItem::*};
+    let items = s.themes.current(|p| {
+        p.settings_page
+            .as_deref()
+            .unwrap_or(DEFAULT_SETTINGS)
+            .to_vec()
+    });
+    let mut body = stack();
+    let mut general: Option<View> = None;
+    for item in items {
+        if let Some(row) = general_item(s, &item) {
+            general = Some(general.take().unwrap_or_else(|| section("通用")).child(row));
+            continue;
+        }
+        if let Some(group) = general.take() {
+            body = body.child(group);
+        }
+        body = body.child(match item {
+            Link(destination) => {
+                themes::settings_link(s, s.themes.resolve(&destination).expect("validated page"))
+            }
+            UserAgents => user_agents::settings(s),
+            Updates => updates(s),
+            Mcp => mcp::settings(s),
+            Backup => backup(s),
+            About => section("关于")
+                .child(secondary(format!("{APP_NAME}   {DISPLAY_VERSION}")))
+                .child(row().child(button("编辑应用 YAML", move || {
+                    s.send(Action::Read(Document::App))
+                }))),
+            _ => unreachable!("general setting"),
+        });
+    }
+    scrolled(body.children(general))
 }
 
 pub(super) fn page(s: State, page: Page) -> View {

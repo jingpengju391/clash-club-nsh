@@ -30,6 +30,7 @@ pub(crate) static BUILTINS: LazyLock<Vec<Plugin>> = LazyLock::new(|| {
         shell: None,
         nodes: None,
         pages: Default::default(),
+        settings_page: None,
         settings: Default::default(),
     };
     vec![

@@ -1,0 +1,402 @@
+//! Rule overrides are deltas. Keep source rows out of both editable documents.
+use super::{Catalog, Document, Kind, array, compile, local, parse, string, yaml};
+use crate::storage::Workspace;
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::{collections::HashSet, sync::Arc};
+
+// The dot can't occur in a profile ID. "default" is the legacy no-profile scope.
+pub(super) const GLOBAL_PATH: &str = "rules/global.rules.yaml";
+
+pub struct Book {
+    pub profile: String,
+    pub name: String,
+    pub revision: u64,
+    pub global: String,
+    pub local: String,
+    pub targets: Vec<String>,
+    pub sub_rules: Vec<String>,
+    pub base: Vec<Arc<str>>,
+    pub preview_error: Option<String>,
+}
+
+impl Book {
+    pub fn read(c: &Catalog, ws: &Workspace, mut profile: String, revision: u64) -> Result<Self> {
+        if profile.is_empty() {
+            profile = "default".into();
+        }
+        let name = if profile == "default" {
+            "未选订阅".into()
+        } else {
+            string(c.item(Kind::Profile, &profile)?, "name").to_owned()
+        };
+        let global = c.read(ws, &Document::GlobalRules)?;
+        let local = c.read(ws, &Document::Rules(profile.clone()))?;
+        let mut book = Self {
+            profile,
+            name,
+            revision,
+            global,
+            local,
+            targets: vec![],
+            sub_rules: vec![],
+            base: vec![],
+            preview_error: None,
+        };
+        // A broken subscription or file override should not lock users out of YAML.
+        match c.draft().before_rules(ws, &book.profile) {
+            Ok((cfg, _)) => {
+                if let Some(rules) = cfg["sub-rules"].as_object() {
+                    book.sub_rules.extend(rules.keys().cloned());
+                }
+                let mut seen = HashSet::new();
+                book.targets = local::outbounds(&cfg)
+                    .into_iter()
+                    .filter(|name| seen.insert(name.clone()))
+                    .collect();
+                for raw in array(&cfg, "rules") {
+                    let Some(raw) = raw.as_str() else {
+                        book.preview_error = Some("订阅含非文本规则，请使用 YAML 编辑".into());
+                        break;
+                    };
+                    book.base.push(Arc::from(raw));
+                }
+            }
+            Err(e) => book.preview_error = Some(format!("无法预览规则：{e}")),
+        }
+        Ok(book)
+    }
+
+    pub fn preview(&self, global: &str, local: Option<&str>) -> Result<Sheet> {
+        if let Some(error) = &self.preview_error {
+            anyhow::bail!("{error}");
+        }
+        let mut rows = self
+            .base
+            .iter()
+            .map(|raw| Row {
+                raw: raw.clone(),
+                origin: Origin::Base,
+                deleted: false,
+            })
+            .collect::<Vec<_>>();
+        let mut edits = document(global).map_err(|e| anyhow::anyhow!("全局规则：{e}"))?;
+        if let Some(text) = local {
+            compile::insert_rules(&mut rows, &edits, |raw, _| Row {
+                raw: raw.into(),
+                origin: Origin::Global,
+                deleted: false,
+            });
+            let deleted = deletions(&edits);
+            rows.retain(|r| !deleted.contains(&*r.raw));
+            edits = document(text).map_err(|e| anyhow::anyhow!("订阅规则：{e}"))?;
+        }
+        compile::insert_rules(&mut rows, &edits, |raw, append| Row {
+            raw: raw.into(),
+            origin: if append { Origin::Post } else { Origin::Pre },
+            deleted: false,
+        });
+        let mut missing = deletions(&edits);
+        if !missing.is_empty() {
+            for row in &mut rows {
+                row.deleted = missing.contains(&*row.raw);
+            }
+            for row in rows.iter().filter(|r| r.deleted) {
+                missing.remove(&*row.raw);
+            }
+        }
+        for raw in array(&edits, "delete").iter().filter_map(Value::as_str) {
+            if missing.remove(raw) {
+                rows.push(Row {
+                    raw: raw.into(),
+                    origin: Origin::Missing,
+                    deleted: true,
+                });
+            }
+        }
+        Ok(Sheet { rows, edits })
+    }
+}
+
+pub fn document(text: &str) -> Result<Value> {
+    let edits = parse(text)?;
+    compile::validate_rules(&edits)?;
+    Ok(edits)
+}
+
+pub(super) fn deletions(edits: &Value) -> HashSet<&str> {
+    array(edits, "delete")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Origin {
+    Base,
+    Global,
+    Pre,
+    Post,
+    Missing,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Row {
+    pub raw: Arc<str>,
+    pub origin: Origin,
+    pub deleted: bool,
+}
+
+#[derive(Default, PartialEq)]
+pub struct Sheet {
+    pub rows: Vec<Row>,
+    edits: Value,
+}
+
+fn list<'a>(edits: &'a mut Value, key: &str) -> &'a mut Vec<Value> {
+    if edits.get(key).is_none() {
+        edits[key] = json!([]);
+    }
+    edits[key].as_array_mut().expect("validated rules")
+}
+
+impl Sheet {
+    pub fn add(&self, raw: &str, append: bool) -> Result<String> {
+        ensure!(
+            !deletions(&self.edits).contains(raw),
+            "此规则已标记删除，请先撤销删除"
+        );
+        let mut edits = self.edits.clone();
+        if append {
+            list(&mut edits, "append").push(json!(raw));
+        } else {
+            list(&mut edits, "prepend").insert(0, json!(raw));
+        }
+        yaml(&edits)
+    }
+
+    pub fn remove_or_restore(&self, i: usize) -> Result<String> {
+        let row = self.rows.get(i).context("规则不存在")?;
+        let mut edits = self.edits.clone();
+        if row.deleted {
+            list(&mut edits, "delete").retain(|v| v != &*row.raw);
+        } else {
+            match row.origin {
+                Origin::Pre | Origin::Post => {
+                    let mut rows = self.positioned();
+                    rows.remove(i);
+                    return self.encode(&rows);
+                }
+                _ => list(&mut edits, "delete").push(json!(&*row.raw)),
+            }
+        }
+        yaml(&edits)
+    }
+
+    pub fn can_move(&self, i: usize, step: isize) -> bool {
+        let Some(j) = i.checked_add_signed(step) else {
+            return false;
+        };
+        let (Some(a), Some(b)) = (self.rows.get(i), self.rows.get(j)) else {
+            return false;
+        };
+        let added = |r: &Row| matches!(r.origin, Origin::Pre | Origin::Post);
+        !a.deleted && b.origin != Origin::Missing && (added(a) || added(b))
+    }
+
+    pub fn move_row(&self, i: usize, step: isize) -> Result<String> {
+        ensure!(self.can_move(i, step), "只能调整覆写规则的位置");
+        let mut rows = self.positioned();
+        rows.swap(i, i.checked_add_signed(step).unwrap());
+        self.encode(&rows)
+    }
+
+    fn positioned(&self) -> Vec<&Row> {
+        self.rows
+            .iter()
+            .filter(|r| r.origin != Origin::Missing)
+            .collect()
+    }
+
+    fn encode(&self, rows: &[&Row]) -> Result<String> {
+        let mut edits = self.edits.clone();
+        // Replay the two insertion passes. Plain head/tail entries are applied
+        // after positioned entries in each pass. Deletions always happen last.
+        let mut pre = vec![];
+        let mut offset = 0;
+        for row in rows {
+            match row.origin {
+                Origin::Post => continue,
+                Origin::Pre if offset == 0 => {
+                    pre.push(json!(&*row.raw));
+                    continue;
+                }
+                Origin::Pre => pre.push(json!(format!("{offset},{}", row.raw))),
+                _ => {}
+            }
+            offset += 1;
+        }
+        // A positioned append may split two plain prepends.
+        let mut post = vec![];
+        let mut tail = vec![];
+        let mut offset = 0;
+        for row in rows.iter().rev() {
+            if matches!(row.origin, Origin::Post) {
+                if offset == 0 {
+                    tail.push(json!(&*row.raw));
+                    continue;
+                }
+                post.push(json!(format!("{offset},{}", row.raw)));
+            }
+            offset += 1;
+        }
+        post.extend(tail.into_iter().rev());
+        edits["prepend"] = Value::Array(pre);
+        edits["append"] = Value::Array(post);
+        yaml(&edits)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{backup, local::Form};
+
+    #[test]
+    fn rule_edits_compose_after_files_and_survive_backup() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ws = Workspace::open(dir.path().into())?;
+        let old = Catalog::load(&ws)?;
+        let mut d = old.draft();
+        let a = d.add(
+            Kind::Profile,
+            json!({"name":"A"}),
+            "rules: ['MATCH,DIRECT']".into(),
+        )?;
+        let b = d.add(
+            Kind::Profile,
+            json!({"name":"B"}),
+            "rules: ['MATCH,REJECT']".into(),
+        )?;
+        let ov = d.add(Kind::Override, json!({"name":"test","ext":"yaml"}),
+            "+rules: ['DOMAIN,source,DIRECT']\nproxy-groups: [{name: Video, type: select, proxies: [DIRECT]}]".into())?;
+        d.attach(&ov, &b, true)?;
+        d.edit(
+            &Document::Rules("default".into()),
+            "prepend: ['MATCH,PASS']".into(),
+        )?;
+        d.edit(
+            &Document::GlobalRules,
+            "prepend: ['DOMAIN,global,DIRECT']".into(),
+        )?;
+        d.edit(
+            &Document::Rules(b.clone()),
+            "prepend: ['DOMAIN,local,Video']\ndelete: ['DOMAIN,global,DIRECT']".into(),
+        )?;
+        d.save_indices(&old)?;
+        ws.stage(&d.changes)?.commit()?;
+        let book = Book::read(&d.catalog, &ws, b.clone(), 9)?;
+        assert!(book.targets.iter().any(|v| v == "Video"));
+        assert_eq!(d.catalog.current(), a);
+        assert_eq!(
+            d.compile(&ws)?["rules"],
+            json!(["DOMAIN,global,DIRECT", "MATCH,DIRECT"])
+        );
+        let preview = book.preview(&book.global, Some(&book.local))?;
+        let actual: Vec<_> = preview
+            .rows
+            .iter()
+            .filter(|r| !r.deleted)
+            .map(|r| &*r.raw)
+            .collect();
+        assert_eq!(
+            actual,
+            ["DOMAIN,local,Video", "DOMAIN,source,DIRECT", "MATCH,REJECT"]
+        );
+        assert!(preview.rows[1].deleted && preview.rows[1].origin == Origin::Global);
+        let data = backup::export(&ws, &d.catalog)?;
+        let mut restored = backup::import_zip(&data, &old)?;
+        assert_eq!(
+            restored.changes[GLOBAL_PATH].as_deref(),
+            Some(book.global.as_str())
+        );
+        restored.catalog.profiles["current"] = json!(b);
+        assert_eq!(restored.compile(&ws)?["rules"], json!(actual));
+        restored.catalog.profiles["current"] = json!("default");
+        assert_eq!(
+            restored.compile(&ws)?["rules"],
+            json!(["MATCH,PASS", "DOMAIN,global,DIRECT"])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rule_edits_roundtrip_offsets_duplicates_missing_and_nested_rules() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ws = Workspace::open(dir.path().into())?;
+        let mut book = Book::read(&Catalog::load(&ws)?, &ws, String::new(), 1)?;
+        book.base = vec![
+            "DOMAIN,one,DIRECT".into(),
+            "DOMAIN,one,DIRECT".into(),
+            "MATCH,DIRECT".into(),
+        ];
+        let text = "prepend: ['DOMAIN,first,DIRECT','1,DOMAIN,x,DIRECT']\nappend: ['DOMAIN,last,DIRECT','2,DOMAIN,y,DIRECT']\ndelete: ['MATCH,REJECT']\ncustom: 3";
+        let preview = |text: &str| book.preview(text, None);
+        let sheet = preview(text)?;
+        let raw = |s: &Sheet| s.rows.iter().map(|r| r.raw.clone()).collect::<Vec<_>>();
+        for i in 0..sheet.rows.len() {
+            for step in [-1, 1] {
+                if sheet.can_move(i, step) {
+                    let mut expected = raw(&sheet);
+                    expected.swap(i, i.checked_add_signed(step).unwrap());
+                    let moved = preview(&sheet.move_row(i, step)?)?;
+                    assert_eq!(raw(&moved), expected);
+                    assert_eq!(moved.edits["custom"], 3);
+                }
+            }
+        }
+        let removed = preview(&sheet.remove_or_restore(1)?)?;
+        assert_eq!(removed.rows.iter().filter(|r| r.deleted).count(), 3);
+        assert!(removed.rows.last().unwrap().origin == Origin::Missing);
+        assert!(removed.add("DOMAIN,one,DIRECT", false).is_err());
+        let undone = preview(&removed.remove_or_restore(1)?)?;
+        assert!(undone == sheet);
+        let restored = preview(&sheet.remove_or_restore(sheet.rows.len() - 1)?)?;
+        assert_eq!(restored.edits["delete"], json!([]));
+        let nested = "AND,((DOMAIN,a),(NETWORK,TCP)),DIRECT,no-resolve";
+        let f = Form::parse_rule(nested)?;
+        assert_eq!(f.rule()?, nested);
+        let added = preview(&restored.add(nested, false)?)?;
+        assert_eq!(&*added.rows[0].raw, nested);
+        assert_eq!(raw(&preview(&added.remove_or_restore(0)?)?), raw(&restored));
+        let positioned = preview("prepend: ['1,DOMAIN,a,DIRECT','2,DOMAIN,b,DIRECT']")?;
+        let removed = preview(&positioned.remove_or_restore(1)?)?;
+        assert_eq!(&*removed.rows[1].raw, "DOMAIN,b,DIRECT");
+        assert!(preview("append: [").is_err());
+        assert!(preview("prepend: [2]").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn rule_edits_keep_selected_targets_under_smart_fallback() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ws = Workspace::open(dir.path().into())?;
+        let mut d = Catalog::load(&ws)?.draft();
+        d.catalog.app["enableSmartOverride"] = json!(true);
+        let id = d.add(
+            Kind::Profile,
+            json!({"name":"A"}),
+            "proxies: [{name: hop, type: http}]\nrules: ['MATCH,hop']".into(),
+        )?;
+        d.edit(
+            &Document::GlobalRules,
+            "prepend: ['DOMAIN,global,hop']".into(),
+        )?;
+        d.edit(&Document::Rules(id), "prepend: ['DOMAIN,local,hop']".into())?;
+        assert_eq!(
+            d.compile(&ws)?["rules"],
+            json!(["DOMAIN,local,hop", "DOMAIN,global,hop", "MATCH,Smart Group"])
+        );
+        Ok(())
+    }
+}

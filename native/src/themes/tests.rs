@@ -3,10 +3,17 @@ use super::*;
 const TIDE: &str = include_str!("../../themes/tidal.theme.js");
 const SUNSET_SERVICES: &str = "ui.slot('services', { limit: 4 })";
 
-fn sunset_140() -> String {
+fn sunset_141() -> String {
     Example::Sunset
         .source()
         .replace("\r\n", "\n")
+        .replace("'1.5.0'", "'1.4.1'")
+        .replace("  settingsPage(items) {\n    return items.filter((item) => item !== 'tailscale')\n  },\n", "")
+        .replace("            ['tailscale', ui.preview('tailscale')],\n", "")
+}
+
+fn sunset_140() -> String {
+    sunset_141()
         .replace("'1.4.1'", "'1.4.0'")
         .replace("'pill', nav)", "'pill')")
 }
@@ -378,6 +385,9 @@ fn only_unmodified_sunset_gets_the_new_pages() -> Result<()> {
     let tidal = compiler::compile(TIDE)?;
     assert!(has_logs(&tidal.shell.as_ref().unwrap().wide));
     let base = Store::default().select(&tidal);
+    let before_mesh = compiler::compile(&sunset_141())?;
+    base.select(&before_mesh).save(dir.path())?;
+    assert_eq!(Store::load(dir.path())?, base.select(&current));
     let mut before_tint = compiler::compile(&sunset_140())?;
     let mut prefs = Preferences {
         order: before_tint.navigation(),
@@ -747,6 +757,43 @@ fn theme_cover_rejects_external_and_invalid_images() -> Result<()> {
     ] {
         let source = TIDE.replace("defineTheme({", &format!("defineTheme({{cover:'{uri}',"));
         assert!(compiler::compile(&source).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn settings_page_can_filter_reorder_and_link_without_receiving_values() -> Result<()> {
+    let source = |script: &str| {
+        sunset_141().replace(
+            "  pages: {",
+            &format!("  settingsPage(items) {{ {script} }},\n  pages: {{"),
+        )
+    };
+    let old = compiler::compile(&sunset_141())?;
+    assert!(old.settings_page.is_none());
+    let all = compiler::compile(&source("return items"))?;
+    assert_eq!(all.settings_page.as_deref(), Some(DEFAULT_SETTINGS));
+    let custom = compiler::compile(&source(
+        "return ['custom:more', 'dns', ...items.filter(i => i === 'appearance' || i === 'about').reverse()]",
+    ))?;
+    assert_eq!(
+        serde_json::to_value(&custom.settings_page)?,
+        serde_json::json!(["custom:more", "dns", "about", "appearance"])
+    );
+    let store = Store::default().select(&custom);
+    let dir = tempfile::tempdir()?;
+    store.save(dir.path())?;
+    assert_eq!(Store::load(dir.path())?, store);
+    for script in [
+        "return null",
+        "return []",
+        "return ['settings']",
+        "return ['missing']",
+        "return ['custom:unknown']",
+        "return ['dns', 'dns']",
+        "return [...items, 'tailscale']",
+    ] {
+        assert!(compiler::compile(&source(script)).is_err(), "{script}");
     }
     Ok(())
 }

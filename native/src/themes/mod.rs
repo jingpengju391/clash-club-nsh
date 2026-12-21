@@ -187,6 +187,8 @@ pub struct Plugin {
     pub pages: BTreeMap<String, CustomPage>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub settings: BTreeMap<String, Setting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_page: Option<Vec<SettingsItem>>,
 }
 
 impl Plugin {
@@ -235,6 +237,9 @@ impl Plugin {
             }
             ("example.sunset", "1.3.0") => {
                 "cc443e1b4ccfbc4f0864eba99d83c0ffdd21cb531fffb12048b5b742b288e9ec"
+            }
+            ("example.sunset", "1.4.1") => {
+                "4427e50afc2b098f3816dac2b9f8f42d6a860df9d1175ec436b2ffd5e10a19e9"
             }
             ("example.sunset", "1.4.0") => {
                 "82de6dad0a794ec720831710cef2d866c8d0707dea848fac82a5a5508d3726e6"
@@ -373,6 +378,20 @@ impl Plugin {
             "最多 16 项主题设置，请检查设置 ID 和名称"
         );
         ensure!(self.pages.len() <= 12, "最多 12 个自定义页面");
+        if let Some(items) = &self.settings_page {
+            ensure!(!items.is_empty(), "设置页至少需要一个项目");
+            let mut seen = HashSet::new();
+            for item in items {
+                ensure!(seen.insert(item), "设置页不能重复添加同一项目");
+                if let SettingsItem::Link(dest) = item {
+                    ensure!(
+                        dest.resolve(self)
+                            .is_some_and(|p| p != crate::engine::events::Page::Settings),
+                        "设置页需要指向已有的其他页面"
+                    );
+                }
+            }
+        }
         let mut titles = HashSet::new();
         for (id, page) in &self.pages {
             ensure!(

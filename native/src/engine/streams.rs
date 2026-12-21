@@ -84,8 +84,8 @@ impl Streams {
     ) {
         let mut selection = Selection::for_view(page, record, tray);
         selection.native = native;
-        selection.mesh =
-            page == Some(Page::Core) && api.rpc.as_ref().is_some_and(|r| r.supports("mesh.watch"));
+        selection.mesh = page == Some(Page::Tailscale)
+            && api.rpc.as_ref().is_some_and(|r| r.supports("mesh.watch"));
         if native {
             selection.interval = page.map(|_| 1000);
             selection.dns = matches!(page, Some(Page::Dns | Page::Connections))

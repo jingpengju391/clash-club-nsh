@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     config::{
-        CONTROL_FILE, Catalog, Draft, Kind, array, backup, core, local, now, string,
+        CONTROL_FILE, Catalog, Document, Draft, Kind, array, backup, core, local, now, string,
         subscription::{self, Download},
         wireguard, yaml,
     },
@@ -149,6 +149,7 @@ pub(super) struct Service {
     pub process: Option<Process>,
     smart_groups: Arc<[Value]>,
     rule_preview: Arc<[Rule]>,
+    has_mesh_dialer: bool,
     pub revision: u64,
     removal: Option<crate::config::Removal>,
     pub page: Option<Page>,
@@ -251,6 +252,7 @@ impl Service {
             process: None,
             smart_groups: Arc::default(),
             rule_preview: Arc::default(),
+            has_mesh_dialer: false,
             page: Some(Page::Overview),
             show_routes: false,
             proxy_watch: None,
@@ -572,6 +574,10 @@ impl Service {
             config.control["tun"]["enable"] = json!(false);
         }
         self.emit(Event::Ready(Status {
+            mesh_dialer_missing: self.process.is_some()
+                && !self.has_mesh_dialer
+                && config.control["mesh"]["tailscale"]["enable"] == true
+                && !crate::config::mesh::dialer(&config).is_empty(),
             config: Arc::new(config),
             smart_groups: if self.process.is_some() {
                 self.smart_groups.clone()
@@ -719,7 +725,7 @@ impl Service {
         let generation = self.streams.generation;
         let record = self.catalog.app["enableTrafficLogger"] == true;
         let (event, result) = match sample {
-            Sample::Mesh(g, status) if g == generation && self.page == Some(Page::Core) => {
+            Sample::Mesh(g, status) if g == generation && self.page == Some(Page::Tailscale) => {
                 self.emit(Event::Mesh(status)).await;
                 return;
             }
@@ -830,6 +836,7 @@ impl Service {
 
     fn preview_config(&mut self, cfg: &Value) {
         self.rule_preview = Rule::preview(cfg);
+        self.has_mesh_dialer = !string(&cfg["mesh"]["tailscale"], "dialer-proxy").is_empty();
         self.smart_groups=array(cfg,"proxy-groups").iter().filter(|g|g["type"]=="smart").map(|g|json!({"name":g["name"],"policy-priority":g["policy-priority"],"tolerance":g["tolerance"]})).collect();
     }
 
@@ -1212,7 +1219,7 @@ impl Service {
                 command = self.actions.recv() => {
                     let Some((action,ticket)) = command else { break };
                     if !matches!(action, Action::View(_) | Action::ViewRoutes | Action::Refresh
-                        | Action::Read(_) | Action::Probe(_) | Action::ProxyStates(_) | Action::SelectProxy(..)
+                        | Action::Read(_) | Action::RuleOverrides { .. } | Action::Probe(_) | Action::ProxyStates(_) | Action::SelectProxy(..)
                         | Action::Unfix(_) | Action::Delay(_)
                         | Action::ProfileNodes(..))
                     {
@@ -1773,6 +1780,14 @@ impl Service {
             Change::Set(patch) => {
                 merge_settings(&mut d.catalog.control, patch)?;
             }
+            Change::Tailscale(revision, field, value) => {
+                ensure!(
+                    self.revision == revision,
+                    "配置已更改，请重新打开 Tailscale 设置项"
+                );
+                field.save(&mut d.catalog, &value)?;
+                reload = d.catalog.control["mesh"]["tailscale"]["enable"] == true;
+            }
             Change::Settings(patch) => {
                 reload = [
                     "enableSmartOverride",
@@ -1877,9 +1892,35 @@ impl Service {
                 id,
                 profile,
                 enabled,
-            } => d.attach(&id, &profile, enabled)?,
+            } => {
+                reload = profile == d.catalog.current();
+                d.attach(&id, &profile, enabled)?;
+            }
             Change::Global(id, enabled) => {
                 d.catalog.item_mut(Kind::Override, &id)?["global"] = json!(enabled);
+            }
+            Change::RuleOverrides {
+                revision,
+                profile,
+                global,
+                local,
+            } => {
+                ensure!(
+                    self.revision == revision,
+                    "编辑期间配置发生变化，请重新打开并核对"
+                );
+                reload = global.is_some()
+                    || profile == d.catalog.current()
+                    || (profile == "default" && !d.catalog.has_profile());
+                if let Some(text) = global {
+                    d.edit(&Document::GlobalRules, text)?;
+                }
+                if let Some(text) = local {
+                    if profile != "default" {
+                        d.catalog.item(Kind::Profile, &profile)?;
+                    }
+                    d.edit(&Document::Rules(profile), text)?;
+                }
             }
             Change::Write(editor) => {
                 ensure!(
@@ -2139,6 +2180,22 @@ impl Service {
                 self.emit(Event::Local(Arc::new(list))).await;
                 self.emit(Event::Notice("已保存本地订阅".into())).await;
             }
+            MeshTargets => {
+                let cfg = self.catalog.draft().compile(&self.ws)?;
+                let targets = crate::config::mesh::targets(&cfg);
+                self.emit(Event::MeshTargets(self.revision, targets.into()))
+                    .await;
+            }
+            RuleOverrides { profile, global } => {
+                let book = crate::config::rule_edits::Book::read(
+                    &self.catalog,
+                    &self.ws,
+                    profile,
+                    self.revision,
+                )?;
+                self.emit(Event::RuleOverrides(Arc::new(book), global))
+                    .await;
+            }
             Read(document) => {
                 let text = self.catalog.read(&self.ws, &document)?;
                 self.emit(Event::Editor(Editor {
@@ -2330,6 +2387,128 @@ fn merge_settings(to: &mut Value, patch: Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn rule_edits_save_both_scopes_atomically_and_reject_stale_changes() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let ws = Workspace::open(tmp.path().into())?;
+        let (tx, mut events) = mpsc::channel(128);
+        let (client, _commands) = Client::capture();
+        let mut service = Service::new(ws, tmp.path().into(), tx, client.views.subscribe())?;
+        service
+            .change(Change::Add(
+                Kind::Profile,
+                json!({"name":"demo"}),
+                "rules: ['MATCH,DIRECT']".into(),
+            ))
+            .await?;
+        let profile = service.catalog.current().to_owned();
+        service
+            .handle(Action::RuleOverrides {
+                profile: profile.clone(),
+                global: true,
+            })
+            .await?;
+        let mut opened = false;
+        while let Ok(event) = events.try_recv() {
+            if let Event::RuleOverrides(book, true) = event {
+                assert_eq!(book.profile, profile);
+                assert_eq!(book.revision, service.revision);
+                assert_eq!(&*book.base[0], "MATCH,DIRECT");
+                opened = true;
+            }
+        }
+        assert!(opened);
+        let revision = service.revision;
+        let update = |local: &str| Change::RuleOverrides {
+            profile: profile.clone(),
+            revision,
+            global: Some("prepend: ['DOMAIN,global,DIRECT']".into()),
+            local: Some(local.into()),
+        };
+        assert!(service.change(update("append: 42")).await.is_err());
+        assert!(
+            service
+                .ws
+                .read(&service.catalog.path(&Document::GlobalRules)?)?
+                .is_none()
+        );
+        service
+            .change(update("prepend: ['DOMAIN,local,REJECT']"))
+            .await?;
+        assert!(service.change(update("{}")).await.is_err());
+        assert_eq!(
+            service.catalog.draft().compile(&service.ws)?["rules"],
+            json!([
+                "DOMAIN,local,REJECT",
+                "DOMAIN,global,DIRECT",
+                "MATCH,DIRECT"
+            ])
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mesh_changes_validate_and_guard_the_selected_profile() -> Result<()> {
+        use crate::config::mesh::Field;
+        let tmp = tempfile::tempdir()?;
+        let ws = Workspace::open(tmp.path().into())?;
+        let (tx, mut events) = mpsc::channel(128);
+        let (client, _commands) = Client::capture();
+        let mut service = Service::new(ws, tmp.path().into(), tx, client.views.subscribe())?;
+        let save = |rev, field, text: &str| Change::Tailscale(rev, field, text.into());
+        for (field, value) in [
+            (Field::ControlUrl, "ftp://server"),
+            (Field::ControlUrl, "http://user:password@server"),
+            (Field::ControlUrl, "http://"),
+            (Field::ControlUrl, "https:///server"),
+            (Field::Hostname, "-not-a-name"),
+            (Field::AuthKey, "bad secret"),
+            (Field::Proxy, "no profile"),
+        ] {
+            assert!(
+                service
+                    .change(save(service.revision, field, value))
+                    .await
+                    .is_err()
+            );
+        }
+        service
+            .change(Change::Add(
+                Kind::Profile,
+                json!({"name":"local"}),
+                "rules: []\nproxies: [{name: hop, type: http}]".into(),
+            ))
+            .await?;
+        service.handle(Action::MeshTargets).await?;
+        let mut loaded = false;
+        while let Ok(event) = events.try_recv() {
+            if let Event::MeshTargets(revision, targets) = event {
+                assert_eq!(revision, service.revision);
+                assert_eq!(targets[0].name, "hop");
+                loaded = true;
+            }
+        }
+        assert!(loaded);
+        let old = service.revision;
+        for (field, value) in [
+            (Field::Hostname, " laptop "),
+            (Field::ControlUrl, "http://127.0.0.1:8000"),
+            (Field::AuthKey, "test-only"),
+            (Field::Proxy, "hop"),
+        ] {
+            service.change(save(service.revision, field, value)).await?;
+        }
+        assert!(service.change(save(old, Field::Proxy, "")).await.is_err());
+        let local = Catalog::load(&service.ws)?;
+        let ts = &local.control["mesh"]["tailscale"];
+        assert_ne!(ts["enable"], true);
+        assert_eq!(ts["hostname"], "laptop");
+        assert_eq!(ts["control-url"], "http://127.0.0.1:8000");
+        assert_eq!(ts["auth-key"], "test-only");
+        assert_eq!(crate::config::mesh::dialer(&local), "hop");
+        Ok(())
+    }
 
     #[test]
     fn delay_defaults_match_flclash() {

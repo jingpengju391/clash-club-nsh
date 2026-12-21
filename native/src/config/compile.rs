@@ -105,15 +105,20 @@ pub(super) fn validate_rules(edits: &Value) -> Result<()> {
     Ok(())
 }
 
-fn apply_rules(profile: &mut Value, edits: &Value) -> Result<()> {
-    validate_rules(edits)?;
-    let mut rules = take_list(profile, "rules");
+// The editor and compiler must interpret offsets identically. An offset counts
+// from the head for prepend and from the tail for append, before deletions.
+pub(super) fn insert_rules<T>(
+    rules: &mut Vec<T>,
+    edits: &Value,
+    mut make: impl FnMut(&str, bool) -> T,
+) {
     for key in ["prepend", "append"] {
         let append = key == "append";
         let mut normal = vec![];
         for rule in array(edits, key) {
-            if let Some((offset, rule)) = rule.as_str().and_then(|r| r.split_once(','))
-                && rule.contains(',')
+            let raw = rule.as_str().expect("validated rule");
+            if let Some((offset, rest)) = raw.split_once(',')
+                && rest.contains(',')
                 && let Ok(n) = offset.trim().parse::<usize>()
             {
                 let i = if append {
@@ -121,24 +126,25 @@ fn apply_rules(profile: &mut Value, edits: &Value) -> Result<()> {
                 } else {
                     n.min(rules.len())
                 };
-                rules.insert(i, json!(rule));
+                rules.insert(i, make(rest, append));
             } else {
-                normal.push(rule.clone())
+                normal.push(make(raw, append));
             }
         }
         if append {
             rules.append(&mut normal)
         } else if !normal.is_empty() {
-            normal.append(&mut rules);
-            rules = normal
+            normal.append(rules);
+            *rules = normal
         }
     }
-    let deleted: HashSet<_> = array(edits, "delete")
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
-    rules.retain(|v| !v.as_str().is_some_and(|s| deleted.contains(s)));
-    profile["rules"] = Value::Array(rules);
+}
+
+fn apply_rules(rules: &mut Vec<(Value, bool)>, edits: &Value) -> Result<()> {
+    validate_rules(edits)?;
+    insert_rules(rules, edits, |raw, _| (json!(raw), true));
+    let deleted = super::rule_edits::deletions(edits);
+    rules.retain(|(v, _)| !v.as_str().is_some_and(|s| deleted.contains(s)));
     Ok(())
 }
 
@@ -152,7 +158,7 @@ fn take_list(profile: &mut Value, key: &str) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-fn smart(profile: &mut Value) -> Result<()> {
+fn smart(profile: &mut Value, explicit: &[bool]) -> Result<()> {
     let mut changes = HashMap::new();
     let mut fallback = None;
     ensure!(
@@ -204,21 +210,24 @@ fn smart(profile: &mut Value) -> Result<()> {
     }
     profile["proxy-groups"] = Value::Array(groups);
     if let Some(rules) = profile.get_mut("rules").and_then(Value::as_array_mut) {
-        for rule in rules {
-            let Some(s) = rule.as_str().filter(|s| !s.contains("((")) else {
+        for (i, rule) in rules.iter_mut().enumerate() {
+            let Some(s) = rule.as_str().filter(|s| !s.starts_with("SUB-RULE,")) else {
                 continue;
             };
+            // Logical conditions and regexes can contain commas. The destination
+            // is the last field before optional rule flags.
             let mut fields: Vec<_> = s.split(',').map(str::trim).collect();
             let start = if fields.first() == Some(&"MATCH") {
                 1
             } else {
                 2
             };
-            let Some(target) = fields
-                .iter_mut()
-                .skip(start)
-                .find(|s| !matches!(**s, "no-resolve" | "prefer-ipv6" | "force-remote-dns"))
-            else {
+            let Some(target) = fields.iter_mut().skip(start).rev().find(|s| {
+                !matches!(
+                    **s,
+                    "no-resolve" | "src" | "prefer-ipv6" | "force-remote-dns"
+                )
+            }) else {
                 continue;
             };
             if matches!(
@@ -227,7 +236,12 @@ fn smart(profile: &mut Value) -> Result<()> {
             ) {
                 continue;
             }
-            if let Some(new) = changes.get(*target).or(fallback.as_ref()) {
+            // A rule override explicitly chose its target. Follow group renames,
+            // but never replace that choice with the automatic Smart fallback.
+            let automatic = fallback
+                .as_ref()
+                .filter(|_| explicit.get(i) != Some(&true) && !s.contains("(("));
+            if let Some(new) = changes.get(*target).or(automatic) {
                 *target = new;
                 *rule = json!(fields.join(","));
             }
@@ -382,10 +396,9 @@ impl Draft {
         self.compile_status(ws).map(|(cfg, _)| cfg)
     }
 
-    pub(crate) fn compile_status(&self, ws: &Workspace) -> Result<(Value, bool)> {
+    pub(super) fn before_rules(&self, ws: &Workspace, id: &str) -> Result<(Value, bool)> {
         let c = &self.catalog;
         c.validate()?;
-        let id = c.current();
         let (mut profile, attached) = if id.is_empty() || id == "default" {
             (json!({"proxies":[],"proxy-groups":[],"rules":[]}), &[][..])
         } else {
@@ -427,13 +440,35 @@ impl Draft {
                 merge(&mut profile, parse(&source)?, true)?;
             }
         }
+        Ok((profile, guard))
+    }
+
+    pub(crate) fn compile_status(&self, ws: &Workspace) -> Result<(Value, bool)> {
+        let c = &self.catalog;
+        let id = c.current();
+        let (mut profile, guard) = self.before_rules(ws, id)?;
         let rule = if id.is_empty() { "default" } else { id };
-        if let Some(text) = self.file(ws, &c.path(&Document::Rules(rule.to_owned()))?)? {
-            apply_rules(&mut profile, &parse(&text)?)?;
+        let mut rules = None;
+        for doc in [Document::GlobalRules, Document::Rules(rule.into())] {
+            if let Some(text) = self.file(ws, &c.path(&doc)?)? {
+                let entries = rules.get_or_insert_with(|| {
+                    take_list(&mut profile, "rules")
+                        .into_iter()
+                        .map(|r| (r, false))
+                        .collect()
+                });
+                apply_rules(entries, &parse(&text)?)?;
+            }
+        }
+        let mut explicit = vec![];
+        if let Some(rules) = rules {
+            let (values, flags) = rules.into_iter().unzip();
+            profile["rules"] = Value::Array(values);
+            explicit = flags;
         }
         let use_smart = c.app["enableSmartOverride"] != false;
         if use_smart {
-            smart(&mut profile)?
+            smart(&mut profile, &explicit)?
         }
         let policies = &c.app["smartPolicies"][id];
         if let Some(groups) = profile["proxy-groups"].as_array_mut() {
@@ -447,6 +482,7 @@ impl Draft {
             }
         }
         merge_control(&mut profile, c.control.clone(), &c.app, use_smart, guard)?;
+        super::mesh::resolve(&mut profile, id);
         Ok((profile, guard && c.app["controlDns"] == true))
     }
 }
@@ -681,7 +717,7 @@ mod tests {
     #[test]
     fn smart_updates_names_and_references() -> Result<()> {
         let mut profile = json!({"proxy-groups":[{"name":"A","type":"url-test"},{"name":"B","type":"select","proxies":["A"]}],"rules":["MATCH,A","MATCH,DIRECT"]});
-        smart(&mut profile)?;
+        smart(&mut profile, &[])?;
         assert_eq!(profile["proxy-groups"][1]["proxies"][0], "A(Smart Group)");
         assert_eq!(
             profile["rules"],
