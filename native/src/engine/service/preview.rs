@@ -118,7 +118,10 @@ async fn warm_inspector(
         &inspector.dir.join("config.yaml"),
         &serde_json::to_vec(config)?,
     )?;
-    inspector.rpc.call("config.apply", json!({})).await?;
+    inspector
+        .rpc
+        .call("config.apply", inspector.apply_params())
+        .await?;
     *guard = Some(WarmPreview {
         key: key.clone(),
         inspector: Arc::clone(&inspector),

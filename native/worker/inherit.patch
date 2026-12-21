@@ -1,35 +1,46 @@
 --- a/crates/engine/src/engine/tun.rs
 +++ b/crates/engine/src/engine/tun.rs
-@@ -18,2 +18,5 @@
+@@ -25,2 +25,5 @@
  use crate::tun::{InheritedTun, TunStartError, vpn_options};
++
 +#[allow(unsafe_code, reason = "the network service transfers a duplicated utun descriptor over XPC")]
 +mod club;
-+
- use crate::tun::{KeepOffDevice, announce, congestion_of, host_has_ipv6, options_of, start_runner};
-@@ -23,2 +26,3 @@
- pub(crate) struct TunSlot {
+
+@@ -64,2 +67,3 @@
+     owner: Weak<Engine>,
 +    lease: Option<club::Lease>,
      runner: Option<TunRunner>,
-@@ -40,2 +44,5 @@
+@@ -88,2 +92,5 @@
      pub(crate) async fn close(&mut self) {
 +        if let Some(lease) = self.lease.take() {
 +            lease.release().await;
 +        }
          if let Some(runner) = self.runner.take() {
-@@ -103,4 +110,14 @@
+@@ -213,10 +220,19 @@
          });
--        let starting = self.begin_tun(&options, DeviceSource::Create, congestion, Some(exclusion));
+-        let starting = self.begin_tun(
+-            &options,
+-            DeviceSource::Create,
+-            congestion,
+-            Some(exclusion),
+-            sets,
+-        );
 -        if let Err(err) = slot.admit(starting).await {
 +        let result: Result<(), StartError> = async {
 +            let (lease, fd) = club::Lease::open(&options).await?;
-+            let starting =
-+                self.begin_tun(&options, DeviceSource::Adopt(fd), congestion, Some(exclusion));
++            let starting = self.begin_tun(
++                &options,
++                DeviceSource::Adopt(fd),
++                congestion,
++                Some(exclusion),
++                sets,
++            );
 +            slot.admit(starting).await?;
-+            // admit waits for the stack and KeepOffDevice before routes can redirect traffic.
++            // Wait for the stack and KeepOffDevice before activating routes.
 +            slot.lease = Some(lease.activate().await?);
 +            Ok(())
 +        }
 +        .await;
 +        if let Err(err) = result {
 +            slot.close().await;
-             let message = format!("Start TUN listening error: {err}");
+             self.tun_failed(applied, err.kind, &err);

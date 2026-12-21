@@ -195,6 +195,7 @@ impl Catalog {
             profiles: load("profile.yaml", json!({"items":[]}))?,
             overrides: load("override.yaml", json!({"items":[]}))?,
         };
+        compile::migrate_system_dns(&mut c.control);
         if control_file == LEGACY_CONTROL_FILE && c.control["tun"]["device"] == "Mihomo" {
             c.control["tun"]["device"] = json!(TUN_DEVICE);
         }
@@ -443,6 +444,7 @@ impl Draft {
             Document::Control => {
                 let mut control = control_defaults();
                 compile::merge(&mut control, v, false)?;
+                compile::migrate_system_dns(&mut control);
                 self.catalog.control = control;
                 return Ok(());
             }

@@ -64,11 +64,7 @@ test('native setup needs no JS packages and preserves existing assets on failure
   const targetFile = win ? 'concord.exe' : 'concord'
   const cores = [targetFile, asset.library, 'LICENSE', 'THIRD_PARTY_NOTICES.md']
   for (const file of cores) writeFileSync(file, payload)
-  execFileSync('tar', [
-    win ? '-acf' : '-czf',
-    asset.name,
-    ...cores.map((name) => (win ? name : './' + name))
-  ])
+  execFileSync('tar', [win ? '-acf' : '-czf', asset.name, ...cores])
   let binary = readFileSync(asset.name)
   asset.sha256 = createHash('sha256').update(binary).digest('hex')
   asset.binarySha256 = createHash('sha256').update(payload).digest('hex')

@@ -291,6 +291,34 @@ fn exclude_proxy_servers(profile: &Value, exclude: &mut Vec<String>) {
     );
 }
 
+// Concord 0.1.1 reads system DNS only as a member of the upstream list.
+// Normalize before replacing the list so a subscription cannot opt a local override in.
+pub(super) fn migrate_system_dns(cfg: &mut Value) {
+    let Some(dns) = cfg.get_mut("dns").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if dns.shift_remove("append-system") != Some(Value::Bool(true)) {
+        return;
+    }
+    let servers = dns.entry("nameserver").or_insert_with(|| {
+        // Concord 0.1.0 defaults when the subscription omitted nameserver.
+        json!(["https://doh.pub/dns-query", "tls://223.5.5.5:853"])
+    });
+    if servers.is_null() {
+        *servers = json!([]);
+    } else if servers.is_string() {
+        *servers = Value::Array(vec![servers.take()]);
+    }
+    if let Some(list) = servers.as_array_mut()
+        && !list
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|s| matches!(s.trim(), "system" | "system://"))
+    {
+        list.push(json!("system://"));
+    }
+}
+
 fn merge_control(
     profile: &mut Value,
     mut control: Value,
@@ -337,6 +365,8 @@ fn merge_control(
     for key in super::DEVICE_SECTIONS {
         root.shift_remove(key);
     }
+    migrate_system_dns(profile);
+    migrate_system_dns(&mut control);
     merge(profile, control, false)?;
     if smart && profile["tun"]["enable"] == true {
         exclude_proxy_servers(profile, &mut exclude);
@@ -437,7 +467,14 @@ impl Draft {
             if item["ext"] == "js" {
                 profile = run_script(&source, Some(&profile))?
             } else {
-                merge(&mut profile, parse(&source)?, true)?;
+                let patch = parse(&source)?;
+                // A replacement list must not inherit the previous layer's system DNS.
+                if patch["dns"].get("nameserver").is_some()
+                    && let Some(dns) = profile.get_mut("dns").and_then(Value::as_object_mut)
+                {
+                    dns.shift_remove("append-system");
+                }
+                merge(&mut profile, patch, true)?;
             }
         }
         Ok((profile, guard))
@@ -482,7 +519,7 @@ impl Draft {
             }
         }
         merge_control(&mut profile, c.control.clone(), &c.app, use_smart, guard)?;
-        super::mesh::resolve(&mut profile, id);
+        super::mesh::resolve(&mut profile, id)?;
         Ok((profile, guard && c.app["controlDns"] == true))
     }
 }
@@ -572,11 +609,11 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let ws = Workspace::open(dir.path().into())?;
         let mut d = Catalog::load(&ws)?.draft();
-        d.add(Kind::Profile, json!({"name":"foreign"}), "rules: []\nmesh: {tailscale: {enable: true, auth-key: foreign}}\nmitm: {enable: true}\n".into())?;
+        d.add(Kind::Profile, json!({"name":"foreign"}), "rules: []\nmesh: {tailscale: {enable: true, auth-key: foreign, inbound: {tcp: [8080]}}}\nmitm: {enable: true}\n".into())?;
         d.add(
             Kind::Override,
             json!({"name":"extra","global":true,"ext":"yaml"}),
-            "mesh: {tailscale: {control-url: foreign}}\nmitm!: {modules: [foreign]}\n".into(),
+            "mesh: {tailscale: {control-url: foreign, inbound: {udp: [53]}}}\nmitm!: {modules: [foreign]}\n".into(),
         )?;
         let out = d.compile(&ws)?;
         assert!(out.get("mesh").is_none() && out.get("mitm").is_none());
@@ -641,6 +678,67 @@ mod tests {
         );
         d.catalog.control["tun"] = json!(false);
         assert!(d.compile(&ws).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn yaml_override_replaces_legacy_system_dns() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ws = Workspace::open(dir.path().into())?;
+        let mut d = Catalog::load(&ws)?.draft();
+        d.add(
+            Kind::Profile,
+            json!({"name":"dns"}),
+            "rules: []\ndns: {nameserver: [192.0.2.53], append-system: true}\n".into(),
+        )?;
+        let ov = d.add(
+            Kind::Override,
+            json!({"name":"new dns","global":true,"ext":"yaml"}),
+            "dns: {nameserver: [192.0.2.54]}\n".into(),
+        )?;
+        assert_eq!(d.compile(&ws)?["dns"]["nameserver"], json!(["192.0.2.54"]));
+        d.edit(
+            &Document::Override(ov),
+            "dns: {nameserver: [192.0.2.54], append-system: true}\n".into(),
+        )?;
+        assert_eq!(
+            d.compile(&ws)?["dns"]["nameserver"],
+            json!(["192.0.2.54", "system://"])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_dns_respects_list_replacement_and_subscription_guard() -> Result<()> {
+        let original = json!({"dns":{"nameserver":["192.0.2.53"],"append-system":true}});
+        let local = json!({"dns":{"nameserver":["192.0.2.54"]}});
+        for (managed, guard) in [(false, false), (true, true), (true, false)] {
+            let mut cfg = original.clone();
+            merge_control(
+                &mut cfg,
+                local.clone(),
+                &json!({"controlDns":managed}),
+                false,
+                guard,
+            )?;
+            assert!(cfg["dns"].get("append-system").is_none());
+            assert_eq!(
+                cfg["dns"]["nameserver"],
+                if managed && !guard {
+                    json!(["192.0.2.54"])
+                } else {
+                    json!(["192.0.2.53", "system://"])
+                }
+            );
+        }
+        for existing in ["system", "system://"] {
+            let mut cfg = json!({"dns":{"append-system":true,"nameserver":[existing]}});
+            migrate_system_dns(&mut cfg);
+            assert_eq!(cfg["dns"]["nameserver"], json!([existing]));
+        }
+        let mut cfg = json!({"dns":{"append-system":true}});
+        migrate_system_dns(&mut cfg);
+        assert_eq!(cfg["dns"]["nameserver"][2], "system://");
         Ok(())
     }
 

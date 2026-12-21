@@ -73,8 +73,7 @@ async function resolveSidecar(binInfo) {
     await downloadFile(downloadURL, file)
     await verifySha256(file, sha256)
     const files = ['LICENSE', 'THIRD_PARTY_NOTICES.md', library, targetFile]
-    const paths = files.map((entry) => (platform === 'win32' ? entry : './' + entry))
-    execFileSync('tar', ['-xf', file, '-C', tempDir, ...paths])
+    execFileSync('tar', ['-xf', file, '-C', tempDir, ...files])
     for (const entry of files) {
       if (!fs.lstatSync(path.join(tempDir, entry)).isFile())
         throw new Error('Invalid archive entry: ' + entry)

@@ -56,11 +56,7 @@ impl Service {
                     "已通知内核刷新网络信息"
                 },
             ),
-            ReleaseMemory => (
-                "core.releaseMemory",
-                json!({}),
-                "已请求释放内存并重置出站会话",
-            ),
+            ReleaseMemory => ("core.releaseMemory", json!({}), "已请求内核释放空闲内存"),
             Pressure { critical } => (
                 "core.setPressure",
                 json!({"level":if critical{3}else{2}}),

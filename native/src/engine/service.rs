@@ -211,6 +211,12 @@ fn isolate(cfg: &mut Value) {
         cfg[key] = json!(0);
     }
     cfg["tun"]["enable"] = json!(false);
+    if let Some(ts) = cfg
+        .pointer_mut("/mesh/tailscale")
+        .and_then(Value::as_object_mut)
+    {
+        ts.shift_remove("inbound");
+    }
     if let Some(dns) = cfg["dns"].as_object_mut() {
         dns.remove("listen");
     }
@@ -2464,6 +2470,10 @@ mod tests {
             (Field::ControlUrl, "https:///server"),
             (Field::Hostname, "-not-a-name"),
             (Field::AuthKey, "bad secret"),
+            (Field::Tcp, "1"),
+            (Field::Udp, "0"),
+            (Field::Tcp, "80,65536"),
+            (Field::Udp, "53,abc"),
             (Field::Proxy, "no profile"),
         ] {
             assert!(
@@ -2495,6 +2505,8 @@ mod tests {
             (Field::Hostname, " laptop "),
             (Field::ControlUrl, "http://127.0.0.1:8000"),
             (Field::AuthKey, "test-only"),
+            (Field::Tcp, "443，80, 443"),
+            (Field::Udp, "1 65535"),
             (Field::Proxy, "hop"),
         ] {
             service.change(save(service.revision, field, value)).await?;
@@ -2506,6 +2518,14 @@ mod tests {
         assert_eq!(ts["hostname"], "laptop");
         assert_eq!(ts["control-url"], "http://127.0.0.1:8000");
         assert_eq!(ts["auth-key"], "test-only");
+        assert_eq!(ts["inbound"], json!({"tcp":[80,443],"udp":[1,65535]}));
+        service
+            .change(save(service.revision, Field::Tcp, ""))
+            .await?;
+        assert_eq!(
+            service.catalog.control["mesh"]["tailscale"]["inbound"],
+            json!({"tcp":[],"udp":[1,65535]})
+        );
         assert_eq!(crate::config::mesh::dialer(&local), "hop");
         Ok(())
     }
@@ -3212,6 +3232,7 @@ mod tests {
             "port":8080, "mixed-port":7890, "socks-port":7891, "redir-port":7893,
             "tproxy-port":7895, "tun":{"enable":true,"stack":"mixed"},
             "dns":{"enable":true,"listen":"127.0.0.1:1053"},
+            "mesh":{"tailscale":{"enable":true,"inbound":{"tcp":[443],"udp":[53]}}},
             "listeners":[{}], "tunnels":[{}], "tuic-server":{"enable":true},
             "ss-config":"ss", "vmess-config":"vmess", "proxy-groups":[{"type":"smart"}]
         });
@@ -3221,6 +3242,7 @@ mod tests {
             json!({
                 "port":0, "mixed-port":0, "socks-port":0, "redir-port":0, "tproxy-port":0,
                 "tun":{"enable":false,"stack":"mixed"}, "dns":{"enable":true},
+                "mesh":{"tailscale":{"enable":true}},
                 "proxy-groups":[{"type":"smart"}]
             })
         );

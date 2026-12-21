@@ -220,14 +220,31 @@ impl Field {
             Self::Hostname => "设备名称",
             Self::AuthKey => "认证密钥",
             Self::Proxy => "前置代理",
+            Self::Tcp => "TCP 端口",
+            Self::Udp => "UDP 端口",
+        }
+    }
+
+    fn input(self, ts: &Value) -> String {
+        match self {
+            Self::Tcp | Self::Udp => array(&ts["inbound"], self.key())
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join(", "),
+            _ => string(ts, self.key()).to_owned(),
         }
     }
 
     fn value(self, s: State) -> String {
         let c = s.config().unwrap();
-        let raw = string(&c.control["mesh"]["tailscale"], self.key());
+        let ts = &c.control["mesh"]["tailscale"];
         match self {
-            Self::AuthKey if !raw.is_empty() => "••••••••".into(),
+            Self::AuthKey if !string(ts, self.key()).is_empty() => "••••••••".into(),
+            Self::Tcp | Self::Udp if array(&ts["inbound"], self.key()).is_empty() => {
+                "未开放".into()
+            }
+            Self::Tcp | Self::Udp => self.input(ts),
             Self::Proxy => {
                 let proxy = config::dialer(&c);
                 if dialer_missing(s) {
@@ -238,7 +255,7 @@ impl Field {
                     proxy.into()
                 }
             }
-            _ if !raw.is_empty() => raw.into(),
+            _ if !string(ts, self.key()).is_empty() => self.input(ts),
             Self::Hostname => s.mesh.with(|st| {
                 st.own
                     .as_ref()
@@ -263,9 +280,8 @@ impl Field {
                 if let Some(st) = s.status.get_untracked() {
                     s.close();
                     if self != Self::AuthKey {
-                        s.draft.set(
-                            string(&st.config.control["mesh"]["tailscale"], self.key()).to_owned(),
-                        );
+                        s.draft
+                            .set(self.input(&st.config.control["mesh"]["tailscale"]));
                     }
                     s.panel.set(Some(Panel::MeshField(st.revision, self)));
                 }
@@ -303,18 +319,19 @@ pub(super) fn settings(s: State) -> View {
         .child(secondary(move || {
             let c = s.config().unwrap();
             match c.item(Kind::Profile, c.current()) {
-                Ok(item) => format!("Tailscale 自身的连接经此代理。仅对当前订阅「{}」生效，切换订阅后使用各自的设置。",string(item,"name")),
+                Ok(item) => format!("仅代理控制连接和 DERP 中继。UDP 直连和端口映射由本机发起。当前订阅「{}」的选择单独保存。",string(item,"name")),
                 Err(_) => "选择订阅后可设置 Tailscale 的前置代理。".into()
             }
         }).mx(px(16.)));
     let option = |title, key| setting(title, "", switch(s, key, title));
-    scrolled(stack().gap(px(20.))
+    scrolled(stack().gap(px(12.))
         .child(view().gap(px(6.)).child(connection)
             .child(when(move || !s.tun(), || secondary("未开启虚拟网卡时，只有使用代理的应用能访问此网络。").mx(px(16.)))))
         .child(proxy)
         .child(group("本机", Field::Hostname.row(s), option("临时设备", "ephemeral")))
         .child(group("路由", option("接受子网路由", "accept-routes"),
             option("使用出口节点时允许访问局域网", "exit-node-allow-lan-access")))
+        .child(group("入站转发", Field::Tcp.row(s), Field::Udp.row(s)))
         .child(group("登录", Field::ControlUrl.row(s), Field::AuthKey.row(s)))
         .child(when(move || enabled(s) && s.running() && s.mesh.with(|st| matches!(st.state.as_str(), "running" | "needsApproval")),
             move || destructive("退出登录", move || {
@@ -335,6 +352,7 @@ pub(super) fn editor(s: State, revision: u64, field: Field) -> View {
         Field::AuthKey => "留空使用浏览器登录",
         Field::ControlUrl => "留空使用 Tailscale 官方服务器",
         Field::Hostname => "留空使用系统设备名",
+        Field::Tcp | Field::Udp => "多个端口用逗号分隔，留空关闭转发",
         Field::Proxy => unreachable!(),
     };
     let save = forms::submit(s, "保存", move || {
@@ -348,6 +366,9 @@ pub(super) fn editor(s: State, revision: u64, field: Field) -> View {
     let mut body = view()
         .gap_3()
         .child(text_field(field.title(), hint, s.draft, secure, true));
+    if matches!(field, Field::Tcp | Field::Udp) {
+        body = body.child(secondary("组网内有访问权限的设备可通过这些端口连接本机回环地址上的同端口服务。仅填写希望共享的端口。"));
+    }
     if secure {
         body = body.child(secondary("密钥保存在本机内核配置中，不随备份同步。"));
         if has_key {

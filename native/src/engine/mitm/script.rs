@@ -123,7 +123,13 @@ impl Review {
             &isolated.dir.join("config.yaml"),
             &serde_json::to_vec(&cfg)?,
         )?;
-        call(&isolated.rpc, "config.apply", json!({}), "加载独立脚本失败").await?;
+        call(
+            &isolated.rpc,
+            "config.apply",
+            isolated.apply_params(),
+            "加载独立脚本失败",
+        )
+        .await?;
         // Never start listeners, cron or event scheduling.
         let run = call(
             &isolated.rpc,

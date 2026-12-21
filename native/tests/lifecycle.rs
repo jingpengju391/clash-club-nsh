@@ -149,9 +149,12 @@ fn fake_embedded(addr: &str) -> Result<()> {
                     }
                 }
                 "config.apply" => {
-                    assert!(params["selection"].is_object());
-                    assert!(params.get("profile").is_none() && params.get("overlay").is_none());
-                    let text = fs::read_to_string("config.yaml")?;
+                    let whole = &params["source"]["whole"];
+                    assert!(whole["selection"].is_object());
+                    assert_eq!(params.as_object().unwrap().len(), 1);
+                    let path = whole["path"].as_str().unwrap();
+                    assert_eq!(fs::canonicalize(path)?, fs::canonicalize("config.yaml")?);
+                    let text = fs::read_to_string(path)?;
                     if text.contains("reject-at-reload") {
                         serde_json::json!({
                             "jsonrpc": "2.0",
@@ -159,12 +162,12 @@ fn fake_embedded(addr: &str) -> Result<()> {
                             "error": { "code": -32000, "message": "reject-at-reload" }
                         })
                     } else {
-                        if fs::metadata("last-accepted.yaml").is_ok() || params["host"].is_null() {
+                        if fs::metadata("last-accepted.yaml").is_ok() || whole["host"].is_null() {
                             fs::write("last-accepted.yaml", &text)?;
                         }
-                        if let Some(ctl) = params["host"]["externalController"].as_str() {
+                        if let Some(ctl) = whole["host"]["externalController"].as_str() {
                             let listener = TcpListener::bind(ctl)?;
-                            let secret = params["host"]["secret"].as_str().unwrap().to_owned();
+                            let secret = whole["host"]["secret"].as_str().unwrap().to_owned();
                             std::thread::spawn(move || {
                                 for s in listener.incoming() {
                                     let Ok(s) = s else { break };

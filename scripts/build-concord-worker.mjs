@@ -16,7 +16,7 @@ const native = fileURLToPath(new URL('../native/', import.meta.url))
 const worker = join(native, 'worker')
 const target = join(native, 'target')
 const upstream = join(target, 'concord-upstream.git')
-const revision = '62ba5f98e7de41dc517dc0166fa4b15f241a26c4'
+const revision = 'fcd534e14290150415c52bff02509ad330499105'
 const manifest = JSON.parse(readFileSync(new URL('./native-concord.json', import.meta.url), 'utf8'))
 
 function digest(bytes) {
@@ -25,7 +25,7 @@ function digest(bytes) {
 
 function prepareSource() {
   const { repository, tag } = manifest.sources.desktop
-  if (decodeURIComponent(tag) !== 'v0.1.0+3')
+  if (decodeURIComponent(tag) !== 'v0.1.1+3')
     throw new Error('Rebase the macOS Concord worker patch before updating Concord')
   const patch = readFileSync(join(worker, 'inherit.patch'))
   const source = readFileSync(join(worker, 'club.rs'))

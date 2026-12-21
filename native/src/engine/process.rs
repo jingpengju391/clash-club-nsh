@@ -34,17 +34,27 @@ pub struct CoreFiles {
 
 // A rollback only has the old listener settings in memory. Its groups must
 // come from the restored file, never the candidate that just failed.
+#[derive(Clone, Copy)]
 pub(super) enum RuntimeConfig<'a> {
     Compiled(&'a Value),
     Restored(&'a Value),
 }
 
-impl<'a> RuntimeConfig<'a> {
-    fn parts(self) -> (&'a Value, Option<&'a Value>) {
+impl RuntimeConfig<'_> {
+    fn settings(&self) -> &Value {
         match self {
-            Self::Compiled(cfg) => (cfg, Some(cfg)),
-            Self::Restored(control) => (control, None),
+            Self::Compiled(cfg) | Self::Restored(cfg) => cfg,
         }
+    }
+}
+
+fn whole_params(dir: &Path) -> Value {
+    json!({"source":{"whole":{"path":dunce::simplified(&dir.join("config.yaml"))}}})
+}
+
+impl Inspector {
+    pub(crate) fn apply_params(&self) -> Value {
+        whole_params(&self.dir)
     }
 }
 
@@ -96,22 +106,31 @@ impl CoreFiles {
         self.check_with(config, None).await
     }
 
-    fn apply_params(&self, compiled: Option<&Value>) -> Result<Value> {
+    fn apply_params(&self, source: Option<RuntimeConfig<'_>>) -> Result<Value> {
+        let mut params = whole_params(&self.dir);
+        let whole = &mut params["source"]["whole"];
+        whole["selection"] = json!({});
+        // Only local control may grant access to loopback. Never infer it from a file on disk.
+        if let Some(runtime) = source {
+            let ts = &runtime.settings()["mesh"]["tailscale"];
+            if ts["enable"] == true && !ts["inbound"].is_null() {
+                whole["tailscaleInbound"] = ts["inbound"].clone();
+            }
+        }
         let Some(path) = &self.selections else {
-            return Ok(json!({"selection":{}}));
+            return Ok(params);
         };
         if !path.try_exists()? {
-            return Ok(json!({"selection":{}}));
+            return Ok(params);
         }
         let disk;
-        let cfg = if let Some(cfg) = compiled {
+        let cfg = if let Some(RuntimeConfig::Compiled(cfg)) = source {
             cfg
         } else {
             let text = fs::read_to_string(self.config()).context("无法读取运行配置")?;
             disk = crate::config::parse(&text)?;
             &disk
         };
-        let mut selection = json!({});
         if cfg["profile"]["store-selected"] != false {
             let mut saved: std::collections::BTreeMap<String, String> =
                 serde_json::from_slice(&fs::read(path)?)?;
@@ -128,16 +147,13 @@ impl CoreFiles {
                                     .any(|p| p == node.as_str()))
                     })
             });
-            selection = Value::Object(
+            whole["selection"] = Value::Object(
                 saved
                     .into_iter()
                     .map(|(k, v)| (k, Value::String(v)))
                     .collect(),
             );
         }
-        // The staged config is complete. A profile overlay would rewrite it with core defaults.
-        let mut params = json!({});
-        params["selection"] = selection;
         Ok(params)
     }
 
@@ -237,11 +253,11 @@ impl Process {
         self.apply_files(None).await
     }
 
-    async fn apply_files(&mut self, compiled: Option<&Value>) -> Result<()> {
+    async fn apply_files(&mut self, source: Option<RuntimeConfig<'_>>) -> Result<()> {
         self.monitor.listen(&self.rpc).await?;
         let result = self
             .rpc
-            .call("config.apply", self.files.apply_params(compiled)?)
+            .call("config.apply", self.files.apply_params(source)?)
             .await?;
         self.warnings = super::diagnostics::warnings(&result);
         Ok(())
@@ -252,8 +268,8 @@ impl Process {
         source: RuntimeConfig<'_>,
         mixed: MixedPort,
     ) -> Result<()> {
-        let (cfg, compiled) = source.parts();
-        self.apply_files(compiled).await?;
+        let cfg = source.settings();
+        self.apply_files(Some(source)).await?;
         self.verify(cfg, mixed).await
     }
 
@@ -381,10 +397,10 @@ impl Process {
         mixed: MixedPort,
         #[cfg(target_os = "macos")] output: CoreOutput,
     ) -> Result<Self> {
-        let (cfg, compiled) = source.parts();
+        let cfg = source.settings();
         let mut process = Self::spawn(
             files,
-            compiled,
+            Some(source),
             #[cfg(target_os = "macos")]
             Some(output),
         )
@@ -413,7 +429,7 @@ impl Process {
 
     async fn spawn(
         files: CoreFiles,
-        compiled: Option<&Value>,
+        source: Option<RuntimeConfig<'_>>,
         #[cfg(target_os = "macos")] output: Option<CoreOutput>,
     ) -> Result<Self> {
         #[cfg(target_os = "macos")]
@@ -444,9 +460,9 @@ impl Process {
         // File providers may finish before config.apply replies.
         let mut monitor = monitor::Monitor::default();
         monitor.listen(&rpc).await?;
-        let mut params = files.apply_params(compiled)?;
+        let mut params = files.apply_params(source)?;
         let (api, host) = controller(&rpc.client)?;
-        params["host"] = host;
+        params["source"]["whole"]["host"] = host;
         let warnings = super::diagnostics::warnings(&rpc.call("config.apply", params).await?);
         rpc.call("engine.start", json!({})).await?;
         Self {
@@ -633,6 +649,52 @@ mod patch_tests {
     use super::*;
 
     #[test]
+    fn inbound_uses_only_local_settings_even_without_saved_selections() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let files = CoreFiles {
+            binary: PathBuf::new(),
+            dir: dir.path().into(),
+            selections: None,
+        };
+        files.write_config("mesh: {tailscale: {enable: true, inbound: {tcp: [8080]}}}\n")?;
+        let mut cfg =
+            json!({"mesh":{"tailscale":{"enable":true,"inbound":{"tcp":[443],"udp":[53]}}}});
+        for source in [RuntimeConfig::Compiled(&cfg), RuntimeConfig::Restored(&cfg)] {
+            let params = files.apply_params(Some(source))?;
+            assert_eq!(
+                params["source"]["whole"]["tailscaleInbound"],
+                json!({"tcp":[443],"udp":[53]})
+            );
+        }
+        cfg["mesh"]["tailscale"]["enable"] = json!(false);
+        for source in [None, Some(RuntimeConfig::Compiled(&cfg))] {
+            assert!(
+                files.apply_params(source)?["source"]["whole"]
+                    .get("tailscaleInbound")
+                    .is_none()
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires prepared Concord sidecar"]
+    async fn loopback_host_inbound_ports_are_checked_before_start() -> Result<()> {
+        let isolated = Inspector::isolated(core::binary(&crate::storage::assets()?)?).await?;
+        atomic_write(
+            &isolated.dir.join("config.yaml"),
+            b"rules: [\"MATCH,REJECT\"]\n",
+        )?;
+        let mut params = isolated.apply_params();
+        params["source"]["whole"]["tailscaleInbound"] = json!({"tcp":[443],"udp":[53]});
+        isolated.rpc.call("config.apply", params.clone()).await?;
+        params["source"]["whole"]["tailscaleInbound"] = json!({"tcp":[1]});
+        let err = isolated.rpc.call("config.apply", params).await.unwrap_err();
+        assert!(err.to_string().contains("PeerAPI"), "{err:#}");
+        Ok(())
+    }
+
+    #[test]
     fn selection_uses_compiled_groups_and_restored_file_on_rollback() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let saved = dir.path().join("selection.json");
@@ -651,15 +713,18 @@ mod patch_tests {
         ]});
         // No file exists yet. A successful selection must use the supplied data.
         assert_eq!(
-            files.apply_params(RuntimeConfig::Compiled(&cfg).parts().1)?,
-            json!({"selection":{"GLOBAL":"g","g":"node","provider":"remote"}})
+            files.apply_params(Some(RuntimeConfig::Compiled(&cfg)))?["source"]["whole"]["selection"],
+            json!({"GLOBAL":"g","g":"node","provider":"remote"})
         );
         cfg["profile"]["store-selected"] = json!(false);
-        assert_eq!(files.apply_params(Some(&cfg))?, json!({"selection":{}}));
+        assert_eq!(
+            files.apply_params(Some(RuntimeConfig::Compiled(&cfg)))?["source"]["whole"]["selection"],
+            json!({})
+        );
         files.write_config("proxy-groups:\n  - name: old\n    proxies: [stale]\n")?;
         assert_eq!(
-            files.apply_params(RuntimeConfig::Restored(&cfg).parts().1)?,
-            json!({"selection":{"GLOBAL":"g","old":"stale"}})
+            files.apply_params(Some(RuntimeConfig::Restored(&cfg)))?["source"]["whole"]["selection"],
+            json!({"GLOBAL":"g","old":"stale"})
         );
         Ok(())
     }
@@ -735,7 +800,10 @@ mod patch_tests {
                 &isolated.dir.join("config.yaml"),
                 &serde_json::to_vec(&draft.compile(&ws)?)?,
             )?;
-            isolated.rpc.call("config.apply", json!({})).await?;
+            isolated
+                .rpc
+                .call("config.apply", isolated.apply_params())
+                .await?;
             let stats = isolated
                 .rpc
                 .call("core.stats", json!({"view":"detail"}))
@@ -766,7 +834,7 @@ mod patch_tests {
             &serde_json::to_vec(&config)?,
         )?;
         let rpc = &isolated.rpc;
-        rpc.call("config.apply", json!({})).await?;
+        rpc.call("config.apply", isolated.apply_params()).await?;
         let device = json!("club-test0");
         let mut seq = None;
         for enable in [false, true, false] {

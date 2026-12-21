@@ -1,7 +1,7 @@
 //! Device settings stay in local control YAML. Only the selected profile's
 //! dialer goes to Concord, after overrides and Smart group renames.
 use super::{Catalog, array, string};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 const BY_PROFILE: &str = "dialer-proxy-by-profile";
@@ -53,25 +53,61 @@ pub fn targets(profile: &Value) -> Vec<Target> {
         .collect()
 }
 
-pub(super) fn resolve(profile: &mut Value, id: &str) {
+fn check_port(protocol: &str, port: u16) -> Result<()> {
+    ensure!(port != 0, "端口号应在 1 到 65535 之间");
+    ensure!(
+        protocol != "tcp" || port != 1,
+        "TCP 端口 1 已由 Tailscale 的 PeerAPI 占用"
+    );
+    Ok(())
+}
+
+fn validate_inbound(inbound: &Value) -> Result<()> {
+    if inbound.is_null() {
+        return Ok(());
+    }
+    let table = inbound
+        .as_object()
+        .context("Tailscale 入站端口应按 tcp 和 udp 分组")?;
+    for (key, list) in table {
+        ensure!(
+            matches!(key.as_str(), "tcp" | "udp"),
+            "Tailscale 入站仅支持 tcp 和 udp"
+        );
+        let mut seen = std::collections::HashSet::new();
+        for value in list.as_array().context("Tailscale 入站端口应为列表")? {
+            let port = value
+                .as_u64()
+                .and_then(|n| u16::try_from(n).ok())
+                .context("端口号应在 1 到 65535 之间")?;
+            check_port(key, port)?;
+            ensure!(seen.insert(port), "Tailscale {key} 入站端口 {port} 重复");
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn resolve(profile: &mut Value, id: &str) -> Result<()> {
+    validate_inbound(&profile["mesh"]["tailscale"]["inbound"])?;
     let Some(ts) = profile
         .get_mut("mesh")
         .and_then(|m| m.get_mut("tailscale"))
         .and_then(Value::as_object_mut)
     else {
-        return;
+        return Ok(());
     };
     let Some(mapping) = ts.shift_remove(BY_PROFILE) else {
-        return;
+        return Ok(());
     };
     // Preserve manually configured dialers for profiles without a UI choice.
     let Some(name) = mapping[id].as_str() else {
-        return;
+        return Ok(());
     };
     ts.shift_remove(DIALER);
     if !name.is_empty() && candidates(profile).any(|(n, _, _)| n == name) {
         profile["mesh"]["tailscale"][DIALER] = json!(name);
     }
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,6 +116,8 @@ pub enum Field {
     ControlUrl,
     AuthKey,
     Proxy,
+    Tcp,
+    Udp,
 }
 
 impl Field {
@@ -89,6 +127,8 @@ impl Field {
             Self::ControlUrl => "control-url",
             Self::AuthKey => "auth-key",
             Self::Proxy => DIALER,
+            Self::Tcp => "tcp",
+            Self::Udp => "udp",
         }
     }
 
@@ -121,7 +161,7 @@ impl Field {
                 !value.contains(char::is_whitespace),
                 "认证密钥不能包含空白字符"
             ),
-            Self::Proxy => {}
+            Self::Proxy | Self::Tcp | Self::Udp => {}
         }
         Ok(())
     }
@@ -130,6 +170,19 @@ impl Field {
         let patch = if self == Self::Proxy {
             ensure!(c.has_profile(), "请先选择订阅");
             json!({BY_PROFILE: {c.current(): value}})
+        } else if matches!(self, Self::Tcp | Self::Udp) {
+            let mut ports = std::collections::BTreeSet::new();
+            for part in value
+                .split(|c: char| c.is_whitespace() || matches!(c, ',' | '，'))
+                .filter(|s| !s.is_empty())
+            {
+                let port = part
+                    .parse::<u16>()
+                    .context("请输入 1 到 65535 的端口号，多个端口用逗号分隔")?;
+                check_port(self.key(), port)?;
+                ports.insert(port);
+            }
+            json!({"inbound":{self.key(): ports}})
         } else {
             let value = value.trim();
             self.validate(value)?;

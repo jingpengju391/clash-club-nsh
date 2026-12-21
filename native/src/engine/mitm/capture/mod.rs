@@ -122,13 +122,9 @@ async fn launch(
     for method in ["mitm.query", "mitm.exchanges", "mitm.exchange", "mitm.body"] {
         ensure!(rpc.supports(method), "当前内核缺少记录诊断能力");
     }
-    call(
-        rpc,
-        "config.apply",
-        json!({"options":{"mitmCapture":true}}),
-        "无法启用独立回环诊断",
-    )
-    .await?;
+    let mut params = isolated.apply_params();
+    params["source"]["whole"]["options"] = json!({"mitmCapture":true});
+    call(rpc, "config.apply", params, "无法启用独立回环诊断").await?;
     drop(reserved);
     call(rpc, "engine.start", json!({}), "无法启动本机测试端口").await?;
     let health = rpc

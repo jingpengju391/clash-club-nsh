@@ -187,21 +187,32 @@ impl Inspector {
         yaml(&subscription::profile(text, item)?)
     }
 
+    async fn preview_document(&self, text: &str) -> Result<(Value, String)> {
+        let file = self.input(text.as_bytes())?;
+        let mut preview = self
+            .rpc
+            .call(
+                "profile.preview",
+                json!({"compose":{"source":{"path":dunce::simplified(&file)}},"document":true}),
+            )
+            .await
+            .map_err(|_| anyhow::anyhow!("内核无法读取订阅，请检查 YAML 格式和字段类型"))?;
+        let Value::String(document) = preview["document"].take() else {
+            anyhow::bail!("内核未返回订阅副本")
+        };
+        check_size(&document)?;
+        Ok((preview, document))
+    }
+
     async fn inspect(&self, text: &str) -> Result<String> {
         let cfg = config::parse(text)?;
         config::validate_profile(&cfg)?;
-        let file = self.input(text.as_bytes())?;
-        let params = json!({"profile":{"path":dunce::simplified(&file)}});
-        let (summary, out, read) = tokio::try_join!(
-            self.rpc.call("profile.inspect", params.clone()),
-            self.rpc.call("profile.outbounds", params.clone()),
-            self.rpc.call("config.read", params)
-        )
-        .map_err(|_| anyhow::anyhow!("内核无法读取订阅，请检查 YAML 格式和字段类型"))?;
+        let (summary, document) = self.preview_document(text).await?;
+        let read = config::parse(&document)?;
         let mut note = format!(
             "节点 {} 个，代理组 {} 个，规则 {} 条，MATCH {} 条",
-            summary["proxies"],
-            summary["proxyGroups"],
+            array(&summary, "proxies").len(),
+            array(&summary, "proxyGroups").len(),
             summary["rules"],
             array(&summary, "matchRules").len()
         );
@@ -212,7 +223,7 @@ impl Inspector {
             if array(&cfg, key)
                 .iter()
                 .map(|v| (string(v, "name"), string(v, "type")))
-                .ne(array(&out, field)
+                .ne(array(&summary, field)
                     .iter()
                     .map(|v| (string(v, "name"), string(v, "type"))))
             {
@@ -223,7 +234,7 @@ impl Inspector {
             .as_object()
             .unwrap()
             .iter()
-            .filter(|(k, v)| read["config"][*k] != **v)
+            .filter(|(k, v)| read[*k] != **v)
             .count();
         if changed != 0 {
             note.push_str(&format!(
@@ -239,8 +250,8 @@ impl Inspector {
     }
 
     async fn export_profile(&self, text: &str, links: bool) -> Result<(String, String)> {
-        let mut cfg = config::parse(text)?;
         if links {
+            let cfg = config::parse(text)?;
             let nodes = array(&cfg, "proxies");
             let mut output = String::new();
             let mut count = 0;
@@ -270,24 +281,7 @@ impl Inspector {
                 ),
             ));
         }
-        let file = self.input(text.as_bytes())?;
-        // profile.build prepends overlay rules and keeps the original heavy
-        // sections. Exclude them from the overlay to avoid duplicating rules.
-        for key in ["proxies", "proxy-groups", "sub-rules", "rules"] {
-            cfg.as_object_mut().unwrap().remove(key);
-        }
-        let params = json!({
-            "profile":{"path":dunce::simplified(&file)}, "overlay":cfg, "output":{"inline":true}
-        });
-        let mut built = self
-            .rpc
-            .call("profile.build", params)
-            .await
-            .map_err(|_| anyhow::anyhow!("内核构建订阅副本失败"))?;
-        let Value::String(text) = built["text"].take() else {
-            anyhow::bail!("未返回订阅副本")
-        };
-        check_size(&text)?;
+        let (_, text) = self.preview_document(text).await?;
         config::validate_profile(&config::parse(&text)?)?;
         Ok((text, "已导出展开后的订阅 YAML".into()))
     }

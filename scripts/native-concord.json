@@ -2,58 +2,58 @@
   "sources": {
     "desktop": {
       "repository": "concord-net/concord",
-      "tag": "v0.1.0%2B3",
-      "version": "v0.1.0.3"
+      "tag": "v0.1.1%2B3",
+      "version": "v0.1.1.3"
     }
   },
   "targets": {
     "darwin-arm64": {
       "source": "desktop",
-      "name": "concord-v0.1.0.3-aarch64-apple-darwin.tar.gz",
-      "sha256": "4ef1407496afdf2ef0d59325cd13a84cd5b5a58ed19ddaca177ada6e2638bb1f",
-      "binarySha256": "80e886673a92ea166bdbc051e588ea3227217ca4557d0fa80c7cd10379750613",
+      "name": "concord-v0.1.1.3-aarch64-apple-darwin.tar.gz",
+      "sha256": "a4c83393613c041dc7f157412319b4b63158e3cb8af8f3c922b78b63aed6dda7",
+      "binarySha256": "63ce5f73edd5478e2ff8ca7e78c97e0e240a9b616a718733059dbdf00830b794",
       "library": "libconcord_tsnet.dylib",
-      "librarySha256": "7a8c246b0d33bdd7baed11c6f820c184979201ceec19b1257a85441e806c1cc3"
+      "librarySha256": "93c3077d919bacd9d13a28e72bd45caf53d44f1195faab34869e782d4643b844"
     },
     "darwin-x64": {
       "source": "desktop",
-      "name": "concord-v0.1.0.3-x86_64-apple-darwin.tar.gz",
-      "sha256": "dfe93d56a8915602eda69d4b6a5618f9f27ed43e0d58f3501fbe96d8c31151f9",
-      "binarySha256": "5adf269199faeab00b57c66a20c6298527698713043d36d578834fae277b5221",
+      "name": "concord-v0.1.1.3-x86_64-apple-darwin.tar.gz",
+      "sha256": "20820e713e6bf90a99aee0a209d8f54f655b10b817466548f9b867061337356a",
+      "binarySha256": "c5d2b139020c708194d396a6fe09dbe576999c4ad122b89bb4a5cdf856fd9fb8",
       "library": "libconcord_tsnet.dylib",
-      "librarySha256": "7a188f0b15ce4bac9b4ee7b0dd3c84f62501d7414439dcb60eb1c9623877a227"
+      "librarySha256": "c1e46ed1ba68aedd6a4637b5ac195f43c0b3399450fe7a974c09a55054878f6f"
     },
     "win32-arm64": {
       "source": "desktop",
-      "name": "concord-v0.1.0.3-aarch64-pc-windows-msvc.zip",
-      "sha256": "171d52d9f530630753aed1d51c76417fce0a39f8e1916cad6a7cf6fb380451ee",
-      "binarySha256": "f3657035e4c0342a0e29c26c74149dca94a3f0b8df9bd9f17848c91003ec1043",
+      "name": "concord-v0.1.1.3-aarch64-pc-windows-msvc.zip",
+      "sha256": "c43ee106b5871b54690944d5a02ad4c927ae315d7df02b1741342f966df4909a",
+      "binarySha256": "2f728d214400885da74f040e6cc7a5c3ba019fb9d0cea5b4b2c5351d14a7951a",
       "library": "concord_tsnet.dll",
-      "librarySha256": "3d8d543f217d25962b3f480b4cdae80c0dc47d5f543c30491a9274d5e1b285ce"
+      "librarySha256": "00cde2d2327688b9b16c66566134ef26dac193acac57301ec7037cdf4c26c061"
     },
     "win32-x64": {
       "source": "desktop",
-      "name": "concord-v0.1.0.3-x86_64-pc-windows-msvc.zip",
-      "sha256": "49606e1932b953b3f969062e70bccb47373fda28f18b455a2dcb1ef2de89f818",
-      "binarySha256": "6ddccdbb94b4fb5de537ea2f649142a4fca306826711729fd099ef42cbb94d42",
+      "name": "concord-v0.1.1.3-x86_64-pc-windows-msvc.zip",
+      "sha256": "3618d6bbd71a27e94e6a42f20c8380a73c7e1ebf645b842fb8c2bbeb53881394",
+      "binarySha256": "f1f4bdc92fa0b06cf4cd639998fe8493a400c2288c431529c981d642d58d674b",
       "library": "concord_tsnet.dll",
-      "librarySha256": "a82de56ebbd6b6b472512cb0499bb926767f79905cdb6b8741279e96236483cf"
+      "librarySha256": "13df93547666c1c79bfbfe99de8ff1e75d9a5d297f96eb54e9a8720d293c7296"
     },
     "linux-arm64": {
       "source": "desktop",
-      "name": "concord-v0.1.0.3-aarch64-unknown-linux-gnu.tar.gz",
-      "sha256": "d5aab8e885bdf9f95c4e0caec12a5f7a9188221cbcefe1bcb4018a37c2a7251c",
-      "binarySha256": "b0262ae8cb566a271b1ba92932c41fe6aed8799af6a22471bd5d47bb41a922a6",
+      "name": "concord-v0.1.1.3-aarch64-unknown-linux-gnu.tar.gz",
+      "sha256": "7af21d566a705929b4e764288dcf3e52af14a5df19b38899d77230e7579c5fec",
+      "binarySha256": "68c0c905060d3ecab303d8a3766e3943fb374873e6f6f5607a98e0e6d923e1a4",
       "library": "libconcord_tsnet.so",
-      "librarySha256": "5118e76808da8cdd6cd68a376b74ca9bb2c9beeb32438f4d5a57d7271837e44e"
+      "librarySha256": "bc4e94312f0b41911a34f6f2e7679f2f79c2778266c3d525237f917c64d9e428"
     },
     "linux-x64": {
       "source": "desktop",
-      "name": "concord-v0.1.0.3-x86_64-unknown-linux-gnu.tar.gz",
-      "sha256": "7f0e898767ec126d40bb673b23f9c1225bf58aee891c6afd843331f87bbb0d20",
-      "binarySha256": "37e26a3c11c7ab8f7a0696561b5fca315f954bd4b8595209df9173caf75c740b",
+      "name": "concord-v0.1.1.3-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "2715bc68651ac544b02f5d8c10c9fc4aeac22cd1a024a0367e26f8e483614811",
+      "binarySha256": "99494c8e2e63b7ffae1751477dd5ea1575e3290777be8824089998cd4cac9369",
       "library": "libconcord_tsnet.so",
-      "librarySha256": "8e8f0886da73a82b17e53d7f9d5a9143daa3c46d955341bc49296917e6c78606"
+      "librarySha256": "67ac73785f30c662ad1309f70f88d77d709e7708d70058eaa95abaf118c17d0c"
     }
   }
 }

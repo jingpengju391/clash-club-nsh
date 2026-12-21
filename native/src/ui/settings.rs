@@ -220,7 +220,7 @@ fn maintenance(s: State) -> View {
         ),
         (
             "释放内存",
-            "内核将重置出站会话并尝试释放空闲内存，现有连接可能中断。",
+            "内核将尝试回收空闲内存，保留正在使用的出站会话。",
             ReleaseMemory,
         ),
         (
@@ -460,6 +460,42 @@ fn join(v: &Value, key: &str) -> String {
         .join(", ")
 }
 
+fn tun_routes(s: State) -> View {
+    if os() != nsh_core::platform::Os::Linux {
+        return nested(s, "tun", "auto-route", "自动路由", "由 Concord 维护路由表");
+    }
+    let route = move || {
+        s.config()
+            .is_some_and(|c| c.control["tun"]["auto-route"] == true)
+    };
+    let redirect = move || {
+        s.config()
+            .is_some_and(|c| c.control["tun"]["auto-redirect"] == true)
+    };
+    view()
+        .gap_2()
+        .child(setting(
+            "自动路由",
+            "关闭时同时关闭自动重定向",
+            toggle("自动路由", route, move || {
+                let tun = if route() {
+                    json!({"auto-route":false,"auto-redirect":false})
+                } else {
+                    json!({"auto-route":true})
+                };
+                s.change(Change::Set(json!({"tun":tun})))
+            }),
+        ))
+        .child(setting(
+            "自动重定向",
+            "通过 nftables 或 iptables 重定向 TCP 流量，需要开启自动路由",
+            toggle("自动重定向", redirect, move || {
+                s.change(Change::Set(json!({"tun":{"auto-redirect":!redirect()}})))
+            })
+            .disabled(move || !route() && !redirect()),
+        ))
+}
+
 fn tun(s: State) -> View {
     let c = s.config().unwrap();
     let cfg = &c.control["tun"];
@@ -472,7 +508,7 @@ fn tun(s: State) -> View {
             .child(setting("拥塞控制","跟随配置时沿用订阅或内核默认值",row().flex_wrap().children(["","cubic","reno","bbr"].map(|cc|chip(if cc.is_empty(){"跟随配置"}else{cc},
                 move||s.config().is_some_and(|c|string(&c.control["tun"],"congestion-controller")==cc),
                 move||s.change(Change::Set(json!({"tun":{"congestion-controller":(!cc.is_empty()).then_some(cc)}}))))))))
-            .child(nested(s,"tun","auto-route","自动路由","由 Concord 维护路由表"))
+            .child(tun_routes(s))
             .child(nested(s,"tun","auto-detect-interface","自动检测出口","跟随默认网络接口")))
         .child(section("接口配置")
             .child(row().child(field("设备名","设备名",device,false).flex_1()).child(field("MTU","1500",mtu,false).flex_1()))
@@ -658,6 +694,7 @@ fn dns(s: State) -> View {
                         nameservers,
                         false,
                     ))
+                    .child(secondary("保存后替换上游列表。如需同时使用系统 DNS，请在列表中加入 system://。"))
                     .child(row().child(primary_button("保存上游 DNS", move || {
                         s.change(Change::Set(
                             json!({"dns":{"nameserver":csv(&nameservers.get_untracked())}}),

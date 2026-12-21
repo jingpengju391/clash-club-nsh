@@ -3077,6 +3077,58 @@ fn mesh_unknown_presence_keeps_ping_and_exit_confirmation_available() -> Result<
 }
 
 #[test]
+fn automatic_tcp_redirect_requires_linux_and_auto_route() -> Result<(), String> {
+    use nsh_core::{Checked, platform::Os};
+    #[component]
+    fn TunFixture() -> impl IntoElement {
+        let s = running_state();
+        let (client, mut actions) = crate::engine::service::Client::capture();
+        s.client.replace(Some(client));
+        s.goto(Page::Tun);
+        let task = spawn(async move {
+            while let Some((action, ticket)) = actions.recv().await {
+                if let Action::Change(Change::Set(patch)) = action {
+                    let mut status = s.status.get_untracked().unwrap();
+                    let control = &mut Arc::make_mut(&mut status.config).control;
+                    crate::config::compile::merge(control, patch, false).unwrap();
+                    status.revision += 1;
+                    s.receive(Event::Ready(status));
+                    if let Some(ticket) = ticket {
+                        s.receive(Event::Completed(ticket, Ok(())));
+                    }
+                }
+            }
+        });
+        cleanup(move || task.cancel());
+        crate::window(s)
+    }
+    let route = "label:自动路由";
+    let redirect = "label:自动重定向";
+    for os in [Os::MacOs, Os::Windows, Os::Linux] {
+        let mut app = fixture_on(Root::of::<TunFixture>(), os, 1120., 900.);
+        app.wait_for(route)?;
+        if os != Os::Linux {
+            assert!(!app.shows(redirect));
+            continue;
+        }
+        app.press(redirect)?;
+        assert_eq!(
+            app.screen().accessibility_state(redirect)?.checked,
+            Some(Checked::True)
+        );
+        app.press(route)?;
+        assert_eq!(
+            app.screen().accessibility_state(redirect)?.checked,
+            Some(Checked::False)
+        );
+        assert!(!app.screen().enabled(redirect)?);
+        app.press(route)?;
+        assert!(app.screen().enabled(redirect)?);
+    }
+    Ok(())
+}
+
+#[test]
 fn mesh_enabling_requires_local_confirmation() -> Result<(), String> {
     let mut app = fixture(1120., 900.);
     app.wait_for("停止内核")?;
@@ -3093,6 +3145,8 @@ fn mesh_enabling_requires_local_confirmation() -> Result<(), String> {
         "前置代理",
         "接受子网路由",
         "使用出口节点时允许访问局域网",
+        "TCP 端口",
+        "UDP 端口",
         "控制服务器",
         "认证密钥",
     ] {
@@ -3390,6 +3444,8 @@ fn mesh_can_edit_device_credentials_and_filter_profile_targets() -> Result<(), S
     app.wait_for("Tailscale 设置")?;
     for (field, value, expected) in [
         ("设备名称", "work-laptop", "work-laptop"),
+        ("TCP 端口", "8080,443,8080", "443, 8080"),
+        ("UDP 端口", "5353", "5353"),
         (
             "控制服务器",
             "https://local.invalid",
