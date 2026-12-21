@@ -5,7 +5,7 @@ defineTheme({
   id: 'example.system',
   name: '系统原生',
   author: 'Clash Club',
-  version: '1.4.0',
+  version: '1.4.1',
   systemAccent: true,
   windowBackdrop: 'window',
   fullBleed: true,
@@ -102,16 +102,16 @@ defineTheme({
             )
           ),
           ui.stack(
-            { gap: 6, padding: 4 },
+            { gap: 8, padding: 4 },
             ui.row(
               { align: 'center', gap: 6 },
               ui.value('profile', 'ink', 12, true),
               ui.spacer(),
               ui.value('core', 'muted', 11, false)
             ),
+            ui.slot('commands'),
             ui.row(
               { align: 'center', gap: 4 },
-              ui.slot('commands'),
               ui.slot('themes'),
               ui.slot('pin'),
               ui.spacer(),

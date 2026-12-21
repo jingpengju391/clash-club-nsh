@@ -175,6 +175,7 @@ pub(super) struct Service {
     delay: Option<JoinHandle<()>>,
     preview_job: Option<JoinHandle<()>>,
     preview_cache: Arc<tokio::sync::Mutex<Option<preview::WarmPreview>>>,
+    last_inspected_theme: Option<(String, PathBuf)>,
     geo: Option<GeoJob>,
     tool: Option<super::tools::Job>,
     http_test: Option<super::mitm::capture::Recorder>,
@@ -281,6 +282,7 @@ impl Service {
             delay: None,
             preview_job: None,
             preview_cache: Arc::new(tokio::sync::Mutex::new(None)),
+            last_inspected_theme: None,
             geo: None,
             tool: None,
             http_test: None,
@@ -1964,13 +1966,52 @@ impl Service {
                 ))
                 .await;
             }
+            ExportThemeSkill(path) => {
+                crate::themes::export_skill(&path)?;
+                self.emit(Event::Notice(
+                    "AI 主题开发 Skill 已保存，可直接提供给 AI 编写主题。".into(),
+                ))
+                .await;
+            }
             InspectTheme(path) => {
-                let plugin = tokio::task::spawn_blocking(move || crate::themes::inspect(&path))
+                let target = path.clone();
+                let plugin = tokio::task::spawn_blocking(move || crate::themes::inspect(&target))
                     .await
                     .context("主题预览任务中断")??;
+                self.last_inspected_theme = Some((plugin.id.clone(), path));
                 self.emit(Event::ThemePreview(Arc::new(plugin))).await;
             }
+            ReloadTheme => {
+                let store = crate::themes::Store::load(&self.ws.root)?;
+                let path = store
+                    .source_of(&store.active)
+                    .cloned()
+                    .or_else(|| {
+                        self.last_inspected_theme
+                            .as_ref()
+                            .filter(|(id, _)| *id == store.active)
+                            .map(|(_, p)| p.clone())
+                    })
+                    .context("当前主题未关联本地 .js 文件，请先点击「导入 JS 插件」")?;
+                let target = path.clone();
+                let plugin = tokio::task::spawn_blocking(move || crate::themes::inspect(&target))
+                    .await
+                    .context("主题热重载任务中断")??;
+                let updated = Arc::new(store.select(&plugin).with_source(&plugin.id, path));
+                updated.save(&self.ws.root)?;
+                self.emit(Event::Themes(updated)).await;
+                self.emit(Event::Notice(format!("已热重载「{}」", plugin.name)))
+                    .await;
+            }
             SaveThemes(store) => {
+                let store = if let Some((id, path)) = &self.last_inspected_theme
+                    && store.active == *id
+                    && store.source_of(id).is_none()
+                {
+                    Arc::new(store.with_source(id, path.clone()))
+                } else {
+                    store
+                };
                 store.save(&self.ws.root)?;
                 self.emit(Event::Themes(store)).await;
             }

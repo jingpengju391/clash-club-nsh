@@ -88,6 +88,17 @@ fn bundled_sunset() -> Option<&'static Plugin> {
         .map(|(_, plugin)| plugin)
 }
 
+pub(crate) const SKILL_DOC: &str = include_str!("../../themes/SKILL.md");
+
+pub(crate) fn export_skill(path: &Path) -> Result<()> {
+    ensure!(
+        path.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("md")),
+        "请使用 .md 扩展名保存 AI 主题 Skill"
+    );
+    atomic_write(path, SKILL_DOC.as_bytes())
+}
+
 pub(crate) fn export_example(example: Example, path: &Path) -> Result<()> {
     ensure!(
         path.extension()
@@ -495,6 +506,8 @@ pub struct Store {
     classic_color: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     preferences: BTreeMap<String, Preferences>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    sources: BTreeMap<String, std::path::PathBuf>,
 }
 
 impl Store {
@@ -562,10 +575,21 @@ impl Store {
         next
     }
 
+    pub(crate) fn with_source(&self, id: &str, path: std::path::PathBuf) -> Self {
+        let mut next = self.clone();
+        next.sources.insert(id.to_owned(), path);
+        next
+    }
+
+    pub(crate) fn source_of(&self, id: &str) -> Option<&std::path::PathBuf> {
+        self.sources.get(id)
+    }
+
     pub(crate) fn remove(&self, id: &str) -> Self {
         let mut next = self.clone();
         next.plugins.retain(|p| p.id != id);
         next.preferences.remove(id);
+        next.sources.remove(id);
         if next.active == id {
             next.active = next.classic_color.clone().unwrap_or_default();
         }
@@ -610,13 +634,18 @@ impl Store {
                 && matches!(plugin.author.as_str(), "Clash Party 示例" | "Clash Club")
             {
                 bundled_system().is_some_and(|current| {
-                    if plugin.version != current.version {
+                    if plugin.version != current.version || plugin.author != current.author {
                         plugin.clone_from(current);
                         true
                     } else {
                         false
                     }
                 })
+            } else if let Some((_, bundled)) = EXAMPLES.iter().find(|(_, b)| b.id == plugin.id)
+                && plugin.author == "Clash Party 示例"
+            {
+                plugin.author.clone_from(&bundled.author);
+                true
             } else {
                 plugin.upgrade_sunset()?
             };

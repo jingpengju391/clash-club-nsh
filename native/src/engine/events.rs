@@ -123,7 +123,9 @@ pub enum Change {
 #[derive(Clone)]
 pub enum Action {
     ExportThemeExample(crate::themes::Example, PathBuf),
+    ExportThemeSkill(PathBuf),
     InspectTheme(PathBuf),
+    ReloadTheme,
     SaveThemes(Arc<crate::themes::Store>),
     McpDecision(u64, bool),
     Start,

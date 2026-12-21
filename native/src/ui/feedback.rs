@@ -29,7 +29,11 @@ impl Intent {
     pub(super) fn from_action(s: State, action: &Action) -> Option<Self> {
         use Action as A;
         Some(match action {
-            A::ExportThemeExample(..) | A::InspectTheme(_) | A::SaveThemes(_) => Self::Theme,
+            A::ExportThemeExample(..)
+            | A::ExportThemeSkill(_)
+            | A::InspectTheme(_)
+            | A::ReloadTheme
+            | A::SaveThemes(_) => Self::Theme,
             A::Change(Change::Set(p)) if p["mode"].is_string() => {
                 Self::Mode(string(p, "mode").into())
             }

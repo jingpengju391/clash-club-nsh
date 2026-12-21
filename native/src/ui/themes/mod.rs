@@ -161,6 +161,27 @@ fn pending(s: State) -> bool {
     s.feedback.has(|i| matches!(i, feedback::Intent::Theme))
 }
 
+fn choose_skill_file(s: State) {
+    spawn(async move {
+        let filter = FileFilter::new("Markdown 文档", ["md"]);
+        let path = pick_save_path(
+            SaveDialog::new()
+                .title("保存 AI 主题开发 Skill")
+                .file_name("SKILL.md")
+                .filter(filter),
+        )
+        .await;
+        match path {
+            Ok(Some(path)) => {
+                s.notice.set(None);
+                s.send(Action::ExportThemeSkill(path));
+            }
+            Ok(None) => {}
+            Err(e) => s.error(e),
+        }
+    });
+}
+
 fn choose_file(s: State, export: Option<Example>) {
     spawn(async move {
         let filter = FileFilter::new("JavaScript 主题", ["js"]);
@@ -533,8 +554,20 @@ pub(super) fn page(s: State) -> View {
         .child(
             row()
                 .flex_wrap()
+                .gap(px(8.))
                 .child(settings::appearance(s))
                 .child(spacer())
+                .child(
+                    button("导出 AI Skill", move || choose_skill_file(s))
+                        .disabled(move || pending(s)),
+                )
+                .child(
+                    button("热重载", move || {
+                        s.notice.set(None);
+                        s.send(Action::ReloadTheme);
+                    })
+                    .disabled(move || pending(s)),
+                )
                 .child(
                     primary_button("导入 JS 插件", move || choose_file(s, None))
                         .disabled(move || pending(s)),
