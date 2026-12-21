@@ -133,7 +133,14 @@ pub(super) fn updatable(item: &Value) -> bool {
     item["type"] == "remote" && !item["pluginId"].is_string()
 }
 
-fn more_actions(s: State, kind: Kind, item: &Value, position: usize, c: &Catalog) -> View {
+fn more_actions(
+    s: State,
+    kind: Kind,
+    item: &Value,
+    position: usize,
+    c: &Catalog,
+    managed: &str,
+) -> View {
     let id = string(item, "id").to_owned();
     let name = string(item, "name").to_owned();
     let title = name.clone();
@@ -176,6 +183,17 @@ fn more_actions(s: State, kind: Kind, item: &Value, position: usize, c: &Catalog
                 profile: key.clone(),
                 global: false,
             })
+        }));
+    }
+    if kind == Kind::Override
+        && c.item(Kind::Profile, managed)
+            .is_ok_and(|p| p["ruleOverride"] != id)
+        && crate::config::rule_edits::bindable(item)
+    {
+        let pid = managed.to_owned();
+        let key = id.clone();
+        actions = actions.child(button("绑定订阅规则", move || {
+            bind_rules(s, pid.clone(), key.clone())
         }));
     }
     let len = c.items(kind).len();
@@ -293,104 +311,60 @@ fn entry(
         use crate::config::OverrideScope;
         let profile = c.item(Kind::Profile, managed).ok();
         let global = item["global"] == true;
+        let has_profile = profile.is_some();
         let attached = profile.is_some_and(|p| array(p, "override").iter().any(|v| v == &id));
-        if item["ruleOnly"] != true {
-            let scope = if global {
-                OverrideScope::Global
-            } else if attached {
-                OverrideScope::Subscription
-            } else {
-                OverrideScope::None
-            };
-            let mut scopes = row().gap(px(3.)).flex_wrap();
-            for (value, title) in [
-                (OverrideScope::None, "未应用"),
-                (
-                    OverrideScope::Subscription,
-                    if managed == c.current() {
-                        "当前订阅"
-                    } else {
-                        "所选订阅"
+        let key = id.clone();
+        actions = actions
+            .child(secondary("全局"))
+            .child(
+                toggle(
+                    "全局",
+                    move || global,
+                    move || {
+                        s.change(Change::OverrideScope {
+                            id: key.clone(),
+                            profile: String::new(),
+                            scope: if global {
+                                OverrideScope::None
+                            } else {
+                                OverrideScope::Global
+                            },
+                        });
                     },
-                ),
-                (OverrideScope::Global, "全局"),
-            ] {
+                )
+                .disabled(move || s.busy.get()),
+            )
+            .child({
                 let key = id.clone();
                 let pid = managed.to_owned();
-                scopes = scopes.child(
-                    chip(
-                        title,
-                        move || scope == value,
-                        move || {
-                            if scope != value {
-                                s.change(Change::OverrideScope {
-                                    id: key.clone(),
-                                    profile: pid.clone(),
-                                    scope: value,
-                                });
-                            }
-                        },
-                    )
-                    .disabled(profile.is_none() && value == OverrideScope::Subscription),
-                );
-            }
-            let effective = global
-                || c.item(Kind::Profile, c.current())
-                    .is_ok_and(|p| array(p, "override").iter().any(|v| v == &id));
-            actions =
-                actions.child(secondary("配置覆写")).child(scopes).child(
-                    secondary(if effective { "已生效" } else { "未应用" })
-                        .text_color(if effective { good() } else { muted() }),
-                );
-        }
-        let bindings: Vec<_> = c
-            .items(Kind::Profile)
-            .iter()
-            .filter(|p| p["ruleOverride"] == id)
-            .collect();
-        if !bindings.is_empty() || item["hasRules"] == true {
-            let names = bindings
+                button(
+                    if global || attached {
+                        "已应用"
+                    } else {
+                        "应用"
+                    },
+                    move || {
+                        s.change(Change::OverrideScope {
+                            id: key.clone(),
+                            profile: pid.clone(),
+                            scope: if attached {
+                                OverrideScope::None
+                            } else {
+                                OverrideScope::Subscription
+                            },
+                        });
+                    },
+                )
+                .disabled(move || global || !has_profile || s.busy.get())
+            });
+        if let Some(profile) = profile.filter(|p| p["ruleOverride"] == id).or_else(|| {
+            c.items(Kind::Profile)
                 .iter()
-                .map(|p| string(p, "name"))
-                .collect::<Vec<_>>()
-                .join("、");
-            let effective = bindings.iter().any(|p| p["id"] == c.current());
-            actions = actions
-                .child(secondary("规则绑定"))
-                .child(label(if names.is_empty() {
-                    "未绑定".into()
-                } else {
-                    names
-                }))
-                .child(
-                    secondary(if effective { "已生效" } else { "未应用" })
-                        .text_color(if effective { good() } else { muted() }),
-                );
-        }
-        if let Some(profile) = profile
-            .filter(|p| p["ruleOverride"] == id)
-            .or_else(|| bindings.first().copied())
-        {
+                .find(|p| p["ruleOverride"] == id)
+        }) {
             bound_editor = Some(string(profile, "id").to_owned());
         }
-        if profile.is_some_and(|p| p["ruleOverride"] != id)
-            && crate::config::rule_edits::bindable(item)
-        {
-            let pid = managed.to_owned();
-            let key = id.clone();
-            actions = actions.child(button("绑定订阅规则", move || {
-                bind_rules(s, pid.clone(), key.clone())
-            }));
-        }
-        if item["hasRules"] == true || bound_editor.is_some() {
-            let key = id.clone();
-            actions = actions.child(button("导出", move || {
-                let key = key.clone();
-                save_as(s, "override.yaml", move |path| {
-                    s.send(Action::ExportOverride(key, path))
-                });
-            }));
-        }
+        actions = actions.child(spacer());
     }
     let key = id.clone();
     actions = actions.child(if aggregate {
@@ -492,6 +466,7 @@ fn entry(
         Page::Profiles.path()
     };
     let more_key = id.clone();
+    let managed = managed.to_owned();
     let target = id.clone();
     let highlight = id.clone();
     let info = if kind == Kind::Profile {
@@ -550,7 +525,7 @@ fn entry(
                 else {
                     return view();
                 };
-                more_actions(s, kind, item, pos, &c)
+                more_actions(s, kind, item, pos, &c, &managed)
                     .pt(px(11.))
                     .border_t_1()
                     .border_color(border())
@@ -753,7 +728,7 @@ pub(super) fn library(s: State, kind: Kind) -> View {
                                 let count = c.items(kind).len();
                                 format!("共 {count} 份订阅")
                             } else {
-                                "先执行全局和订阅文件覆写，再应用全局规则和订阅规则。".to_owned()
+                                "覆写应用到所选订阅，开启全局时应用到所有订阅。".to_owned()
                             }
                         })
                     })

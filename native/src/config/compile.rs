@@ -423,14 +423,30 @@ impl Draft {
         self.compile_status(ws).map(|(cfg, _)| cfg)
     }
 
+    pub(super) fn active_overrides(&self, id: &str) -> Result<Vec<&str>> {
+        let c = &self.catalog;
+        let attached = if id.is_empty() || id == "default" {
+            &[][..]
+        } else {
+            array(c.item(Kind::Profile, id)?, "override")
+        };
+        let mut seen = HashSet::new();
+        Ok(c.items(Kind::Override)
+            .iter()
+            .filter(|i| i["global"] == true)
+            .map(|i| string(i, "id"))
+            .chain(attached.iter().filter_map(Value::as_str))
+            .filter(|ov| *ov != SMART && seen.insert(*ov))
+            .collect())
+    }
+
     pub(super) fn before_rules(&self, ws: &Workspace, id: &str) -> Result<(Value, bool)> {
         let c = &self.catalog;
         c.validate()?;
-        let (mut profile, attached) = if id.is_empty() || id == "default" {
-            (json!({"proxies":[],"proxy-groups":[],"rules":[]}), &[][..])
+        let mut profile = if id.is_empty() || id == "default" {
+            json!({"proxies":[],"proxy-groups":[],"rules":[]})
         } else {
-            let current = c.item(Kind::Profile, id)?;
-            (self.profile(ws, id)?, array(current, "override"))
+            self.profile(ws, id)?
         };
         let guard = c.app["disableDnsOverrideGuard"] != true
             && [
@@ -448,16 +464,7 @@ impl Draft {
                     _ => false,
                 }
             });
-        let mut seen = HashSet::new();
-        let global = c
-            .items(Kind::Override)
-            .iter()
-            .filter(|i| i["global"] == true)
-            .map(|i| string(i, "id"));
-        for ov in global.chain(attached.iter().filter_map(Value::as_str)) {
-            if !seen.insert(ov) || ov == SMART {
-                continue;
-            }
+        for ov in self.active_overrides(id)? {
             let item = c.item(Kind::Override, ov)?;
             let path = c.path(&Document::Override(ov.to_owned()))?;
             let source = self.file(ws, &path)?.context("覆写文件不存在")?;
@@ -481,6 +488,22 @@ impl Draft {
         Ok((profile, guard))
     }
 
+    pub(super) fn other_override_rules(&self, ws: &Workspace, id: &str) -> Result<Vec<Value>> {
+        let bound = super::rule_edits::binding(&self.catalog, id);
+        let mut edits = Vec::new();
+        for ov in self.active_overrides(id)? {
+            if ov == bound || self.catalog.item(Kind::Override, ov)?["ext"] == "js" {
+                continue;
+            }
+            let path = self.catalog.path(&Document::Override(ov.to_owned()))?;
+            let text = self.file(ws, &path)?.context("覆写文件不存在")?;
+            if let Some(edit) = parse(&text)?.get(super::rule_edits::OVERRIDE_KEY) {
+                edits.push(edit.clone());
+            }
+        }
+        Ok(edits)
+    }
+
     pub(crate) fn compile_status(&self, ws: &Workspace) -> Result<(Value, bool)> {
         let c = &self.catalog;
         let id = c.current();
@@ -488,15 +511,28 @@ impl Draft {
         let rule = if id.is_empty() { "default" } else { id };
         let mut rules = None;
         let global = self.file(ws, &c.path(&Document::GlobalRules)?)?;
-        let local = self.subscription_rule_source(ws, rule)?;
-        for text in [global, local].into_iter().flatten() {
+        let bound = super::rule_edits::binding(c, rule);
+        let local = if bound.is_empty() || self.active_overrides(rule)?.contains(&bound.as_str()) {
+            self.subscription_rule_source(ws, rule)?
+        } else {
+            None
+        };
+        let mut edits = Vec::new();
+        if let Some(text) = global {
+            edits.push(parse(&text)?);
+        }
+        edits.extend(self.other_override_rules(ws, rule)?);
+        if let Some(text) = local {
+            edits.push(parse(&text)?);
+        }
+        for edit in edits {
             let entries = rules.get_or_insert_with(|| {
                 take_list(&mut profile, "rules")
                     .into_iter()
                     .map(|r| (r, false))
                     .collect()
             });
-            apply_rules(entries, &parse(&text)?)?;
+            apply_rules(entries, &edit)?;
         }
         let mut explicit = vec![];
         if let Some(rules) = rules {

@@ -68,6 +68,24 @@ impl Draft {
     }
 
     pub(crate) fn migrate_subscription_rules(&mut self, ws: &Workspace) -> Result<()> {
+        // Previously a rule binding applied independently of the file's scope.
+        // Migrate those bindings once to the ordinary subscription application list.
+        if self.catalog.profiles["unifiedOverrideScope"] != true {
+            let bindings: Vec<_> = self
+                .catalog
+                .items(Kind::Profile)
+                .iter()
+                .filter_map(|p| {
+                    p["ruleOverride"]
+                        .as_str()
+                        .map(|id| (string(p, "id").to_owned(), id.to_owned()))
+                })
+                .collect();
+            for (profile, id) in bindings {
+                self.attach(&id, &profile, true)?;
+            }
+            self.catalog.profiles["unifiedOverrideScope"] = json!(true);
+        }
         let profiles: Vec<_> = self
             .catalog
             .items(Kind::Profile)
@@ -114,6 +132,12 @@ impl Draft {
             self.edit(&Document::Override(target.into()), text)?;
             target.to_owned()
         };
+        if previous != id {
+            if !previous.is_empty() {
+                self.attach(&previous, profile, false)?;
+            }
+            self.attach(&id, profile, true)?;
+        }
         self.catalog.item_mut(Kind::Profile, profile)?["ruleOverride"] = json!(id);
         self.edit(&Document::Rules(profile.into()), EMPTY.into())?;
         Ok(())
@@ -170,6 +194,12 @@ impl Draft {
             self.edit(&Document::Override(target.into()), yaml(&source)?)?;
             target.to_owned()
         };
+        if previous != id {
+            if !previous.is_empty() {
+                self.attach(&previous, profile, false)?;
+            }
+            self.attach(&id, profile, true)?;
+        }
         self.catalog.item_mut(Kind::Profile, profile)?["ruleOverride"] = json!(id);
         // The bound file is the single source for this subscription's rule edits.
         self.edit(&Document::Rules(profile.into()), EMPTY.into())?;
@@ -189,6 +219,7 @@ pub struct Book {
     pub groups: Vec<String>,
     pub sub_rules: Vec<String>,
     pub base: Vec<Arc<str>>,
+    pub other_overrides: Vec<Value>,
     pub preview_error: Option<String>,
 }
 
@@ -228,10 +259,16 @@ impl Book {
             groups: vec![],
             sub_rules: vec![],
             base: vec![],
+            other_overrides: vec![],
             preview_error: None,
         };
         // A broken subscription or file override should not lock users out of YAML.
-        match c.draft().before_rules(ws, &book.profile) {
+        match (|| -> Result<_> {
+            let draft = c.draft();
+            let result = draft.before_rules(ws, &book.profile)?;
+            book.other_overrides = draft.other_override_rules(ws, &book.profile)?;
+            Ok(result)
+        })() {
             Ok((cfg, _)) => {
                 if let Some(rules) = cfg["sub-rules"].as_object() {
                     book.sub_rules.extend(rules.keys().cloned());
@@ -284,6 +321,15 @@ impl Book {
             });
             let deleted = deletions(&edits);
             rows.retain(|r| !deleted.contains(&*r.raw));
+            for edit in &self.other_overrides {
+                compile::insert_rules(&mut rows, edit, |raw, _| Row {
+                    raw: raw.into(),
+                    origin: Origin::Base,
+                    deleted: false,
+                });
+                let deleted = deletions(edit);
+                rows.retain(|r| !deleted.contains(&*r.raw));
+            }
             edits = document(text).map_err(|e| anyhow::anyhow!("订阅规则：{e}"))?;
         }
         compile::insert_rules(&mut rows, &edits, |raw, append| Row {
@@ -490,7 +536,15 @@ mod tests {
         let item = d.catalog.item(Kind::Override, &id)?;
         assert_eq!(item["hasRules"], true);
         assert_eq!(item["ruleOnly"], false);
+        assert_eq!(d.compile(&ws)?["rules"][0], "DOMAIN,local,TAILSCALE");
+        d.override_scope(&id, &a, OverrideScope::None)?;
+        assert_eq!(d.compile(&ws)?["rules"][0], "MATCH,DIRECT");
+        assert_ne!(
+            d.before_rules(&ws, &a)?.0["tun"]["route-exclude-address"],
+            json!(["192.168.9.0/24"])
+        );
         d.override_scope(&id, &a, OverrideScope::Subscription)?;
+        assert_eq!(d.compile(&ws)?["rules"][0], "DOMAIN,local,TAILSCALE");
         assert_eq!(
             d.before_rules(&ws, &a)?.0["tun"]["route-exclude-address"],
             json!(["192.168.9.0/24"])
@@ -500,11 +554,15 @@ mod tests {
             json!(["192.168.9.0/24"])
         );
         d.override_scope(&id, &b, OverrideScope::Global)?;
+        d.catalog.profiles["current"] = json!(b);
+        assert_eq!(d.compile(&ws)?["rules"][0], "DOMAIN,local,TAILSCALE");
         assert_eq!(
             d.before_rules(&ws, &b)?.0["tun"]["route-exclude-address"],
             json!(["192.168.9.0/24"])
         );
         d.override_scope(&id, &b, OverrideScope::None)?;
+        assert_eq!(d.compile(&ws)?["rules"][0], "MATCH,DIRECT");
+        d.catalog.profiles["current"] = json!(a);
         assert_eq!(
             d.before_rules(&ws, &a)?.0["tun"]["route-exclude-address"],
             json!(["192.168.9.0/24"])
@@ -570,6 +628,16 @@ mod tests {
         );
 
         let mut d = migrated.draft();
+        d.override_scope(&id, &a, crate::config::OverrideScope::None)?;
+        d.save_indices(&migrated)?;
+        ws.stage(&d.changes)?.commit()?;
+        let disabled = Catalog::load_for_service(&ws)?;
+        assert_eq!(binding(&disabled, &a), id);
+        assert_eq!(
+            disabled.draft().compile(&ws)?["rules"],
+            json!(["MATCH,DIRECT"])
+        );
+        let mut d = disabled.draft();
         d.save_subscription_rules(&ws, &b, Some(rules.into()), None)?;
         let new = binding(&d.catalog, &b);
         assert!(!new.is_empty());
@@ -619,7 +687,7 @@ mod tests {
         assert_eq!(binding(&d.catalog, &a), ov);
 
         d.catalog.profiles["current"] = json!(b);
-        assert_ne!(d.compile(&ws)?["rules"], expected);
+        assert_eq!(d.compile(&ws)?["rules"], expected);
         d.save_subscription_rules(&ws, &b, None, Some(ov.clone()))?;
         assert_eq!(d.compile(&ws)?["rules"], expected);
         // New edits on either subscription are visible on the other bound subscription.

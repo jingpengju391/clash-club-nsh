@@ -1885,6 +1885,7 @@ fn connection_rule_edits_prepend_selected_match_to_scope() -> Result<(), String>
                                 local: local.clone(),
                                 binding: String::new(),
                                 override_sources: Default::default(),
+                                other_overrides: vec![],
                                 base: vec!["MATCH,DIRECT".into()],
                                 nodes: vec![],
                                 groups: vec!["Video".into()],
@@ -3617,6 +3618,17 @@ fn RuleEditsFixture() -> impl IntoElement {
     let task = spawn(async move {
         while let Some((action, ticket)) = actions.recv().await {
             match action {
+                Action::Change(Change::OverrideScope { id, profile, scope }) => {
+                    let mut status = s.status.get_untracked().unwrap();
+                    let mut draft = status.config.draft();
+                    draft.override_scope(&id, &profile, scope).unwrap();
+                    status.config = Arc::new(draft.catalog);
+                    status.revision += 1;
+                    s.receive(Event::Ready(status));
+                    if let Some(ticket) = ticket {
+                        s.receive(Event::Completed(ticket, Ok(())));
+                    }
+                }
                 Action::RuleOverrides { profile, global } => {
                     let c = s.config().unwrap();
                     let name = string(c.item(Kind::Profile, &profile).unwrap(), "name").to_owned();
@@ -3629,6 +3641,7 @@ fn RuleEditsFixture() -> impl IntoElement {
                             local: "{}".into(),
                             binding: String::new(),
                             override_sources: Default::default(),
+                            other_overrides: vec![],
                             base: vec!["DOMAIN,base.example,DIRECT".into(), "MATCH,DIRECT".into()],
                             nodes: vec!["Example node".into()],
                             groups: vec!["Video".into()],
@@ -3668,6 +3681,30 @@ fn RuleEditsFixture() -> impl IntoElement {
 }
 
 #[test]
+fn override_application_and_global_switch_share_one_scope() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<RuleEditsFixture>(),
+        nsh_core::platform::Os::MacOs,
+        892.,
+        600.,
+    );
+    app.wait_for("label:应用")?;
+    app.press("label:应用")?;
+    app.wait_for("label:已应用")?;
+    app.press("role:switch[全局]")?;
+    app.wait_for("text:已开启")?;
+    app.wait_for("label:已应用")?;
+    assert!(!app.screen().enabled("label:已应用")?);
+    app.press("role:switch[全局]")?;
+    app.wait_for("text:已关闭")?;
+    app.wait_for("label:已应用")?;
+    assert!(app.screen().enabled("label:已应用")?);
+    app.press("label:已应用")?;
+    app.wait_for("label:应用")?;
+    Ok(())
+}
+
+#[test]
 fn rule_edits_manage_another_profile_and_both_scopes() -> Result<(), String> {
     let mut app = fixture_on(
         Root::of::<RuleEditsFixture>(),
@@ -3679,8 +3716,9 @@ fn rule_edits_manage_another_profile_and_both_scopes() -> Result<(), String> {
     app.press("label:管理订阅")?;
     app.wait_for("text:Travel")?;
     app.press("text:Travel")?;
-    app.wait_for("label:所选订阅")?;
+    app.wait_for("label:应用")?;
     app.wait_for("text:添加规则时自动创建覆写")?;
+    app.press("label:更多操作 Custom")?;
     app.wait_for("label:绑定订阅规则")?;
     app.press("label:全局规则")?;
     app.wait_for("role:dialog[规则覆写]")?;

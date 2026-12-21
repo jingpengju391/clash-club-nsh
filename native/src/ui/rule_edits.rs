@@ -892,7 +892,7 @@ pub(super) fn panel(s: State, book: Arc<Book>, global: bool) -> View {
             } else if editor.book.get().profile == "default" {
                 "仅在未选择订阅时生效，排在全局规则之后。"
             } else if !editor.binding.with(String::is_empty) {
-                "规则由绑定同一覆写的订阅共享。列表包含全局规则，切换绑定将在保存后生效。"
+                "同一覆写可应用到多个订阅。列表包含全局规则，应用范围可在覆写列表调整。"
             } else {
                 "首次保存时自动创建覆写。列表已包含全局规则，保存时会一并提交两个范围的修改。"
             }
