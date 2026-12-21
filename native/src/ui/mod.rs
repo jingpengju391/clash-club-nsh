@@ -138,20 +138,19 @@ impl Page {
 
 pub(crate) fn tray(s: State) {
     let icon = logo(true);
+    let speed_text = computed(move || {
+        if s.tray_speed.get() && s.running() {
+            let v = s.speed.get();
+            Some(format!(" ↓ {}  ↑ {}", rate(v.down), rate(v.up)))
+        } else {
+            None
+        }
+    });
     effect(move || {
         let running = s.running();
         let proxy = s.switch_on(Page::Proxy);
         let tun = s.switch_on(Page::Tun);
-        let speed = if s.tray_speed.get() && running {
-            let v = s.speed.get();
-            Some(TrayTitleRun::new(format!(
-                " ↓ {}  ↑ {}",
-                rate(v.down),
-                rate(v.up)
-            )))
-        } else {
-            None
-        };
+        let speed = speed_text.get().map(TrayTitleRun::new);
         let show = move || s.show();
         let mut entries = vec![
             MenuItem::new("打开 Clash Club").on_select(show),

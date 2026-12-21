@@ -462,7 +462,7 @@ impl Service {
     async fn core_signal(
         &mut self,
         signal: Signal,
-        last: &mut Option<tokio::time::Instant>,
+        last: &mut Option<(tokio::time::Instant, u8)>,
     ) -> Result<()> {
         let process = self.process.as_mut().context("内核已停止")?;
         match signal {
@@ -575,6 +575,8 @@ impl Service {
     }
 
     pub async fn status(&mut self) {
+        #[cfg(target_os = "macos")]
+        super::network::set_background_active(self.process.is_some() || self.proxy.is_some());
         self.record_state();
         self.emit(self.portrait_event()).await;
         let mut config = self.catalog.clone();
@@ -929,7 +931,10 @@ impl Service {
 
     // Only the child wait branch reaches here. Intentional stops take the child
     // out first, and a failed startup never installs it in self.process.
-    async fn unexpected_exit(&mut self, last: &mut Option<tokio::time::Instant>) -> Result<()> {
+    async fn unexpected_exit(
+        &mut self,
+        last: &mut Option<(tokio::time::Instant, u8)>,
+    ) -> Result<()> {
         let restore_proxy = self.proxy.is_some();
         self.live = None;
         self.process.take();
@@ -942,12 +947,17 @@ impl Service {
                 self.catalog.app["autoStartCore"] == true,
                 "内核意外退出，请检查配置或端口占用后重启"
             );
-            ensure!(
-                last.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)),
-                "内核在一分钟内多次退出，已暂停自动重启。请检查配置。"
-            );
-            *last = Some(tokio::time::Instant::now());
         }
+        let max_restarts = if cfg!(target_os = "macos") { 3 } else { 1 };
+        let (start, count) = match *last {
+            Some((t, n)) if t.elapsed() < Duration::from_secs(60) => (t, n),
+            _ => (tokio::time::Instant::now(), 0),
+        };
+        ensure!(
+            count < max_restarts,
+            "内核在一分钟内多次退出，已暂停自动重启。请检查配置。"
+        );
+        *last = Some((start, count + 1));
         let mut recovery = self.start_without_proxy().await;
         if cfg!(target_os = "macos") && recovery.is_err() {
             tokio::time::sleep(Duration::from_millis(750)).await;
@@ -1119,6 +1129,8 @@ impl Service {
     }
 
     async fn stop(&mut self) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        super::network::set_background_active(false);
         self.cancel_tool().await;
         let job = self.geo.take();
         self.cancel_geo(job).await;
@@ -1521,21 +1533,33 @@ impl Service {
     #[cfg(target_os = "macos")]
     async fn reconnect_proxy(&mut self) -> Result<()> {
         let lease = self.proxy.clone().context("系统代理未开启")?;
-        let result = match self.verify_proxy_listener().await {
-            Ok(()) => self.with_proxy_views(lease.apply(&self.catalog)).await,
-            Err(error) => Err(error),
-        };
-        if let Err(error) = result {
-            // Do not advertise an unconfirmed lease. Keep its PAC server live
-            // for a later cleanup attempt if the daemon is still unavailable.
-            self.pending_proxy = self.proxy.take();
-            self.status().await;
-            self.release()
-                .await
-                .context("网络服务已断开，无法确认系统代理状态，请检查系统网络设置")?;
-            return Err(error.context("网络服务已断开，系统代理未能恢复，请重新开启"));
+        let mut result = Err(anyhow::anyhow!("网络服务已断开"));
+        for wait in [0, 300, 700] {
+            if wait != 0 {
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+            }
+            if self.process.is_none() {
+                break;
+            }
+            result = match self.verify_proxy_listener().await {
+                Ok(()) => self.with_proxy_views(lease.apply(&self.catalog)).await,
+                Err(error) => Err(error),
+            };
+            if result.is_ok() {
+                return Ok(());
+            }
         }
-        Ok(())
+        let Err(error) = result else {
+            return Ok(());
+        };
+        // Do not advertise an unconfirmed lease. Keep its PAC server live
+        // for a later cleanup attempt if the daemon is still unavailable.
+        self.pending_proxy = self.proxy.take();
+        self.status().await;
+        self.release()
+            .await
+            .context("网络服务已断开，无法确认系统代理状态，请检查系统网络设置")?;
+        Err(error.context("网络服务已断开，系统代理未能恢复，请重新开启"))
     }
 
     #[cfg(target_os = "macos")]

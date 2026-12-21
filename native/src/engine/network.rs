@@ -16,6 +16,8 @@ unsafe extern "C" {
     fn ClubNetworkRequest(json: *const c_char, fd: *mut c_int) -> *mut c_char;
     #[cfg(not(test))]
     fn ClubNetworkSetDisconnectHandler(handler: extern "C" fn());
+    #[cfg(not(test))]
+    fn ClubKeepBackgroundActive(active: bool);
 }
 
 static LOST: AtomicBool = AtomicBool::new(false);
@@ -41,6 +43,16 @@ pub(super) fn primary_interface() -> Option<String> {
 
 pub(super) fn disconnected() -> bool {
     LOST.swap(false, Ordering::AcqRel)
+}
+
+pub(super) fn set_background_active(active: bool) {
+    #[cfg(not(test))]
+    // SAFETY: manages a process-wide NSProcessInfo activity token on a serial queue.
+    unsafe {
+        ClubKeepBackgroundActive(active);
+    }
+    #[cfg(test)]
+    let _ = active;
 }
 
 pub(super) fn authorized() -> bool {

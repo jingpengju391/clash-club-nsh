@@ -138,3 +138,24 @@ char *ClubNetworkRequest(const char *json, int *outFD) {
         return response ?: errorText(@"无法连接已签名的 Clash Club 网络服务，请检查系统设置中的后台项目授权");
     }
 }
+
+void ClubKeepBackgroundActive(bool active) {
+    @autoreleasepool {
+        static dispatch_queue_t activityQueue;
+        static id<NSObject> activity = nil;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            activityQueue = dispatch_queue_create(CLUB_NETWORK ".activity", DISPATCH_QUEUE_SERIAL);
+        });
+        dispatch_sync(activityQueue, ^{
+            if (active && !activity) {
+                activity = [[NSProcessInfo processInfo]
+                    beginActivityWithOptions:(NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical)
+                    reason:@"Proxy core or system proxy active"];
+            } else if (!active && activity) {
+                [[NSProcessInfo processInfo] endActivity:activity];
+                activity = nil;
+            }
+        });
+    }
+}
