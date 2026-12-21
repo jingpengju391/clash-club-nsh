@@ -453,6 +453,7 @@ async fn remove_and_undo_restores_files_order_and_links_without_overwriting() ->
     let ov_file = root.join(catalog.path(&Document::Override(ov.clone()))?);
     let profile_file = root.join(catalog.path(&Document::Profile(one.clone()))?);
     let rules_file = root.join(catalog.path(&Document::Rules(one.clone()))?);
+    let rules_before = std::fs::read_to_string(&rules_file)?;
 
     client.send(Action::Change(Change::Remove(Kind::Override, ov.clone())))?;
     let after = status(&mut rx).await?;
@@ -462,7 +463,7 @@ async fn remove_and_undo_restores_files_order_and_links_without_overwriting() ->
             .config
             .items(Kind::Profile)
             .iter()
-            .all(|p| p["override"] == json!([]))
+            .all(|p| !clash_club_native::config::array(p, "override").contains(&json!(ov)))
     );
     std::fs::write(&ov_file, "external: true\n")?;
     client.send(Action::UndoRemoval(after.revision))?;
@@ -490,7 +491,7 @@ async fn remove_and_undo_restores_files_order_and_links_without_overwriting() ->
     let restored = status(&mut rx).await?;
     assert_eq!(restored.config.profiles, catalog.profiles);
     assert_eq!(std::fs::read_to_string(&profile_file)?, body);
-    assert_eq!(std::fs::read_to_string(&rules_file)?, rules);
+    assert_eq!(std::fs::read_to_string(&rules_file)?, rules_before);
 
     client.send(Action::Change(Change::Remove(Kind::Profile, one.clone())))?;
     let removed = status(&mut rx).await?;

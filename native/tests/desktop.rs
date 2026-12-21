@@ -73,11 +73,11 @@ fn theme_shop(app: &mut Headless) -> Result<(), String> {
     app.press("更新并使用")?;
     app.wait_for_gone("返回商店", Duration::from_secs(2))?;
     app.press("label:主题商店")?;
-    app.wait_for("Clash Party 示例 · v1.1.0")?;
+    app.wait_for("Clash Club · v1.1.0")?;
     fs::write(&plugin, source.replace("apiVersion: 1", "apiVersion: 3")).unwrap();
     app.press("导入 JS 插件")?;
     app.wait_for("仅支持主题 API 版本 1")?;
-    assert!(app.shows("Clash Party 示例 · v1.1.0"));
+    assert!(app.shows("Clash Club · v1.1.0"));
     fs::remove_file(plugin).unwrap();
     Ok(())
 }
@@ -87,7 +87,7 @@ fn restored_theme(app: &mut Headless) -> Result<(), String> {
     app.wait_for("当前订阅")?;
     app.wait_for("控制内核")?;
     app.press("label:主题商店")?;
-    app.wait_for("Clash Party 示例 · v1.1.0")?;
+    app.wait_for("Clash Club · v1.1.0")?;
     app.press("label:预览主题 经典")?;
     app.press("label:应用设置")?;
     app.press("label:前往主题设置")?;
@@ -448,12 +448,13 @@ fn native_desktop() -> Result<(), String> {
     app.press("role:dialog[规则覆写] >> label:订阅规则")?;
     app.wait_for("text:global.invalid")?;
     app.type_text("label:匹配内容", "local.invalid")?;
-    app.press("label:代理节点")?;
+    app.press("label:代理目标")?;
     app.press("text:REJECT")?;
     app.press("label:添加前置规则")?;
     app.wait_for("text:local.invalid")?;
     app.press_key("mod+s")?;
     app.wait_for_gone("role:dialog", Duration::from_secs(2))?;
+    app.press("添加覆写")?;
     app.press("添加 WireGuard")?;
     app.wait_for("上传二维码")?;
     app.wait_for("粘贴图片或文本")?;
