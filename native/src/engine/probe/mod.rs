@@ -216,14 +216,26 @@ pub(super) struct Worker {
     id: u64,
     queue: Option<mpsc::UnboundedSender<(Target, Option<Lookup>)>>,
     tasks: JoinSet<()>,
+    #[cfg(target_os = "macos")]
+    last_path: Option<std::time::Instant>,
     #[cfg(not(target_os = "macos"))]
     last_path: Option<(std::time::Instant, [Option<IpAddr>; 2])>,
 }
 
 impl Worker {
     #[cfg(target_os = "macos")]
-    pub fn network_changed(&self) -> bool {
-        super::network::path_changed()
+    pub fn network_changed(&mut self) -> bool {
+        if !super::network::path_changed() {
+            return false;
+        }
+        if self
+            .last_path
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
+        {
+            return false;
+        }
+        self.last_path = Some(std::time::Instant::now());
+        true
     }
 
     #[cfg(not(target_os = "macos"))]

@@ -76,15 +76,20 @@ const TUN_DEVICE: &str = if cfg!(target_os = "macos") {
 } else {
     "Concord"
 };
+const TUN_MTU: u16 = if cfg!(target_os = "macos") {
+    9000
+} else {
+    1500
+};
 
 fn control_defaults() -> Value {
     json!({
         "mode":"rule","ipv6":true,"mixed-port":7890,"socks-port":7891,"port":7892,"redir-port":0,
-        "tproxy-port":0,"allow-lan":false,"bind-address":"*","unified-delay":true,"tcp-concurrent":false,
+        "tproxy-port":0,"allow-lan":false,"bind-address":"*","unified-delay":true,"tcp-concurrent":true,
         "log-level":"info","find-process-mode":"strict","profile":{"store-selected":true,"store-fake-ip":true},
         "tun":{"enable":false,"stack":"mixed","auto-route":true,"auto-detect-interface":true,
            "auto-redirect":false,"device":TUN_DEVICE,
-           "dns-hijack":["any:53"],"route-exclude-address":[],"mtu":1500},
+           "dns-hijack":["any:53"],"route-exclude-address":[],"mtu":TUN_MTU},
         "dns":{"enable":true,"ipv6":false,"enhanced-mode":"fake-ip","fake-ip-range":"198.18.0.1/16",
           "fake-ip-filter":["*","+.lan","+.local","time.*.com","ntp.*.com","+.market.xiaomi.com"],
           "default-nameserver":["tls://223.5.5.5"],"nameserver":["https://doh.pub/dns-query","https://dns.alidns.com/dns-query"],
@@ -172,11 +177,9 @@ impl Catalog {
             if let Some(text) = ws.read(name)? {
                 let v = parse(&text).with_context(|| format!("无法读取 {name}"))?;
                 // Older Smart users inherited automatic group conversion. New
-                // installations keep the subscription's original groups.
+                // installations and Concord users keep the subscription's original groups.
                 if name == "config.yaml"
-                    && (v["core"] == core::ID
-                        || v["core"] == "mihomo-smart"
-                        || v["enableSmartCore"] == true)
+                    && (v["core"] == "mihomo-smart" || v["enableSmartCore"] == true)
                 {
                     d["enableSmartOverride"] = json!(true);
                 }

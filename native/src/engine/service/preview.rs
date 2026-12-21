@@ -51,7 +51,11 @@ fn candidate(mut profile: Value) -> Result<(Value, Vec<ProfileNode>, bool)> {
 
 // Inherit trusted delay and resolver settings from the user's control document
 // without opening inbound ports, TUN, or fake-ip.
-fn preview_runtime_config(mut config: Value, control: &Value) -> Value {
+fn preview_runtime_config(
+    mut config: Value,
+    control: &Value,
+    bypass_interface: Option<&str>,
+) -> Value {
     for key in ["unified-delay", "tcp-concurrent", "ipv6"] {
         if let Some(flag) = control[key].as_bool() {
             config[key] = json!(flag);
@@ -61,6 +65,10 @@ fn preview_runtime_config(mut config: Value, control: &Value) -> Value {
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
+    {
+        config["interface-name"] = json!(iface);
+    } else if control["tun"]["enable"] == true
+        && let Some(iface) = bypass_interface.map(str::trim).filter(|s| !s.is_empty())
     {
         config["interface-name"] = json!(iface);
     }
@@ -164,7 +172,14 @@ impl Service {
             self.emit(Event::ProfileNodes(serial, nodes, partial)).await;
             return;
         }
-        let runtime_config = preview_runtime_config(config, &self.catalog.control);
+        #[cfg(all(target_os = "macos", not(test)))]
+        let bypass_interface = (self.catalog.control["tun"]["enable"] == true)
+            .then(crate::engine::network::primary_interface)
+            .flatten();
+        #[cfg(not(all(target_os = "macos", not(test))))]
+        let bypass_interface: Option<String> = None;
+        let runtime_config =
+            preview_runtime_config(config, &self.catalog.control, bypass_interface.as_deref());
         let live_rpc = (id == self.catalog.current())
             .then_some(self.process.as_ref())
             .flatten()
@@ -268,7 +283,7 @@ mod tests {
                 "nameserver": ["https://doh.pub/dns-query"]
             }
         });
-        let cfg = preview_runtime_config(base.clone(), &control);
+        let cfg = preview_runtime_config(base.clone(), &control, Some("en1"));
         assert_eq!(cfg["unified-delay"], true);
         assert_eq!(cfg["tcp-concurrent"], true);
         assert_eq!(cfg["ipv6"], false);
@@ -285,12 +300,18 @@ mod tests {
             json!(["https://doh.pub/dns-query"])
         );
 
+        let tun_bypass =
+            preview_runtime_config(base.clone(), &json!({"tun": {"enable": true}}), Some("en0"));
+        assert_eq!(tun_bypass["interface-name"], "en0");
+
         let disabled_dns = preview_runtime_config(
             base,
             &json!({"unified-delay": false, "dns": {"enable": false}}),
+            Some("en0"),
         );
         assert_eq!(disabled_dns["unified-delay"], false);
         assert!(disabled_dns.get("dns").is_none());
+        assert!(disabled_dns.get("interface-name").is_none());
         Ok(())
     }
 

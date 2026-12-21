@@ -1,8 +1,33 @@
 #import "Network.h"
 #include <stdatomic.h>
 #import <Network/Network.h>
+#import <SystemConfiguration/SystemConfiguration.h>
+
+static NSString *physicalPathSignature(nw_path_t path) {
+    nw_path_status_t status = nw_path_get_status(path);
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    [parts addObject:[NSString stringWithFormat:@"s=%d", (int)status]];
+    nw_path_enumerate_interfaces(path, ^bool(nw_interface_t iface) {
+        if (nw_interface_get_type(iface) == nw_interface_type_loopback) return true;
+        const char *name = nw_interface_get_name(iface);
+        if (!name || strncmp(name, "utun", 4) == 0) return true;
+        [parts addObject:[NSString stringWithFormat:@"i=%u:%s", nw_interface_get_index(iface), name]];
+        return true;
+    });
+    nw_path_enumerate_gateways(path, ^bool(nw_endpoint_t gw) {
+        const char *desc = nw_endpoint_copy_address_string(gw);
+        if (desc) {
+            [parts addObject:[NSString stringWithFormat:@"g=%s", desc]];
+            free((void *)desc);
+        }
+        return true;
+    });
+    return [parts componentsJoinedByString:@"|"];
+}
 
 // Keep observing while the dashboard is hidden, without running any probes.
+// Ignore utun/DNS churn and no-op callbacks; only signal when the physical
+// network path or gateway actually changes to a new satisfied state.
 bool ClubNetworkPathChanged(void) {
     static nw_path_monitor_t monitor;
     static dispatch_once_t once;
@@ -10,15 +35,37 @@ bool ClubNetworkPathChanged(void) {
     dispatch_once(&once, ^{
         monitor = nw_path_monitor_create();
         nw_path_monitor_set_queue(monitor, dispatch_queue_create(CLUB_NETWORK ".path", NULL));
-        __block bool initialized = false;
+        __block NSString *lastSatisfied = nil;
         nw_path_monitor_set_update_handler(monitor, ^(nw_path_t path) {
-            (void)path;
-            if (initialized) atomic_store(&changed, true);
-            initialized = true;
+            if (nw_path_get_status(path) != nw_path_status_satisfied) return;
+            NSString *sig = physicalPathSignature(path);
+            if (lastSatisfied && ![lastSatisfied isEqualToString:sig]) {
+                atomic_store(&changed, true);
+            }
+            lastSatisfied = sig;
         });
         nw_path_monitor_start(monitor);
     });
     return atomic_exchange(&changed, false);
+}
+
+char *ClubPrimaryInterface(void) {
+    @autoreleasepool {
+        SCDynamicStoreRef store = SCDynamicStoreCreate(NULL, CFSTR("ClubNetworkPrimary"), NULL, NULL);
+        if (!store) return NULL;
+        NSString *iface = nil;
+        for (NSString *key in @[@"State:/Network/Global/IPv4", @"State:/Network/Global/IPv6"]) {
+            NSDictionary *info = CFBridgingRelease(SCDynamicStoreCopyValue(store, (__bridge CFStringRef)key));
+            NSString *candidate = info[@"PrimaryInterface"];
+            if ([candidate isKindOfClass:NSString.class] && candidate.length &&
+                ![candidate hasPrefix:@"utun"] && ![candidate hasPrefix:@"lo"]) {
+                iface = candidate;
+                break;
+            }
+        }
+        CFRelease(store);
+        return iface ? strdup(iface.UTF8String) : NULL;
+    }
 }
 
 static xpc_connection_t channel;

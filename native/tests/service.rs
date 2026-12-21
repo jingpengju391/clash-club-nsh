@@ -46,10 +46,11 @@ fn smart_group_conversion_preserves_existing_preferences() -> Result<()> {
     assert_eq!(fresh.app["enableSmartOverride"], false);
     for (settings, expected) in [
         ("appTheme: dark", false),
-        ("core: concord", true),
+        ("core: concord", false),
         ("core: mihomo-smart", true),
         ("core: mihomo\nenableSmartCore: true", true),
         ("core: concord\nenableSmartOverride: false", false),
+        ("core: concord\nenableSmartOverride: true", true),
     ] {
         std::fs::write(dir.path().join("config.yaml"), settings)?;
         let loaded = Catalog::load(&ws)?;

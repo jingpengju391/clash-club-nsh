@@ -8,6 +8,8 @@ use std::{
 
 unsafe extern "C" {
     fn ClubNetworkPathChanged() -> bool;
+    #[cfg(not(test))]
+    fn ClubPrimaryInterface() -> *mut c_char;
     fn ClubNetworkStatus(install: bool, interactive: bool) -> c_int;
     fn ClubProxyRead() -> *mut c_char;
     #[cfg(not(test))]
@@ -21,6 +23,20 @@ static LOST: AtomicBool = AtomicBool::new(false);
 pub(super) fn path_changed() -> bool {
     // SAFETY: the process-wide monitor returns an atomic flag by value.
     unsafe { ClubNetworkPathChanged() }
+}
+
+#[cfg(not(test))]
+pub(super) fn primary_interface() -> Option<String> {
+    // SAFETY: returns NULL or a caller-owned strdup allocation.
+    unsafe {
+        let ptr = ClubPrimaryInterface();
+        if ptr.is_null() {
+            return None;
+        }
+        let value = CStr::from_ptr(ptr).to_str().ok().map(str::to_owned);
+        libc::free(ptr.cast());
+        value.filter(|s| !s.is_empty())
+    }
 }
 
 pub(super) fn disconnected() -> bool {
