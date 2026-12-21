@@ -525,7 +525,7 @@ pub(super) fn slot(s: State, name: Slot, options: Option<&ServiceLayout>) -> Vie
         Slot::Title => {
             view().child(heading(move || s.themes.title(s.page.get())).text_size(px(19.)))
         }
-        Slot::Commands => commands::trigger(s),
+        Slot::Commands => commands::trigger(s).w_full().min_w(px(0.)),
         Slot::Themes => icon_button(
             Page::Themes.title(),
             Page::Themes.path(),

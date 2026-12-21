@@ -5,7 +5,7 @@ defineTheme({
   id: 'example.system',
   name: '系统原生',
   author: 'Clash Club',
-  version: '1.4.1',
+  version: '1.4.2',
   systemAccent: true,
   windowBackdrop: 'window',
   fullBleed: true,
@@ -102,21 +102,10 @@ defineTheme({
             )
           ),
           ui.stack(
-            { gap: 8, padding: 4 },
-            ui.row(
-              { align: 'center', gap: 6 },
-              ui.value('profile', 'ink', 12, true),
-              ui.spacer(),
-              ui.value('core', 'muted', 11, false)
-            ),
+            { gap: 8, padding: 2 },
+            ui.slot('subscription'),
             ui.slot('commands'),
-            ui.row(
-              { align: 'center', gap: 4 },
-              ui.slot('themes'),
-              ui.slot('pin'),
-              ui.spacer(),
-              ui.slot('power')
-            )
+            ui.row({ align: 'center', gap: 4 }, ui.slot('themes'), ui.slot('pin'), ui.spacer())
           ),
           ui.nav('settings', 'sidebar', nav)
         )
@@ -155,7 +144,7 @@ defineTheme({
       ui.stack(
         { gap: 10, padding: 8 },
         ui.text('内核已就绪', 'ink', 18, true),
-        ui.text('点击左下角「启动内核」开始代理，或先前往代理组预设节点', 'muted', 13),
+        ui.text('请先在系统托盘或内核设置中启动内核，或先前往代理组预设节点', 'muted', 13),
         ui.row({ gap: 8 }, ui.nav('proxies', 'button'), ui.nav('core', 'button'))
       ),
       ui.stack(
