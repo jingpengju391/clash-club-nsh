@@ -2327,6 +2327,8 @@ fn theme_preview_cycles_through_layouts_and_colors() -> Result<(), String> {
     app.press("label:上一个主题")?;
     app.wait_for("正在预览 · 经典橙")?;
     app.press("label:上一个主题")?;
+    app.wait_for("流量趋势")?;
+    app.press("label:上一个主题")?;
     app.wait_for("↓  下载速率")?;
     app.press("label:上一个主题")?;
     app.wait_for("↓  实时下载")?;

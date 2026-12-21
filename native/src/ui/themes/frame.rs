@@ -160,7 +160,9 @@ pub(in crate::ui) fn workspace(s: State) -> Option<View> {
                 .child(
                     row()
                         .gap(px(0.))
-                        .size_full()
+                        .w_full()
+                        .flex_1()
+                        .min_h(px(0.))
                         .items_stretch()
                         .child(sidebar)
                         .child(main),
