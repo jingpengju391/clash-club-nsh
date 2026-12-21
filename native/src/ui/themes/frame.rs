@@ -17,6 +17,7 @@ pub(in crate::ui) fn workspace(s: State) -> Option<View> {
     // The app keeps its own drag region, command palette, and escape
     // route back to the store even if a plugin mis-sizes its body.
     let has_split = frames.wide.sidebar.is_some() || frames.compact.sidebar.is_some();
+    let hide_top = frames.wide.top_bar == Some(false);
     let top_backdrop = frames.wide.top_backdrop;
     let top_glass = frames.wide.top_glass;
     let top_border = frames.wide.top_border.unwrap_or(true);
@@ -129,12 +130,30 @@ pub(in crate::ui) fn workspace(s: State) -> Option<View> {
                         .window_drag(true),
                 )
         });
-        let main = view()
-            .flex_1()
-            .min_w(px(0.))
-            .h_full()
-            .child(top)
-            .child(body);
+        let main = if hide_top {
+            view()
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .relative()
+                .child(body)
+                .child(
+                    view()
+                        .absolute()
+                        .top(px(0.))
+                        .left(px(0.))
+                        .right(px(0.))
+                        .h(px(28.))
+                        .window_drag(true),
+                )
+        } else {
+            view()
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .child(top)
+                .child(body)
+        };
         return Some(
             view()
                 .size_full()
@@ -507,6 +526,12 @@ pub(super) fn slot(s: State, name: Slot, options: Option<&ServiceLayout>) -> Vie
             view().child(heading(move || s.themes.title(s.page.get())).text_size(px(19.)))
         }
         Slot::Commands => commands::trigger(s),
+        Slot::Themes => icon_button(
+            Page::Themes.title(),
+            Page::Themes.path(),
+            accent(),
+            move || s.goto(Page::Themes),
+        ),
         Slot::Pin => pin(s),
         Slot::Sidebar => sidebar::rail_view(s),
         Slot::Profile => overview::profile(s),

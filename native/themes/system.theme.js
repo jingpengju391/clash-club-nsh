@@ -1,13 +1,14 @@
 /* global defineTheme */
-// macOS 液态玻璃主题：全窗通透材质、全高毛玻璃侧边栏、边缘状态引导与 Liquid Glass Bento 卡片。
+// macOS 液态玻璃主题：无顶栏全高通透设计、左下角集中控制区、边缘状态引导与 Liquid Glass Bento 卡片。
 defineTheme({
   apiVersion: 1,
   id: 'example.system',
   name: '系统原生',
   author: 'Clash Club',
-  version: '1.3.0',
+  version: '1.3.1',
   systemAccent: true,
   windowBackdrop: 'window',
+  fullBleed: true,
   chart: 'wave',
   cssVars: {
     theme: { radius: '12px' },
@@ -58,11 +59,14 @@ defineTheme({
           ...primaryPages.map((p) => ui.nav(p, 'icon', nav)),
           ...toolPages.map((p) => ui.nav(p, 'icon', nav)),
           ui.spacer(),
+          ui.slot('commands'),
+          ui.slot('themes'),
+          ui.slot('pin'),
           ui.nav('settings', 'icon', nav)
         )
       : ui.stack(
           {
-            width: 210,
+            width: 216,
             backdrop: 'sidebar',
             backdropBlending: 'behindWindow',
             padding: 12,
@@ -79,13 +83,27 @@ defineTheme({
           ui.stack({ height: 10 }, ui.spacer()),
           ...toolPages.map((p) => ui.nav(p, 'sidebar', nav)),
           ui.spacer(),
-          ui.row({ padding: 6 }, ui.value('core', 'muted', 11, false)),
+          ui.stack(
+            { gap: 6, padding: 4 },
+            ui.row(
+              { align: 'center', gap: 6 },
+              ui.value('profile', 'ink', 12, true),
+              ui.spacer(),
+              ui.value('core', 'muted', 11, false)
+            ),
+            ui.row(
+              { align: 'center', gap: 4 },
+              ui.slot('commands'),
+              ui.slot('themes'),
+              ui.slot('pin'),
+              ui.spacer(),
+              ui.slot('power')
+            )
+          ),
           ui.nav('settings', 'sidebar', nav)
         )
     return {
-      top: [ui.value('profile', 'ink', 15, true), ui.spacer(), ui.slot('power')],
-      topBgAlpha: 0,
-      topBorder: false,
+      topBar: false,
       sidebar,
       body: ui.stack({ grow: true }, ui.page())
     }
@@ -112,14 +130,14 @@ defineTheme({
     const liveChart = ui.stack(
       { gap: 10 },
       ui.row({ gap: 20 }, ui.counter('upload'), ui.counter('download')),
-      ui.chart('wave', compact ? 110 : 156)
+      ui.chart('wave', compact ? 110 : 152)
     )
     const stoppedGuide = ui.when(
       'configured',
       ui.stack(
         { gap: 10, padding: 8 },
         ui.text('内核已就绪', 'ink', 18, true),
-        ui.text('点击右上角「启动内核」开始代理，或先前往代理组预设节点', 'muted', 13),
+        ui.text('点击左下角「启动内核」开始代理，或先前往代理组预设节点', 'muted', 13),
         ui.row({ gap: 8 }, ui.nav('proxies', 'button'), ui.nav('core', 'button'))
       ),
       ui.stack(
@@ -142,19 +160,22 @@ defineTheme({
       ? [chartCard, switchCard]
       : [ui.row({ gap: 12, align: 'stretch' }, chartCard, switchCard)]
     return [
-      kpis,
-      ...middle,
-      ui.card(glassCard, ui.slot('exit')),
-      ui.card(
-        glassCard,
-        ui.slot('services', {
-          items: ['github', 'chatgpt', 'claude', 'gemini', 'youtube', 'netflix'],
-          limit: compact ? 4 : 6,
-          columns: compact ? 2 : 3,
-          showIp: !compact,
-          showRegion: true,
-          gap: 10
-        })
+      ui.stack(
+        { padding: 20, gap: 12 },
+        kpis,
+        ...middle,
+        ui.card(glassCard, ui.slot('exit')),
+        ui.card(
+          glassCard,
+          ui.slot('services', {
+            items: ['github', 'chatgpt', 'claude', 'gemini', 'youtube', 'netflix'],
+            limit: compact ? 4 : 6,
+            columns: compact ? 2 : 3,
+            showIp: !compact,
+            showRegion: true,
+            gap: 10
+          })
+        )
       )
     ]
   }

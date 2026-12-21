@@ -100,6 +100,7 @@ type ThemeSlot =
   | 'exit'
   | 'services'
   | 'quota'
+  | 'themes'
 type ThemeService =
   | 'chatgpt'
   | 'claude'
@@ -293,6 +294,7 @@ declare function defineTheme(plugin: {
     topGlass?: ThemeGlassStyle
     topBgAlpha?: number
     topBorder?: boolean
+    topBar?: boolean
     body: ThemeWidget
     pages?: Partial<Record<Exclude<ThemePage, 'themes'>, ThemeWidget>>
   }

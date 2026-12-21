@@ -141,6 +141,8 @@ pub struct Frame {
     pub top_bg_alpha: Option<f32>,
     #[serde(default, rename = "topBorder", skip_serializing_if = "Option::is_none")]
     pub top_border: Option<bool>,
+    #[serde(default, rename = "topBar", skip_serializing_if = "Option::is_none")]
+    pub top_bar: Option<bool>,
     pub body: Widget,
     #[serde(default)]
     pub pages: BTreeMap<Page, Widget>,
@@ -351,6 +353,7 @@ pub enum Slot {
     Exit,
     Services,
     Quota,
+    Themes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
