@@ -464,7 +464,11 @@ impl Draft {
             if item["ext"] == "js" {
                 profile = run_script(&source, Some(&profile))?
             } else {
-                let patch = parse(&source)?;
+                let mut patch = parse(&source)?;
+                patch
+                    .as_object_mut()
+                    .unwrap()
+                    .shift_remove(super::rule_edits::OVERRIDE_KEY);
                 // A replacement list must not inherit the previous layer's system DNS.
                 if patch["dns"].get("nameserver").is_some()
                     && let Some(dns) = profile.get_mut("dns").and_then(Value::as_object_mut)
@@ -483,16 +487,16 @@ impl Draft {
         let (mut profile, guard) = self.before_rules(ws, id)?;
         let rule = if id.is_empty() { "default" } else { id };
         let mut rules = None;
-        for doc in [Document::GlobalRules, Document::Rules(rule.into())] {
-            if let Some(text) = self.file(ws, &c.path(&doc)?)? {
-                let entries = rules.get_or_insert_with(|| {
-                    take_list(&mut profile, "rules")
-                        .into_iter()
-                        .map(|r| (r, false))
-                        .collect()
-                });
-                apply_rules(entries, &parse(&text)?)?;
-            }
+        let global = self.file(ws, &c.path(&Document::GlobalRules)?)?;
+        let local = self.subscription_rule_source(ws, rule)?;
+        for text in [global, local].into_iter().flatten() {
+            let entries = rules.get_or_insert_with(|| {
+                take_list(&mut profile, "rules")
+                    .into_iter()
+                    .map(|r| (r, false))
+                    .collect()
+            });
+            apply_rules(entries, &parse(&text)?)?;
         }
         let mut explicit = vec![];
         if let Some(rules) = rules {

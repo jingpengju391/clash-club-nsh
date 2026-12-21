@@ -212,6 +212,7 @@ pub(super) fn connection_panel(
                 profile: book.profile.clone(),
                 global: global.then(|| text.clone()),
                 local: (!global).then_some(text),
+                binding: None,
             })
         })();
         match result {
@@ -292,6 +293,7 @@ struct Editor {
     code: Signal<bool>,
     global_text: Signal<String>,
     local_text: Signal<String>,
+    binding: Signal<String>,
     sheet: Signal<Sheet>,
     search: Signal<String>,
     category: Signal<String>,
@@ -368,6 +370,9 @@ impl Editor {
         let local = self
             .local_text
             .with_untracked(|v| (v != &book.local).then(|| v.clone()));
+        let binding = self
+            .binding
+            .with_untracked(|v| (v != &book.binding).then(|| v.clone()));
         for (scope, text) in [(true, &global), (false, &local)] {
             if let Some(text) = text
                 && let Err(e) = document(text)
@@ -377,7 +382,7 @@ impl Editor {
                 return;
             }
         }
-        if global.is_none() && local.is_none() {
+        if global.is_none() && local.is_none() && binding.is_none() {
             self.state.close();
             return;
         }
@@ -386,6 +391,7 @@ impl Editor {
             profile: book.profile.clone(),
             global,
             local,
+            binding,
         });
     }
 
@@ -699,6 +705,7 @@ pub(super) fn panel(s: State, book: Arc<Book>, global: bool) -> View {
         code: signal(error.is_some()),
         global_text: signal(book.global.clone()),
         local_text: signal(book.local.clone()),
+        binding: signal(book.binding.clone()),
         sheet: signal(preview.unwrap_or_default()),
         search: signal(String::new()),
         category: signal("DIRECT".to_owned()),
@@ -740,11 +747,41 @@ pub(super) fn panel(s: State, book: Arc<Book>, global: bool) -> View {
     let src = signal(false);
     let body = view().flex_1().min_h(px(0.)).gap_2()
         .child(bar)
+        .child(when(
+            move || !editor.global.get() && editor.book.get().profile != "default",
+            move || row().gap_2().child(secondary("规则保存位置"))
+                .child(picker(
+                    "绑定覆写",
+                    move || {
+                        let mut choices = vec![
+                            SelectItem::new("@local", "订阅独立规则"),
+                            SelectItem::new(crate::config::rule_edits::NEW_OVERRIDE, "新建覆写"),
+                        ];
+                        if let Some(c) = s.config() {
+                            choices.extend(c.items(Kind::Override).iter()
+                                .filter(|item| crate::config::rule_edits::bindable(item))
+                                .map(|item| SelectItem::new(
+                                    string(item, "id").to_owned(),
+                                    string(item, "name").to_owned(),
+                                )));
+                        }
+                        choices
+                    },
+                    move || {
+                        let id = editor.binding.get();
+                        if id.is_empty() { "@local".into() } else { id }
+                    },
+                    move |id| editor.binding.set(if id == "@local" { String::new() } else { id }),
+                ).flex_1())
+                .child(secondary("保存后规则随 YAML 覆写共享")),
+        ))
         .child(secondary(move || {
             if editor.global.get() {
                 "应用到所有订阅。以所选订阅预览，建议使用内置策略或各订阅同名的代理组。"
             } else if editor.book.get().profile == "default" {
                 "仅在未选择订阅时生效，排在全局规则之后。"
+            } else if !editor.binding.with(String::is_empty) {
+                "规则由绑定同一覆写的订阅共享。列表包含全局规则，切换绑定将在保存后生效。"
             } else {
                 "仅应用到所选订阅。列表已包含全局规则，保存时会一并提交两个范围的修改。"
             }
@@ -770,6 +807,9 @@ pub(super) fn panel(s: State, book: Arc<Book>, global: bool) -> View {
                 let book = editor.book.get();
                 let global = editor.global_text.with(|v| v != &book.global);
                 let local = editor.local_text.with(|v| v != &book.local);
+                if editor.binding.with(|v| v != &book.binding) {
+                    return "规则绑定已修改";
+                }
                 match (global, local) {
                     (true, true) => "两处修改将一起保存",
                     (true, false) => "全局规则已修改",

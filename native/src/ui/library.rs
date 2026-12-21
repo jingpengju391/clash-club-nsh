@@ -281,6 +281,15 @@ fn entry(
             move || s.change(Change::Global(key.clone(), !global)),
         ));
         if let Ok(profile) = c.item(Kind::Profile, managed) {
+            if profile["ruleOverride"] == id {
+                let pid = managed.to_owned();
+                actions = actions.child(button("已绑定订阅规则", move || {
+                    s.send(Action::RuleOverrides {
+                        profile: pid.clone(),
+                        global: false,
+                    });
+                }));
+            }
             let key = id.clone();
             let pid = managed.to_owned();
             let attached = array(profile, "override").iter().any(|v| v == &id);

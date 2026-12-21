@@ -1910,6 +1910,7 @@ impl Service {
                 profile,
                 global,
                 local,
+                binding,
             } => {
                 ensure!(
                     self.revision == revision,
@@ -1917,15 +1918,17 @@ impl Service {
                 );
                 reload = global.is_some()
                     || profile == d.catalog.current()
-                    || (profile == "default" && !d.catalog.has_profile());
+                    || (profile == "default" && !d.catalog.has_profile())
+                    || binding.is_some()
+                    || !crate::config::rule_edits::binding(&d.catalog, &profile).is_empty();
                 if let Some(text) = global {
                     d.edit(&Document::GlobalRules, text)?;
                 }
-                if let Some(text) = local {
+                if local.is_some() || binding.is_some() {
                     if profile != "default" {
                         d.catalog.item(Kind::Profile, &profile)?;
                     }
-                    d.edit(&Document::Rules(profile), text)?;
+                    d.save_subscription_rules(&self.ws, &profile, local, binding)?;
                 }
             }
             Change::Write(editor) => {
@@ -1933,7 +1936,11 @@ impl Service {
                     self.revision == editor.revision,
                     "编辑期间配置发生变化，请重新打开并核对"
                 );
-                d.edit(&editor.document, editor.text)?;
+                if let Document::Rules(profile) = &editor.document {
+                    d.save_subscription_rules(&self.ws, profile, Some(editor.text), None)?;
+                } else {
+                    d.edit(&editor.document, editor.text)?;
+                }
             }
             Change::WireGuard {
                 fields,
@@ -2444,6 +2451,7 @@ mod tests {
             revision,
             global: Some("prepend: ['DOMAIN,global,DIRECT']".into()),
             local: Some(local.into()),
+            binding: None,
         };
         assert!(service.change(update("append: 42")).await.is_err());
         assert!(

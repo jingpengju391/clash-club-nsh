@@ -288,6 +288,15 @@ impl Catalog {
         {
             aggregate::validate(self, &aggregate::sources(item)?)?;
         }
+        for item in self.items(Kind::Profile) {
+            if let Some(id) = item.get("ruleOverride") {
+                let id = id.as_str().context("规则覆写绑定格式有误")?;
+                ensure!(
+                    rule_edits::bindable(self.item(Kind::Override, id)?),
+                    "请选择本地 YAML 覆写"
+                );
+            }
+        }
         if !self.current().is_empty() && self.current() != "default" {
             self.item(Kind::Profile, self.current())
                 .context("当前订阅不存在")?;
@@ -391,7 +400,8 @@ impl Catalog {
             Document::Profile(id) if aggregate::is_aggregate(self.item(Kind::Profile, id)?) => {
                 yaml(&self.draft().profile(ws, id)?)
             }
-            Document::Rules(_) | Document::GlobalRules => Ok(ws
+            Document::Rules(id) => self.draft().subscription_rule_text(ws, id),
+            Document::GlobalRules => Ok(ws
                 .read(&self.path(doc)?)?
                 .unwrap_or_else(|| "prepend: []\nappend: []\ndelete: []\n".into())),
             _ => ws.read(&self.path(doc)?)?.context("未找到配置文件"),
@@ -457,6 +467,10 @@ impl Draft {
                 self.catalog.item_mut(Kind::Profile, id)?["updated"] = json!(now());
             }
             Document::Override(id) => {
+                if let Some(rules) = v.get(rule_edits::OVERRIDE_KEY) {
+                    ensure!(rules.is_object(), "rule-overrides 应为映射");
+                    compile::validate_rules(rules)?;
+                }
                 self.catalog.item_mut(Kind::Override, id)?["updated"] = json!(now())
             }
             Document::Rules(_) | Document::GlobalRules => compile::validate_rules(&v)?,
@@ -504,6 +518,9 @@ impl Draft {
             }
             Kind::Override => {
                 for item in self.catalog.items_mut(Kind::Profile) {
+                    if item["ruleOverride"] == id {
+                        item.as_object_mut().unwrap().shift_remove("ruleOverride");
+                    }
                     if let Some(ids) = item.get_mut("override").and_then(Value::as_array_mut) {
                         ids.retain(|v| v != id)
                     }

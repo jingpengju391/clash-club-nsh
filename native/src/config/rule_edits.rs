@@ -1,5 +1,5 @@
 //! Rule overrides are deltas. Keep source rows out of both editable documents.
-use super::{Catalog, Document, Kind, array, compile, local, parse, string, yaml};
+use super::{Catalog, Document, Draft, Kind, array, compile, local, parse, string, yaml};
 use crate::storage::Workspace;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -7,6 +7,125 @@ use std::{collections::HashSet, sync::Arc};
 
 // The dot can't occur in a profile ID. "default" is the legacy no-profile scope.
 pub(super) const GLOBAL_PATH: &str = "rules/global.rules.yaml";
+pub(super) const OVERRIDE_KEY: &str = "rule-overrides";
+pub const NEW_OVERRIDE: &str = "@new";
+const EMPTY: &str = "prepend: []\nappend: []\ndelete: []\n";
+
+pub fn binding(c: &Catalog, profile: &str) -> String {
+    c.item(Kind::Profile, profile)
+        .map(|item| string(item, "ruleOverride").to_owned())
+        .unwrap_or_default()
+}
+
+pub fn bindable(item: &Value) -> bool {
+    item["type"] == "local" && item["ext"] != "js"
+}
+
+fn override_source(d: &Draft, ws: &Workspace, id: &str) -> Result<Value> {
+    let item = d.catalog.item(Kind::Override, id)?;
+    ensure!(bindable(item), "请选择本地 YAML 覆写");
+    let path = d.catalog.path(&Document::Override(id.into()))?;
+    parse(&d.file(ws, &path)?.context("覆写文件不存在")?)
+}
+
+fn embedded(source: &Value) -> Result<Value> {
+    let rules = source
+        .get(OVERRIDE_KEY)
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    ensure!(rules.is_object(), "rule-overrides 应为映射");
+    compile::validate_rules(&rules)?;
+    Ok(rules)
+}
+
+fn empty_edits(edits: &Value) -> bool {
+    edits.as_object().is_some_and(|fields| {
+        fields.iter().all(|(key, value)| {
+            matches!(key.as_str(), "prepend" | "append" | "delete")
+                && value.as_array().is_some_and(Vec::is_empty)
+        })
+    })
+}
+
+impl Draft {
+    pub(super) fn subscription_rule_source(
+        &self,
+        ws: &Workspace,
+        profile: &str,
+    ) -> Result<Option<String>> {
+        let bound = binding(&self.catalog, profile);
+        if bound.is_empty() {
+            let path = self.catalog.path(&Document::Rules(profile.into()))?;
+            return self.file(ws, &path);
+        }
+        yaml(&embedded(&override_source(self, ws, &bound)?)?).map(Some)
+    }
+
+    pub(super) fn subscription_rule_text(&self, ws: &Workspace, profile: &str) -> Result<String> {
+        Ok(self
+            .subscription_rule_source(ws, profile)?
+            .unwrap_or_else(|| EMPTY.into()))
+    }
+
+    pub(crate) fn save_subscription_rules(
+        &mut self,
+        ws: &Workspace,
+        profile: &str,
+        text: Option<String>,
+        destination: Option<String>,
+    ) -> Result<()> {
+        let previous = binding(&self.catalog, profile);
+        let target = destination.as_deref().unwrap_or(&previous);
+        let text = match text {
+            Some(text) => text,
+            None => self.subscription_rule_text(ws, profile)?,
+        };
+        let edits = document(&text)?;
+        if target.is_empty() {
+            self.edit(&Document::Rules(profile.into()), text)?;
+            if !previous.is_empty() {
+                self.catalog
+                    .item_mut(Kind::Profile, profile)?
+                    .as_object_mut()
+                    .unwrap()
+                    .shift_remove("ruleOverride");
+            }
+            return Ok(());
+        }
+
+        let id = if target == NEW_OVERRIDE {
+            let name = format!(
+                "{} 规则",
+                string(self.catalog.item(Kind::Profile, profile)?, "name")
+            );
+            let name: String = name.chars().take(160).collect();
+            self.add(
+                Kind::Override,
+                json!({"name":name,"type":"local","ext":"yaml"}),
+                yaml(&json!({(OVERRIDE_KEY): edits}))?,
+            )?
+        } else {
+            let mut source = override_source(self, ws, target)?;
+            let existing = embedded(&source)?;
+            let edits = if target != previous && !empty_edits(&existing) {
+                ensure!(
+                    empty_edits(&edits) || edits == existing,
+                    "目标覆写已有规则，请先清空订阅规则或选择其他覆写"
+                );
+                existing
+            } else {
+                edits
+            };
+            source[OVERRIDE_KEY] = edits;
+            self.edit(&Document::Override(target.into()), yaml(&source)?)?;
+            target.to_owned()
+        };
+        self.catalog.item_mut(Kind::Profile, profile)?["ruleOverride"] = json!(id);
+        // The bound file is the single source for this subscription's rule edits.
+        self.edit(&Document::Rules(profile.into()), EMPTY.into())?;
+        Ok(())
+    }
+}
 
 pub struct Book {
     pub profile: String,
@@ -14,6 +133,7 @@ pub struct Book {
     pub revision: u64,
     pub global: String,
     pub local: String,
+    pub binding: String,
     pub nodes: Vec<String>,
     pub groups: Vec<String>,
     pub sub_rules: Vec<String>,
@@ -32,13 +152,15 @@ impl Book {
             string(c.item(Kind::Profile, &profile)?, "name").to_owned()
         };
         let global = c.read(ws, &Document::GlobalRules)?;
-        let local = c.read(ws, &Document::Rules(profile.clone()))?;
+        let local = c.draft().subscription_rule_text(ws, &profile)?;
+        let binding = binding(c, &profile);
         let mut book = Self {
             profile,
             name,
             revision,
             global,
             local,
+            binding,
             nodes: vec![],
             groups: vec![],
             sub_rules: vec![],
@@ -271,6 +393,81 @@ impl Sheet {
 mod tests {
     use super::*;
     use crate::config::{backup, local::Form};
+
+    #[test]
+    fn subscription_rules_bind_share_and_unbind_without_changing_rule_order() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ws = Workspace::open(dir.path().into())?;
+        let old = Catalog::load(&ws)?;
+        let mut d = old.draft();
+        let a = d.add(
+            Kind::Profile,
+            json!({"name":"A"}),
+            "rules: ['DOMAIN,base,DIRECT', 'MATCH,DIRECT']".into(),
+        )?;
+        let b = d.add(
+            Kind::Profile,
+            json!({"name":"B"}),
+            "rules: ['DOMAIN,base,DIRECT', 'MATCH,DIRECT']".into(),
+        )?;
+        let ov = d.add(
+            Kind::Override,
+            json!({"name":"shared","global":true,"ext":"yaml"}),
+            "+rules: ['DOMAIN,source,DIRECT']".into(),
+        )?;
+        d.edit(
+            &Document::GlobalRules,
+            "prepend: ['DOMAIN,global,DIRECT']".into(),
+        )?;
+        let delta = "prepend: ['1,DOMAIN,local,TAILSCALE']\ndelete: ['DOMAIN,base,DIRECT']\nappend: ['DOMAIN,tail,REJECT']";
+        d.edit(&Document::Rules(a.clone()), delta.into())?;
+        let expected = d.compile(&ws)?["rules"].clone();
+        d.save_subscription_rules(&ws, &a, None, Some(ov.clone()))?;
+        let cfg = d.compile(&ws)?;
+        assert_eq!(cfg["rules"], expected);
+        assert!(cfg.get(OVERRIDE_KEY).is_none());
+        let file = override_source(&d, &ws, &ov)?;
+        assert_eq!(file[OVERRIDE_KEY], document(delta)?);
+        assert_eq!(file["+rules"], json!(["DOMAIN,source,DIRECT"]));
+        assert_eq!(binding(&d.catalog, &a), ov);
+
+        d.catalog.profiles["current"] = json!(b);
+        assert_ne!(d.compile(&ws)?["rules"], expected);
+        d.save_subscription_rules(&ws, &b, None, Some(ov.clone()))?;
+        assert_eq!(d.compile(&ws)?["rules"], expected);
+        // New edits on either subscription are visible on the other bound subscription.
+        let updated = "prepend: ['DOMAIN,shared,TAILSCALE']";
+        d.save_subscription_rules(&ws, &b, Some(updated.into()), None)?;
+        assert_eq!(
+            document(&d.subscription_rule_text(&ws, &a)?)?,
+            document(updated)?
+        );
+        d.save_subscription_rules(&ws, &b, None, Some(String::new()))?;
+        assert!(binding(&d.catalog, &b).is_empty());
+        assert_eq!(
+            document(&d.subscription_rule_text(&ws, &b)?)?,
+            document(updated)?
+        );
+        assert_eq!(
+            embedded(&override_source(&d, &ws, &ov)?)?,
+            document(updated)?
+        );
+        d.save_subscription_rules(&ws, &b, None, Some(NEW_OVERRIDE.into()))?;
+        let new = binding(&d.catalog, &b);
+        assert_ne!(new, ov);
+        assert_eq!(
+            embedded(&override_source(&d, &ws, &new)?)?,
+            document(updated)?
+        );
+        d.save_indices(&old)?;
+        ws.stage(&d.changes)?.commit()?;
+        let book = Book::read(&d.catalog, &ws, b.clone(), 1)?;
+        assert_eq!(book.binding, new);
+        let restored = backup::import_zip(&backup::export(&ws, &d.catalog)?, &old)?;
+        assert_eq!(restored.compile(&ws)?["rules"], d.compile(&ws)?["rules"]);
+        assert_eq!(binding(&restored.catalog, &b), new);
+        Ok(())
+    }
 
     #[test]
     fn rule_edits_compose_after_files_and_survive_backup() -> Result<()> {

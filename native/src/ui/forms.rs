@@ -222,18 +222,36 @@ fn panel(s: State, panel: Panel, compact: Signal<bool>) -> View {
                     "编辑本地 YAML。远程订阅更新会覆盖此文件，长期修改建议使用覆写。"
                 }
                 Document::Override(_) => {
-                    "YAML 支持 +rules、proxies+ 和 dns!。JavaScript 需要提供 main(config)。"
+                    "YAML 支持 +rules、proxies+、dns! 和绑定订阅的 rule-overrides。JavaScript 需要提供 main(config)。"
                 }
                 _ => "保存时将检查 YAML 格式。正在运行的内核会先校验，再应用新配置。",
             };
+            let mut actions = row();
+            if let Document::Override(id) = &editor.document {
+                let filename = if s.config().is_some_and(|c| {
+                    c.item(Kind::Override, id)
+                        .is_ok_and(|item| item["ext"] == "js")
+                }) {
+                    "override.js"
+                } else {
+                    "override.yaml"
+                };
+                actions = actions.child(button("导出覆写", move || {
+                    let text = s.draft.get_untracked();
+                    library::save_as(s, filename, move |path| match std::fs::write(path, text) {
+                        Ok(()) => s.notify("已导出覆写"),
+                        Err(e) => s.error(format!("导出覆写失败：{e}")),
+                    });
+                }));
+            }
             content(
                 s,
                 title,
-                submit(s, "保存", move || {
+                actions.child(submit(s, "保存", move || {
                     let mut change = editor.clone();
                     change.text = s.draft.get_untracked();
                     s.change(Change::Write(change))
-                }),
+                })),
                 view()
                     .flex_1()
                     .gap_3()

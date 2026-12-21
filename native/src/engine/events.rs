@@ -110,6 +110,7 @@ pub enum Change {
         profile: String,
         global: Option<String>,
         local: Option<String>,
+        binding: Option<String>,
     },
     WireGuard {
         fields: Fields,

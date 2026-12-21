@@ -1883,6 +1883,7 @@ fn connection_rule_edits_prepend_selected_match_to_scope() -> Result<(), String>
                                 revision: 1,
                                 global: "{}".into(),
                                 local: local.clone(),
+                                binding: String::new(),
                                 base: vec!["MATCH,DIRECT".into()],
                                 nodes: vec![],
                                 groups: vec!["Video".into()],
@@ -1897,6 +1898,7 @@ fn connection_rule_edits_prepend_selected_match_to_scope() -> Result<(), String>
                         profile: requested,
                         global,
                         local: updated,
+                        ..
                     }) => {
                         assert_eq!(revision, 1);
                         assert_eq!(requested, profile);
@@ -3599,12 +3601,13 @@ fn RuleEditsFixture() -> impl IntoElement {
     let other = d
         .add(Kind::Profile, json!({"name":"Travel"}), "rules: []".into())
         .unwrap();
-    d.add(
-        Kind::Override,
-        json!({"name":"Custom","ext":"yaml"}),
-        "dns: {}".into(),
-    )
-    .unwrap();
+    let custom = d
+        .add(
+            Kind::Override,
+            json!({"name":"Custom","ext":"yaml"}),
+            "dns: {}".into(),
+        )
+        .unwrap();
     *c = d.catalog;
     s.receive(Event::Ready(status));
     let (client, mut actions) = crate::engine::service::Client::capture();
@@ -3623,6 +3626,7 @@ fn RuleEditsFixture() -> impl IntoElement {
                             revision: 1,
                             global: "{}".into(),
                             local: "{}".into(),
+                            binding: String::new(),
                             base: vec!["DOMAIN,base.example,DIRECT".into(), "MATCH,DIRECT".into()],
                             nodes: vec!["Example node".into()],
                             groups: vec!["Video".into()],
@@ -3636,9 +3640,11 @@ fn RuleEditsFixture() -> impl IntoElement {
                     profile,
                     global,
                     local,
+                    binding,
                     ..
                 }) => {
                     assert_eq!(profile, other);
+                    assert_eq!(binding.as_deref(), Some(custom.as_str()));
                     assert_eq!(
                         crate::config::parse(&global.unwrap()).unwrap()["prepend"][0],
                         "DOMAIN-SUFFIX,alpha.test,Video"
@@ -3724,6 +3730,9 @@ fn rule_edits_manage_another_profile_and_both_scopes() -> Result<(), String> {
     app.press("label:撤销删除规则 2")?;
     app.wait_for("label:删除规则 2")?;
     app.press("label:删除规则 2")?;
+    app.press("label:绑定覆写")?;
+    app.press("role:dialog[规则覆写] >> text:Custom")?;
+    app.wait_for("规则绑定已修改")?;
     app.press("label:保存")?;
     app.wait_for_gone("role:dialog[规则覆写]", Duration::from_secs(2))?;
     Ok(())
