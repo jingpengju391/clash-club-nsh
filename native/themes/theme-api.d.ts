@@ -203,6 +203,7 @@ interface ThemeBox {
   widthPercent?: number
   height?: number
   grow?: boolean
+  scroll?: boolean
   align?: 'start' | 'center' | 'end' | 'stretch'
   justify?: 'start' | 'center' | 'end' | 'between'
   backdrop?: ThemeBackdropMaterial
@@ -231,6 +232,7 @@ interface ThemeUI {
   row: ThemeGroup
   stack: ThemeGroup
   card: ThemeGroup<ThemeBox & { to?: ThemeDestination }>
+  section(options: { title: string; expanded?: boolean }, ...children: ThemeWidget[]): ThemeWidget
   preview(kind: ThemePreview): ThemeWidget
   setting(key: string): ThemeWidget
   navOrder(): ThemeWidget

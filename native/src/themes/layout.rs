@@ -453,6 +453,8 @@ pub struct BoxStyle {
     pub width_percent: Option<u8>,
     pub height: Option<u16>,
     pub grow: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scroll: bool,
     pub align: Option<Align>,
     pub justify: Option<Justify>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -550,6 +552,12 @@ pub enum Widget {
         style: BoxStyle,
         children: Vec<Widget>,
     },
+    Section {
+        title: String,
+        #[serde(default)]
+        expanded: bool,
+        children: Vec<Widget>,
+    },
     Card {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to: Option<Destination>,
@@ -617,7 +625,8 @@ impl Widget {
             || match self {
                 Self::Row { children, .. }
                 | Self::Stack { children, .. }
-                | Self::Card { children, .. } => children.iter().any(|w| w.any(test)),
+                | Self::Card { children, .. }
+                | Self::Section { children, .. } => children.iter().any(|w| w.any(test)),
                 Self::Banner { content, .. } => content.any(test),
                 Self::When { yes, no, .. } => yes.any(test) || no.any(test),
                 _ => false,
@@ -729,6 +738,18 @@ impl Check {
                 ensure!(self.dashboard && !self.banner, "仅概览可使用一个横幅");
                 self.banner = true;
                 self.widget(theme, content, depth + 1)?;
+            }
+            Widget::Section {
+                title, children, ..
+            } => {
+                ensure!(valid_label(title, 40), "分组标题限 1–40 字");
+                ensure!(
+                    !children.is_empty() && children.len() <= 16,
+                    "每个分组需要 1–16 个子项"
+                );
+                for child in children {
+                    self.widget(theme, child, depth + 1)?;
+                }
             }
             Widget::Row { children, style }
             | Widget::Stack { children, style }

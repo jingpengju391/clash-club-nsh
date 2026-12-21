@@ -5,7 +5,7 @@ defineTheme({
   id: 'example.system',
   name: '系统原生',
   author: 'Clash Club',
-  version: '1.3.1',
+  version: '1.4.0',
   systemAccent: true,
   windowBackdrop: 'window',
   fullBleed: true,
@@ -45,7 +45,11 @@ defineTheme({
     /** @type {ThemePage[]} */
     const primaryPages = ['overview', 'proxies', 'profiles', 'connections']
     /** @type {ThemePage[]} */
-    const toolPages = ['rules', 'traffic', 'logs']
+    const analysisPages = ['rules', 'traffic', 'portrait', 'logs']
+    /** @type {ThemePage[]} */
+    const networkPages = ['proxy', 'tun', 'dns', 'sniffer', 'tailscale']
+    /** @type {ThemePage[]} */
+    const kernelPages = ['providers', 'overrides', 'core']
     const sidebar = compact
       ? ui.stack(
           {
@@ -56,9 +60,11 @@ defineTheme({
             padding: 8,
             gap: 4
           },
-          ...primaryPages.map((p) => ui.nav(p, 'icon', nav)),
-          ...toolPages.map((p) => ui.nav(p, 'icon', nav)),
-          ui.spacer(),
+          ui.stack(
+            { grow: true, scroll: true, align: 'center', gap: 4 },
+            ...primaryPages.map((p) => ui.nav(p, 'icon', nav)),
+            ...analysisPages.map((p) => ui.nav(p, 'icon', nav))
+          ),
           ui.slot('commands'),
           ui.slot('themes'),
           ui.slot('pin'),
@@ -66,11 +72,11 @@ defineTheme({
         )
       : ui.stack(
           {
-            width: 216,
+            width: 220,
             backdrop: 'sidebar',
             backdropBlending: 'behindWindow',
             padding: 12,
-            gap: 4
+            gap: 6
           },
           ui.row(
             { align: 'center', gap: 8, padding: 4 },
@@ -78,11 +84,23 @@ defineTheme({
             ui.spacer(),
             ui.value('status', 'good', 12, true)
           ),
-          ui.stack({ height: 6 }, ui.spacer()),
-          ...primaryPages.map((p) => ui.nav(p, 'sidebar', nav)),
-          ui.stack({ height: 10 }, ui.spacer()),
-          ...toolPages.map((p) => ui.nav(p, 'sidebar', nav)),
-          ui.spacer(),
+          ui.stack(
+            { grow: true, scroll: true, gap: 4 },
+            ...primaryPages.map((p) => ui.nav(p, 'sidebar', nav)),
+            ui.stack({ height: 4 }, ui.spacer()),
+            ui.section(
+              { title: '分析与规则', expanded: true },
+              ...analysisPages.map((p) => ui.nav(p, 'sidebar', nav))
+            ),
+            ui.section(
+              { title: '网络与接管', expanded: false },
+              ...networkPages.map((p) => ui.nav(p, 'sidebar', nav))
+            ),
+            ui.section(
+              { title: '内核与扩展', expanded: false },
+              ...kernelPages.map((p) => ui.nav(p, 'sidebar', nav))
+            )
+          ),
           ui.stack(
             { gap: 6, padding: 4 },
             ui.row(

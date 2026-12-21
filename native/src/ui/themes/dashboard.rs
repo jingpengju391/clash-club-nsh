@@ -264,8 +264,60 @@ pub(super) fn widget(s: State, item: &Widget) -> View {
                 Widget::Row { .. } => row(),
                 _ => view().gap(px(10.)),
             };
-            container(v.min_w(px(0.)).min_h(px(0.)), style)
-                .children(children.iter().map(|c| widget(s, c)))
+            let box_view = container(v.min_w(px(0.)).min_h(px(0.)), style);
+            if style.scroll {
+                let inner = view()
+                    .gap(px(style.gap.unwrap_or(4) as f32))
+                    .children(children.iter().map(|c| widget(s, c)));
+                box_view.overflow_hidden().child(scrolled(inner))
+            } else {
+                box_view.children(children.iter().map(|c| widget(s, c)))
+            }
+        }
+        Widget::Section {
+            title,
+            expanded,
+            children,
+        } => {
+            let open = signal(*expanded);
+            let title_text = title.clone();
+            let header = control(title_text.clone(), move || open.set(!open.get_untracked()))
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .h(px(28.))
+                .px(px(10.))
+                .rounded(px(7.))
+                .hover(|h| h.bg(rail_inset()))
+                .child(
+                    label(title_text)
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rail_muted())
+                        .truncate(),
+                )
+                .child(dynamic(move || {
+                    let path = if open.get() {
+                        "M6 9l6 6 6-6"
+                    } else {
+                        "M9 6l6 6-6 6"
+                    };
+                    icon(path, 13., rail_muted())
+                }));
+            let list = children.clone();
+            view().gap(px(3.)).child(header).child(when(
+                move || open.get(),
+                move || {
+                    view()
+                        .ml(px(12.))
+                        .pl(px(8.))
+                        .border_l_1()
+                        .border_color(rail_line())
+                        .gap(px(2.))
+                        .children(list.iter().map(|c| widget(s, c)))
+                },
+            ))
         }
         Widget::Metric { key } => metric(s, *key),
         Widget::Chart {

@@ -42,6 +42,13 @@ globalThis.compileTheme = function (source, defaultSettings) {
     row: api.group('row'),
     stack: api.group('stack'),
     card: api.group('card'),
+    section: (options, ...items) => {
+      if (!options || typeof options !== 'object' || Array.isArray(options)) {
+        throw new Error('section 需要传入配置对象 { title, expanded? }')
+      }
+      const { title, expanded = false } = options
+      return { type: 'section', title, expanded: Boolean(expanded), children: items.flat() }
+    },
     banner: (artwork, content) => ({ type: 'banner', artwork, content }),
     counter: (key) => ({ type: 'counter', key }),
     text: (text, tone = 'ink', size = 14, bold = false) => ({
