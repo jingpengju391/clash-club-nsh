@@ -14,6 +14,8 @@ pub(super) fn overlay(s: State, value: Panel) -> View {
         Panel::Provider(p) => (p.name.clone(), 590., 368.),
         Panel::RuleTools => ("规则集工具".into(), 590., 350.),
         Panel::Detail(title, ..) => (title.clone(), 720., 510.),
+        Panel::ConnectionDetail(detail) => (detail.title.clone(), 720., 510.),
+        Panel::ConnectionRule(..) => ("添加前置规则".into(), 580., 520.),
         Panel::Rename(..) => ("重命名".into(), 470., 232.),
         Panel::MeshField(_, field) => (field.title().into(), 510., 275.),
         Panel::MeshProxy(..) => ("前置代理".into(), 560., 590.),
@@ -43,7 +45,11 @@ pub(super) fn overlay(s: State, value: Panel) -> View {
     } else {
         AccessibilityRole::Dialog
     };
-    let dismissible = confirm || matches!(value, Panel::Detail(..) | Panel::Services);
+    let dismissible = confirm
+        || matches!(
+            value,
+            Panel::Detail(..) | Panel::ConnectionDetail(..) | Panel::Services
+        );
     let mut backdrop = view()
         .absolute()
         .top(px(0.))
@@ -153,12 +159,22 @@ pub(super) fn content(
     action: impl IntoElement,
     body: impl IntoElement,
 ) -> View {
+    content_with_back(s, title, action, body, move || s.close())
+}
+
+pub(super) fn content_with_back(
+    s: State,
+    title: impl Into<String>,
+    action: impl IntoElement,
+    body: impl IntoElement,
+    go_back: impl Fn() + 'static,
+) -> View {
     view()
         .flex_1()
         .min_h(px(0.))
         .gap_3()
         .child(
-            back(title, move || s.close())
+            back(title, go_back)
                 .child(when(
                     move || s.saving(),
                     move || secondary(move || s.feedback.progress().unwrap_or("正在保存…")),
@@ -193,7 +209,7 @@ fn panel(s: State, panel: Panel, compact: Signal<bool>) -> View {
                 Document::Runtime => "运行配置",
             };
             if editor.document == Document::Runtime {
-                return detail(s, title.into(), editor.text);
+                return detail(s, title.into(), editor.text, view());
             }
             let hint = match &editor.document {
                 Document::Control => {
@@ -292,7 +308,25 @@ fn panel(s: State, panel: Panel, compact: Signal<bool>) -> View {
                         .child(button),
                 )
         }
-        Panel::Detail(title, text) => detail(s, title, text),
+        Panel::Detail(title, text) => detail(s, title, text, view()),
+        Panel::ConnectionDetail(connection) => {
+            let request = connection.clone();
+            detail(
+                s,
+                connection.title.clone(),
+                connection.text.clone(),
+                primary_button("添加前置规则", move || {
+                    s.send(Action::ConnectionRules {
+                        profile: request.profile.clone(),
+                        connection: request.id.clone(),
+                    })
+                })
+                .disabled(connection.presets.is_empty()),
+            )
+        }
+        Panel::ConnectionRule(book, connection) => {
+            rule_edits::connection_panel(s, book, connection)
+        }
         Panel::Services => themes::service_panel(s),
         Panel::Provider(p) => activity::provider(s, p),
         Panel::RuleTools => activity::rule_tools(s),
@@ -301,12 +335,12 @@ fn panel(s: State, panel: Panel, compact: Signal<bool>) -> View {
     }
 }
 
-fn detail(s: State, title: String, body: String) -> View {
+fn detail(s: State, title: String, body: String, action: View) -> View {
     let value = signal(body);
     content(
         s,
         title,
-        button("复制", move || {
+        row().child(action).child(button("复制", move || {
             let text = value.get_untracked();
             spawn(async move {
                 match set_clipboard_text(text).await {
@@ -317,7 +351,7 @@ fn detail(s: State, title: String, body: String) -> View {
                     }
                 }
             });
-        }),
+        })),
         view().flex_1().gap_2().child(secondary("只读")).child(
             view().flex_1().bg(surface()).p_3().rounded(px(12.)).child(
                 nsh_base::input()

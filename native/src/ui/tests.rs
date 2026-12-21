@@ -123,6 +123,7 @@ fn running_state() -> State {
                         id: n.to_string(),
                         metadata: Metadata {
                             host: format!("site-{n}.invalid"),
+                            destination_ip: if n == 1 { "192.0.2.1".into() } else { String::new() },
                             destination_port: "443".into(),
                             process: match n {
                                 0 => "",
@@ -1852,6 +1853,119 @@ fn details_and_page_changes_keep_per_page_context() -> Result<(), String> {
     assert!(app.screen().accessibility_state("label:下载")?.selected);
     app.press("外部资源")?;
     assert_eq!(app.screen().input_field_text("label:筛选")?, Some("Inline"));
+    Ok(())
+}
+
+#[test]
+fn connection_rule_edits_prepend_selected_match_to_scope() -> Result<(), String> {
+    #[component]
+    fn ConnectionRuleFixture() -> impl IntoElement {
+        use crate::config::rule_edits::Book;
+        let s = running_state();
+        let (client, mut actions) = crate::engine::service::Client::capture();
+        s.client.replace(Some(client));
+        s.goto(Page::Connections);
+        let task = spawn(async move {
+            let profile = s.config().unwrap().current().to_owned();
+            let mut local = "prepend: ['DOMAIN,old.test,DIRECT']".to_owned();
+            while let Some((action, ticket)) = actions.recv().await {
+                match action {
+                    Action::ConnectionRules {
+                        profile: requested,
+                        connection,
+                    } => {
+                        assert_eq!(requested, profile);
+                        assert_eq!(connection, "1");
+                        s.receive(Event::ConnectionRules(
+                            Arc::new(Book {
+                                profile: profile.clone(),
+                                name: "Offline".into(),
+                                revision: 1,
+                                global: "{}".into(),
+                                local: local.clone(),
+                                base: vec!["MATCH,DIRECT".into()],
+                                nodes: vec![],
+                                groups: vec!["Video".into()],
+                                sub_rules: vec![],
+                                preview_error: None,
+                            }),
+                            connection,
+                        ));
+                    }
+                    Action::Change(Change::RuleOverrides {
+                        revision,
+                        profile: requested,
+                        global,
+                        local: updated,
+                    }) => {
+                        assert_eq!(revision, 1);
+                        assert_eq!(requested, profile);
+                        if let Some(text) = updated {
+                            assert!(global.is_none());
+                            assert_eq!(
+                                crate::config::parse(&text).unwrap()["prepend"],
+                                json!(["IP-CIDR,192.0.2.1/32,TAILSCALE", "DOMAIN,old.test,DIRECT"])
+                            );
+                            local = text;
+                        } else {
+                            assert_eq!(
+                                crate::config::parse(&global.unwrap()).unwrap()["prepend"][0],
+                                "DOMAIN-SUFFIX,site-1.invalid,Video"
+                            );
+                        }
+                        s.receive(Event::Completed(ticket.unwrap(), Ok(())));
+                    }
+                    _ => {}
+                }
+            }
+        });
+        cleanup(move || task.cancel());
+        crate::window(s)
+    }
+    let mut app = fixture_on(
+        Root::of::<ConnectionRuleFixture>(),
+        nsh_core::platform::Os::MacOs,
+        892.,
+        600.,
+    );
+    app.wait_for("5000 条连接")?;
+    app.type_text("label:筛选", "site-1.invalid")?;
+    app.wait_for("1 条连接")?;
+    app.press("label:查看连接详情")?;
+    app.press("label:添加前置规则")?;
+    app.wait_for("role:dialog[添加前置规则]")?;
+    app.press("label:返回")?;
+    app.wait_for("role:dialog[site-1.invalid]")?;
+    app.press("label:添加前置规则")?;
+    app.wait_for("role:dialog[添加前置规则]")?;
+    assert_eq!(
+        app.screen().input_field_text("label:匹配内容")?,
+        Some("site-1.invalid")
+    );
+    app.press("label:规则类型")?;
+    app.press("text:IP-CIDR")?;
+    assert_eq!(
+        app.screen().input_field_text("label:匹配内容")?,
+        Some("192.0.2.1/32")
+    );
+    app.press("label:代理目标")?;
+    app.press("text:TAILSCALE")?;
+    app.press("label:添加并保存")?;
+    app.wait_for_gone("role:dialog", Duration::from_secs(2))?;
+    app.press("label:查看连接详情")?;
+    app.press("label:添加前置规则")?;
+    app.wait_for("role:dialog[添加前置规则]")?;
+    app.press("label:添加到")?;
+    app.press("text:全局规则")?;
+    app.press("label:规则类型")?;
+    app.press("text:DOMAIN-SUFFIX")?;
+    app.press("label:代理目标")?;
+    app.type_text("label:搜索代理目标", "代理组")?;
+    app.press_key("enter")?;
+    app.press("role:dialog[添加前置规则] >> label:代理组")?;
+    app.press("text:Video")?;
+    app.press("label:添加并保存")?;
+    app.wait_for_gone("role:dialog", Duration::from_secs(2))?;
     Ok(())
 }
 

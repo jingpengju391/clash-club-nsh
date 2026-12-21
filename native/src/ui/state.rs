@@ -51,6 +51,11 @@ pub(super) enum Panel {
         action: Action,
     },
     Detail(String, String),
+    ConnectionDetail(Arc<activity::ConnectionDetail>),
+    ConnectionRule(
+        Arc<crate::config::rule_edits::Book>,
+        Arc<activity::ConnectionDetail>,
+    ),
     Services,
     Provider(Provider),
     RuleTools,
@@ -876,6 +881,20 @@ impl State {
                 if self.panel.with_untracked(Option::is_none) && !self.palette.get_untracked() {
                     self.close();
                     self.panel.set(Some(Panel::RuleOverrides(book, global)));
+                }
+            }
+            Event::ConnectionRules(book, connection) => {
+                let detail = self.panel.with_untracked(|p| match p {
+                    Some(Panel::ConnectionDetail(detail))
+                        if detail.id == connection && detail.profile == book.profile =>
+                    {
+                        Some(detail.clone())
+                    }
+                    _ => None,
+                });
+                if let Some(detail) = detail {
+                    self.feedback.form_notice.set(None);
+                    self.panel.set(Some(Panel::ConnectionRule(book, detail)));
                 }
             }
             Event::Editor(mut editor) => {

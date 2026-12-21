@@ -1225,7 +1225,7 @@ impl Service {
                 command = self.actions.recv() => {
                     let Some((action,ticket)) = command else { break };
                     if !matches!(action, Action::View(_) | Action::ViewRoutes | Action::Refresh
-                        | Action::Read(_) | Action::RuleOverrides { .. } | Action::Probe(_) | Action::ProxyStates(_) | Action::SelectProxy(..)
+                        | Action::Read(_) | Action::RuleOverrides { .. } | Action::ConnectionRules { .. } | Action::Probe(_) | Action::ProxyStates(_) | Action::SelectProxy(..)
                         | Action::Unfix(_) | Action::Delay(_)
                         | Action::ProfileNodes(..))
                     {
@@ -2200,6 +2200,19 @@ impl Service {
                     self.revision,
                 )?;
                 self.emit(Event::RuleOverrides(Arc::new(book), global))
+                    .await;
+            }
+            ConnectionRules {
+                profile,
+                connection,
+            } => {
+                let book = crate::config::rule_edits::Book::read(
+                    &self.catalog,
+                    &self.ws,
+                    profile,
+                    self.revision,
+                )?;
+                self.emit(Event::ConnectionRules(Arc::new(book), connection))
                     .await;
             }
             Read(document) => {

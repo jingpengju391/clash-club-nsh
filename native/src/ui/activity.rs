@@ -268,6 +268,44 @@ fn pause(s: State) -> View {
 // paths, chains and metadata for every cell on every tick.
 struct ConnectionRow(std::sync::Arc<Connections>, usize);
 
+pub(super) struct ConnectionDetail {
+    pub id: String,
+    pub title: String,
+    pub text: String,
+    pub profile: String,
+    pub presets: Vec<(&'static str, String)>,
+}
+
+fn rule_presets(m: &crate::engine::api::Metadata) -> Vec<(&'static str, String)> {
+    let mut presets = Vec::new();
+    if !m.host.is_empty() && m.host.parse::<std::net::IpAddr>().is_err() {
+        presets.push(("DOMAIN", m.host.clone()));
+        presets.push(("DOMAIN-SUFFIX", m.host.clone()));
+    }
+    if let Ok(ip) = m
+        .destination_ip
+        .parse::<std::net::IpAddr>()
+        .or_else(|_| m.host.parse::<std::net::IpAddr>())
+    {
+        let (kind, prefix) = if ip.is_ipv4() {
+            ("IP-CIDR", 32)
+        } else {
+            ("IP-CIDR6", 128)
+        };
+        presets.push((kind, format!("{ip}/{prefix}")));
+    }
+    for (kind, value) in [
+        ("PROCESS-NAME", &m.process),
+        ("PROCESS-PATH", &m.process_path),
+        ("DST-PORT", &m.destination_port),
+    ] {
+        if !value.is_empty() {
+            presets.push((kind, value.clone()));
+        }
+    }
+    presets
+}
+
 impl std::ops::Deref for ConnectionRow {
     type Target = crate::engine::api::Connection;
     fn deref(&self) -> &Self::Target {
@@ -358,7 +396,10 @@ pub(super) fn connections(s: State) -> View {
                                     c.id,m.destination_ip,m.destination_port,m.source_ip,m.source_port,m.process,m.process_path,m.kind,m.network,
                                     c.rule,c.rule_payload,c.chains.join("  →  "),c.start,bytes(c.download),bytes(c.upload));
                                 s.dns_activity.with_untracked(|dns|c.diagnostics.append(&mut detail,dns));
-                                s.panel.set(Some(Panel::Detail(c.host().to_owned(),detail)));
+                                let profile = s.config().map(|c| c.current().to_owned()).filter(|p| !p.is_empty()).unwrap_or_else(|| "default".into());
+                                s.panel.set(Some(Panel::ConnectionDetail(std::sync::Arc::new(ConnectionDetail {
+                                    id: c.id.clone(), title: c.host().to_owned(), text: detail, profile, presets: rule_presets(m),
+                                }))));
                             }
                         }).flex_row().flex_1().min_w(px(0.)).items_center().gap_2().h(px(54.)).hover(|h|h.bg(inset()))
                             .child(view().flex_1().min_w(px(0.)).gap_1()

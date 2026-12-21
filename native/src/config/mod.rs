@@ -86,7 +86,7 @@ fn control_defaults() -> Value {
     json!({
         "mode":"rule","ipv6":true,"mixed-port":7890,"socks-port":7891,"port":7892,"redir-port":0,
         "tproxy-port":0,"allow-lan":false,"bind-address":"*","unified-delay":true,"tcp-concurrent":true,
-        "log-level":"info","find-process-mode":"strict","profile":{"store-selected":true,"store-fake-ip":true},
+        "log-level":"info","find-process-mode":"always","profile":{"store-selected":true,"store-fake-ip":true},
         "tun":{"enable":false,"stack":"mixed","auto-route":true,"auto-detect-interface":true,
            "auto-redirect":false,"device":TUN_DEVICE,
            "dns-hijack":["any:53"],"route-exclude-address":[],"mtu":TUN_MTU},

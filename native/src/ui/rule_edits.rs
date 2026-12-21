@@ -100,6 +100,190 @@ pub(super) fn picker(
     )
 }
 
+fn validated_rule(form: &Form) -> Result<String> {
+    let raw = form.rule()?;
+    ensure!(
+        matches!(
+            form.kind.as_str(),
+            "AND"
+                | "SUB-RULE"
+                | "OR"
+                | "NOT"
+                | "DOMAIN-REGEX"
+                | "PROCESS-NAME-REGEX"
+                | "PROCESS-PATH-REGEX"
+        ) || !form.pattern.contains(','),
+        "匹配内容不能含逗号"
+    );
+    if matches!(form.kind.as_str(), "IP-CIDR" | "IP-CIDR6" | "SRC-IP-CIDR") {
+        let net = form.pattern.trim().parse::<ipnet::IpNet>();
+        ensure!(
+            net.is_ok_and(|net| form.kind != "IP-CIDR6" || net.addr().is_ipv6()),
+            "请填写有效的 CIDR 网段"
+        );
+    }
+    Ok(raw)
+}
+
+fn proxy_target(book: Stored<Arc<Book>>, category: Signal<String>, target: Signal<String>) -> View {
+    view()
+        .gap_2()
+        .child(view().gap_1().child(secondary("代理目标")).child(picker(
+            "代理目标",
+            || {
+                BUILTIN_OUTBOUNDS
+                    .iter()
+                    .map(|name| SelectItem::new(*name, *name))
+                    .chain([
+                        SelectItem::new("nodes", "节点"),
+                        SelectItem::new("groups", "代理组"),
+                    ])
+                    .collect()
+            },
+            move || category.get(),
+            move |v| {
+                if v != category.get_untracked() {
+                    target.set(if matches!(v.as_str(), "nodes" | "groups") {
+                        String::new()
+                    } else {
+                        v.clone()
+                    });
+                    category.set(v);
+                }
+            },
+        )))
+        .child(dynamic(move || {
+            let (title, nodes) = match category.get().as_str() {
+                "nodes" => ("代理节点", true),
+                "groups" => ("代理组", false),
+                _ => return view(),
+            };
+            view().gap_1().child(secondary(title)).child(picker(
+                title,
+                move || {
+                    let book = book.get();
+                    let names = if nodes { &book.nodes } else { &book.groups };
+                    names
+                        .iter()
+                        .map(|name| SelectItem::new(name.clone(), name.clone()))
+                        .collect()
+                },
+                move || target.get(),
+                move |v| target.set(v),
+            ))
+        }))
+}
+
+pub(super) fn connection_panel(
+    s: State,
+    book: Arc<Book>,
+    detail: Arc<activity::ConnectionDetail>,
+) -> View {
+    let Some((initial_kind, initial_pattern)) = detail.presets.first() else {
+        return forms::content(
+            s,
+            "添加前置规则",
+            view(),
+            secondary("当前连接没有可用的匹配信息"),
+        );
+    };
+    let kind = signal((*initial_kind).to_owned());
+    let pattern = signal(initial_pattern.clone());
+    let global = signal(false);
+    let category = signal("DIRECT".to_owned());
+    let target = signal("DIRECT".to_owned());
+    let book = stored(book);
+    let detail = stored(detail);
+    let save = move || {
+        let result = (|| -> Result<Change> {
+            let book = book.get();
+            let global = global.get_untracked();
+            let raw = validated_rule(&Form {
+                kind: kind.get_untracked(),
+                pattern: pattern.get_untracked(),
+                target: target.get_untracked(),
+                ..Form::default()
+            })?;
+            let text = book
+                .preview(&book.global, (!global).then_some(&book.local))?
+                .add(&raw, false)?;
+            Ok(Change::RuleOverrides {
+                revision: book.revision,
+                profile: book.profile.clone(),
+                global: global.then(|| text.clone()),
+                local: (!global).then_some(text),
+            })
+        })();
+        match result {
+            Ok(change) => s.change(change),
+            Err(e) => s.error(e.to_string()),
+        }
+    };
+    forms::content_with_back(
+        s,
+        "添加前置规则",
+        forms::submit(s, "添加并保存", save),
+        scrolled(
+            stack()
+                .gap_3()
+                .child(secondary(move || detail.get().title.clone()).truncate())
+                .child(view().gap_1().child(secondary("添加到")).child(picker(
+                    "添加到",
+                    move || {
+                        vec![
+                            SelectItem::new(
+                                "local",
+                                if book.get().profile == "default" {
+                                    "默认规则".into()
+                                } else {
+                                    format!("订阅规则 · {}", book.get().name)
+                                },
+                            ),
+                            SelectItem::new("global", "全局规则"),
+                        ]
+                    },
+                    move || {
+                        if global.get() {
+                            "global".into()
+                        } else {
+                            "local".into()
+                        }
+                    },
+                    move |v| global.set(v == "global"),
+                )))
+                .child(view().gap_1().child(secondary("规则类型")).child(picker(
+                    "规则类型",
+                    move || {
+                        detail
+                            .get()
+                            .presets
+                            .iter()
+                            .map(|(kind, _)| SelectItem::new(*kind, *kind))
+                            .collect()
+                    },
+                    move || kind.get(),
+                    move |v| {
+                        if let Some((_, value)) =
+                            detail.get().presets.iter().find(|(name, _)| *name == v)
+                        {
+                            pattern.set(value.clone());
+                            kind.set(v);
+                        }
+                    },
+                )))
+                .child(field("匹配内容", "可修改匹配内容", pattern, false))
+                .child(proxy_target(book, category, target))
+                .child(secondary(
+                    "新规则将添加到所选范围的前置规则，保存后应用于后续连接。",
+                )),
+        ),
+        move || {
+            s.close();
+            s.panel.set(Some(Panel::ConnectionDetail(detail.get())));
+        },
+    )
+}
+
 #[derive(Clone, Copy)]
 struct Editor {
     state: State,
@@ -247,27 +431,7 @@ impl Editor {
                 ..Form::default()
             };
             if self.edit(|sheet| {
-                let raw = form.rule()?;
-                ensure!(
-                    matches!(
-                        form.kind.as_str(),
-                        "AND"
-                            | "SUB-RULE"
-                            | "OR"
-                            | "NOT"
-                            | "DOMAIN-REGEX"
-                            | "PROCESS-NAME-REGEX"
-                            | "PROCESS-PATH-REGEX"
-                    ) || !form.pattern.contains(','),
-                    "匹配内容不能含逗号"
-                );
-                if matches!(form.kind.as_str(), "IP-CIDR" | "IP-CIDR6" | "SRC-IP-CIDR") {
-                    let net = form.pattern.trim().parse::<ipnet::IpNet>();
-                    ensure!(
-                        net.is_ok_and(|net| form.kind != "IP-CIDR6" || net.addr().is_ipv6()),
-                        "请填写有效的 CIDR 网段"
-                    );
-                }
+                let raw = validated_rule(&form)?;
                 sheet.add(&raw, append)
             }) {
                 pattern.set(String::new());
@@ -336,52 +500,7 @@ impl Editor {
                         move |v| target.set(v),
                     ));
                 }
-                view()
-                    .gap_2()
-                    .child(view().gap_1().child(secondary("代理目标")).child(picker(
-                        "代理目标",
-                        || {
-                            BUILTIN_OUTBOUNDS
-                                .iter()
-                                .map(|name| SelectItem::new(*name, *name))
-                                .chain([
-                                    SelectItem::new("nodes", "节点"),
-                                    SelectItem::new("groups", "代理组"),
-                                ])
-                                .collect()
-                        },
-                        move || self.category.get(),
-                        move |v| {
-                            if v != self.category.get_untracked() {
-                                target.set(if matches!(v.as_str(), "nodes" | "groups") {
-                                    String::new()
-                                } else {
-                                    v.clone()
-                                });
-                                self.category.set(v);
-                            }
-                        },
-                    )))
-                    .child(dynamic(move || {
-                        let (title, nodes) = match self.category.get().as_str() {
-                            "nodes" => ("代理节点", true),
-                            "groups" => ("代理组", false),
-                            _ => return view(),
-                        };
-                        view().gap_1().child(secondary(title)).child(picker(
-                            title,
-                            move || {
-                                let book = self.book.get();
-                                let names = if nodes { &book.nodes } else { &book.groups };
-                                names
-                                    .iter()
-                                    .map(|name| SelectItem::new(name.clone(), name.clone()))
-                                    .collect()
-                            },
-                            move || target.get(),
-                            move |v| target.set(v),
-                        ))
-                    }))
+                proxy_target(self.book, self.category, target)
             }))
             .child(when(supports_flag, move || {
                 view()

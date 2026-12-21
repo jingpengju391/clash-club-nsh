@@ -148,6 +148,7 @@ pub enum Action {
     Refresh,
     Read(Document),
     RuleOverrides { profile: String, global: bool },
+    ConnectionRules { profile: String, connection: String },
     MeshTargets,
     BrowseLocal(String, local::Section),
     EditLocal(local::Target, local::Operation),
@@ -185,6 +186,7 @@ impl Action {
                 | Self::Usage(_, _)
                 | Self::Read(_)
                 | Self::RuleOverrides { .. }
+                | Self::ConnectionRules { .. }
                 | Self::ForgetRemoval(_)
         )
     }
@@ -224,6 +226,7 @@ pub enum Event {
     Ready(Status),
     Editor(Editor),
     RuleOverrides(Arc<crate::config::rule_edits::Book>, bool),
+    ConnectionRules(Arc<crate::config::rule_edits::Book>, String),
     Local(Arc<local::List>),
     Proxies(Arc<Proxies>),
     // Automatic groups can switch even without a visible selector.
