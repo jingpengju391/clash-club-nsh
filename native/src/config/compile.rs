@@ -230,10 +230,7 @@ fn smart(profile: &mut Value, explicit: &[bool]) -> Result<()> {
             }) else {
                 continue;
             };
-            if matches!(
-                *target,
-                "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS" | "COMPATIBLE"
-            ) {
+            if super::local::BUILTIN_OUTBOUNDS.contains(target) {
                 continue;
             }
             // A rule override explicitly chose its target. Follow group renames,
@@ -820,6 +817,21 @@ mod tests {
         assert_eq!(
             profile["rules"],
             json!(["MATCH,A(Smart Group)", "MATCH,DIRECT"])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn smart_fallback_preserves_builtin_policies() -> Result<()> {
+        let mut profile = json!({"proxy-groups":[{"name":"A","type":"smart"}],"rules":["DOMAIN,mesh.example,TAILSCALE","DOMAIN,pass.example,PASS-RULE","MATCH,other"]});
+        smart(&mut profile, &[])?;
+        assert_eq!(
+            profile["rules"],
+            json!([
+                "DOMAIN,mesh.example,TAILSCALE",
+                "DOMAIN,pass.example,PASS-RULE",
+                "MATCH,A"
+            ])
         );
         Ok(())
     }

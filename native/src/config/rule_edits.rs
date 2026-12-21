@@ -14,7 +14,8 @@ pub struct Book {
     pub revision: u64,
     pub global: String,
     pub local: String,
-    pub targets: Vec<String>,
+    pub nodes: Vec<String>,
+    pub groups: Vec<String>,
     pub sub_rules: Vec<String>,
     pub base: Vec<Arc<str>>,
     pub preview_error: Option<String>,
@@ -38,7 +39,8 @@ impl Book {
             revision,
             global,
             local,
-            targets: vec![],
+            nodes: vec![],
+            groups: vec![],
             sub_rules: vec![],
             base: vec![],
             preview_error: None,
@@ -49,11 +51,19 @@ impl Book {
                 if let Some(rules) = cfg["sub-rules"].as_object() {
                     book.sub_rules.extend(rules.keys().cloned());
                 }
-                let mut seen = HashSet::new();
-                book.targets = local::outbounds(&cfg)
-                    .into_iter()
-                    .filter(|name| seen.insert(name.clone()))
-                    .collect();
+                let mut seen: HashSet<_> = local::BUILTIN_OUTBOUNDS.iter().copied().collect();
+                for (key, targets) in [
+                    ("proxies", &mut book.nodes),
+                    ("proxy-groups", &mut book.groups),
+                ] {
+                    targets.extend(
+                        array(&cfg, key)
+                            .iter()
+                            .filter_map(|p| p["name"].as_str())
+                            .filter(|name| seen.insert(name))
+                            .map(str::to_owned),
+                    );
+                }
                 for raw in array(&cfg, "rules") {
                     let Some(raw) = raw.as_str() else {
                         book.preview_error = Some("订阅含非文本规则，请使用 YAML 编辑".into());
@@ -296,7 +306,7 @@ mod tests {
         d.save_indices(&old)?;
         ws.stage(&d.changes)?.commit()?;
         let book = Book::read(&d.catalog, &ws, b.clone(), 9)?;
-        assert!(book.targets.iter().any(|v| v == "Video"));
+        assert_eq!(book.groups, ["Video"]);
         assert_eq!(d.catalog.current(), a);
         assert_eq!(
             d.compile(&ws)?["rules"],

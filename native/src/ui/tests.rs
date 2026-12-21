@@ -3510,7 +3510,8 @@ fn RuleEditsFixture() -> impl IntoElement {
                             global: "{}".into(),
                             local: "{}".into(),
                             base: vec!["DOMAIN,base.example,DIRECT".into(), "MATCH,DIRECT".into()],
-                            targets: vec!["DIRECT".into(), "REJECT".into(), "Video".into()],
+                            nodes: vec!["Example node".into()],
+                            groups: vec!["Video".into()],
                             sub_rules: vec!["network".into()],
                             preview_error: None,
                         }),
@@ -3562,7 +3563,7 @@ fn rule_edits_manage_another_profile_and_both_scopes() -> Result<(), String> {
     app.wait_for("text:base.example")?;
     for label in [
         "规则类型",
-        "代理节点",
+        "代理目标",
         "添加后置规则",
         "保存",
         "搜索规则",
@@ -3576,7 +3577,18 @@ fn rule_edits_manage_another_profile_and_both_scopes() -> Result<(), String> {
     app.type_text("label:搜索规则类型", "SUFFIX")?;
     app.press("text:DOMAIN-SUFFIX")?;
     app.type_text("label:匹配内容", "alpha.test")?;
+    app.press("label:代理目标")?;
+    app.wait_for("text:TAILSCALE")?;
+    app.press("text:TAILSCALE")?;
+    app.press("label:代理目标")?;
+    app.press("text:节点")?;
     app.press("label:代理节点")?;
+    app.press("text:Example node")?;
+    app.press("label:代理目标")?;
+    app.type_text("label:搜索代理目标", "代理组")?;
+    app.press_key("enter")?;
+    app.wait_for("role:dialog[规则覆写] >> label:代理组")?;
+    app.press("role:dialog[规则覆写] >> label:代理组")?;
     app.wait_for("text:Video")?;
     app.press("text:Video")?;
     app.press("label:添加前置规则")?;

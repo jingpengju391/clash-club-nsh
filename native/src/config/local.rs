@@ -7,24 +7,28 @@ use ring::digest::{Digest, SHA256, digest};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
+pub(crate) const BUILTIN_OUTBOUNDS: &[&str] = &[
+    "DIRECT",
+    "REJECT",
+    "REJECT-DROP",
+    "PASS",
+    "PASS-RULE",
+    "COMPATIBLE",
+    "TAILSCALE",
+];
+
 pub(crate) fn outbounds(cfg: &Value) -> Vec<String> {
-    [
-        "DIRECT",
-        "REJECT",
-        "REJECT-DROP",
-        "PASS",
-        "PASS-RULE",
-        "COMPATIBLE",
-    ]
-    .into_iter()
-    .chain(
-        ["proxies", "proxy-groups"]
-            .into_iter()
-            .flat_map(|key| array(cfg, key))
-            .filter_map(|p| p["name"].as_str()),
-    )
-    .map(str::to_owned)
-    .collect()
+    BUILTIN_OUTBOUNDS
+        .iter()
+        .copied()
+        .chain(
+            ["proxies", "proxy-groups"]
+                .into_iter()
+                .flat_map(|key| array(cfg, key))
+                .filter_map(|p| p["name"].as_str()),
+        )
+        .map(str::to_owned)
+        .collect()
 }
 
 fn rewrite_rule(rule: &mut Value, before: &str, after: &str) -> bool {

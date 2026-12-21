@@ -1,6 +1,6 @@
 use super::*;
 use crate::config::{
-    local::Form,
+    local::{BUILTIN_OUTBOUNDS, Form},
     rule_edits::{Book, Origin, Row, Sheet, document},
 };
 use anyhow::{Result, ensure};
@@ -110,6 +110,7 @@ struct Editor {
     local_text: Signal<String>,
     sheet: Signal<Sheet>,
     search: Signal<String>,
+    category: Signal<String>,
     list: ElementRef,
 }
 
@@ -220,18 +221,6 @@ impl Editor {
             items
         };
         let sub = computed(move || kind.get() == "SUB-RULE");
-        let targets = move || {
-            let book = self.book.get();
-            let items = if sub.get() {
-                &book.sub_rules
-            } else {
-                &book.targets
-            };
-            items
-                .iter()
-                .map(|t| SelectItem::new(t.clone(), t.clone()))
-                .collect()
-        };
         let supports_flag = move || {
             matches!(
                 kind.get().as_str(),
@@ -309,6 +298,7 @@ impl Editor {
                             target.set(name.clone());
                         }
                     } else if sub.get() {
+                        self.category.set("DIRECT".into());
                         target.set("DIRECT".into());
                     }
                     kind.set(v);
@@ -330,23 +320,69 @@ impl Editor {
                 };
                 field("匹配内容", hint, pattern, false)
             }))
-            .child(
-                view()
-                    .gap_1()
-                    .child(secondary(move || {
-                        if sub.get() {
-                            "子规则"
-                        } else {
-                            "代理节点"
-                        }
-                    }))
-                    .child(picker(
-                        "代理节点",
-                        targets,
+            .child(dynamic(move || {
+                if sub.get() {
+                    return view().gap_1().child(secondary("子规则")).child(picker(
+                        "子规则",
+                        move || {
+                            self.book
+                                .get()
+                                .sub_rules
+                                .iter()
+                                .map(|name| SelectItem::new(name.clone(), name.clone()))
+                                .collect()
+                        },
                         move || target.get(),
                         move |v| target.set(v),
-                    )),
-            )
+                    ));
+                }
+                view()
+                    .gap_2()
+                    .child(view().gap_1().child(secondary("代理目标")).child(picker(
+                        "代理目标",
+                        || {
+                            BUILTIN_OUTBOUNDS
+                                .iter()
+                                .map(|name| SelectItem::new(*name, *name))
+                                .chain([
+                                    SelectItem::new("nodes", "节点"),
+                                    SelectItem::new("groups", "代理组"),
+                                ])
+                                .collect()
+                        },
+                        move || self.category.get(),
+                        move |v| {
+                            if v != self.category.get_untracked() {
+                                target.set(if matches!(v.as_str(), "nodes" | "groups") {
+                                    String::new()
+                                } else {
+                                    v.clone()
+                                });
+                                self.category.set(v);
+                            }
+                        },
+                    )))
+                    .child(dynamic(move || {
+                        let (title, nodes) = match self.category.get().as_str() {
+                            "nodes" => ("代理节点", true),
+                            "groups" => ("代理组", false),
+                            _ => return view(),
+                        };
+                        view().gap_1().child(secondary(title)).child(picker(
+                            title,
+                            move || {
+                                let book = self.book.get();
+                                let names = if nodes { &book.nodes } else { &book.groups };
+                                names
+                                    .iter()
+                                    .map(|name| SelectItem::new(name.clone(), name.clone()))
+                                    .collect()
+                            },
+                            move || target.get(),
+                            move |v| target.set(v),
+                        ))
+                    }))
+            }))
             .child(when(supports_flag, move || {
                 view()
                     .gap_2()
@@ -546,6 +582,7 @@ pub(super) fn panel(s: State, book: Arc<Book>, global: bool) -> View {
         local_text: signal(book.local.clone()),
         sheet: signal(preview.unwrap_or_default()),
         search: signal(String::new()),
+        category: signal("DIRECT".to_owned()),
         list: element_ref(),
     };
     if let Some(message) = error {
