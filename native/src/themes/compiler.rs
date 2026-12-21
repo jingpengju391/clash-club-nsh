@@ -1,4 +1,4 @@
-use super::{PLUGIN_LIMIT, Plugin};
+use super::{PLUGIN_LIMIT, Plugin, cover};
 use crate::storage::read_limited;
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -6,14 +6,19 @@ use std::{
     time::{Duration, Instant},
 };
 
+const SOURCE_LIMIT: usize = 128 * 1024;
+
 pub(crate) fn inspect(path: &Path) -> Result<Plugin> {
     ensure!(
         path.extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("js")),
         "请选择 .js 主题插件"
     );
-    let source =
-        String::from_utf8(read_limited(path, 128 * 1024)?).context("插件需要 UTF-8 编码")?;
+    let source = String::from_utf8(read_limited(
+        path,
+        (SOURCE_LIMIT + cover::URI_LIMIT) as u64,
+    )?)
+    .context("插件需要 UTF-8 编码")?;
     compile(&source)
 }
 
@@ -55,8 +60,14 @@ pub(super) fn compile(source: &str) -> Result<Plugin> {
             }
         })
     })?;
-    ensure!(text.len() <= PLUGIN_LIMIT, "生成的主题超过 64 KiB");
+    ensure!(
+        text.len() <= PLUGIN_LIMIT + cover::URI_LIMIT,
+        "主题或封面过大"
+    );
     let plugin: Plugin = serde_json::from_str(&text).context("主题信息或组件不符合 API v1")?;
+    let extra = plugin.cover.as_ref().map_or(0, cover::Cover::len);
+    ensure!(source.len() <= SOURCE_LIMIT + extra, "主题脚本超过 128 KiB");
+    ensure!(text.len() <= PLUGIN_LIMIT + extra, "生成的主题超过 64 KiB");
     plugin.validate()?;
     Ok(plugin)
 }

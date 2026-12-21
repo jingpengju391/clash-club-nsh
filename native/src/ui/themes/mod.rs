@@ -184,6 +184,41 @@ fn choose_file(s: State, export: Option<Example>) {
     });
 }
 
+fn installed_themes(store: &Store) -> Vec<&Plugin> {
+    std::iter::once(store.classic())
+        .chain(EXAMPLES.iter().map(|(_, bundled)| {
+            store
+                .plugins
+                .iter()
+                .find(|p| p.id == bundled.id)
+                .unwrap_or(bundled)
+        }))
+        .chain(
+            store
+                .plugins
+                .iter()
+                .filter(|p| !EXAMPLES.iter().any(|(_, bundled)| bundled.id == p.id)),
+        )
+        .collect()
+}
+
+fn step_preview(s: State, forward: bool) {
+    let Some(current) = s.themes.preview.get_untracked() else {
+        return;
+    };
+    let store = s.themes.library.get_untracked();
+    let items = installed_themes(&store);
+    let index = items
+        .iter()
+        .position(|p| p.id == current.id || (current.builtin() && p.builtin()));
+    let next = if forward {
+        index.map_or(0, |i| (i + 1) % items.len())
+    } else {
+        index.unwrap_or(0).checked_sub(1).unwrap_or(items.len() - 1)
+    };
+    preview(s, Arc::new(items[next].clone()));
+}
+
 pub(super) fn preview_bar(s: State) -> impl IntoElement {
     dynamic(move || {
         let Some(plugin) = s.themes.preview.get() else {
@@ -191,7 +226,10 @@ pub(super) fn preview_bar(s: State) -> impl IntoElement {
         };
         let library = s.themes.library.get();
         let old = library.plugins.iter().find(|p| p.id == plugin.id);
-        let action = if plugin.builtin() || old == Some(&plugin) {
+        let action = if plugin.builtin()
+            || old == Some(&plugin)
+            || (old.is_none() && EXAMPLES.iter().any(|(_, p)| p == plugin.as_ref()))
+        {
             "使用主题"
         } else if old.is_some() {
             "更新并使用"
@@ -217,6 +255,22 @@ pub(super) fn preview_bar(s: State) -> impl IntoElement {
                 .rounded(px(10.))
                 .px(px(12.))
                 .py(px(7.))
+                .child(
+                    row()
+                        .gap(px(2.))
+                        .child(
+                            icon_button("上一个主题", "M15 6l-6 6 6 6", accent(), move || {
+                                step_preview(s, false)
+                            })
+                            .disabled(move || pending(s)),
+                        )
+                        .child(
+                            icon_button("下一个主题", "M9 6l6 6-6 6", accent(), move || {
+                                step_preview(s, true)
+                            })
+                            .disabled(move || pending(s)),
+                        ),
+                )
                 .child(
                     view()
                         .flex_1()
@@ -253,7 +307,7 @@ pub(super) fn preview(s: State, plugin: Arc<Plugin>) {
         Page::Custom(0)
     } else if plugin.nodes.is_some() && plugin.layouts.is_none() && plugin.shell.is_none() {
         Page::Proxies
-    } else if plugin.shell.is_some() || plugin.layouts.is_some() {
+    } else if plugin.builtin() || plugin.shell.is_some() || plugin.layouts.is_some() {
         Page::Overview
     } else {
         Page::Themes
@@ -262,30 +316,107 @@ pub(super) fn preview(s: State, plugin: Arc<Plugin>) {
     s.goto(page);
 }
 
+pub(super) fn settings_link(s: State) -> View {
+    pages::link_card(s, Page::ThemeSettings)
+}
+
+pub(super) fn classic_settings(s: State) -> View {
+    s.themes.current(|current| {
+        scrolled(stack().child(section("主题配色").child(color_picker(s, current))))
+    })
+}
+
+fn color_picker(s: State, current: &Plugin) -> View {
+    let (paint, radius) = Palette::for_plugin(current);
+    let chart = view()
+        .h(px(176.))
+        .flex_shrink_0()
+        .p(px(16.))
+        .gap(px(12.))
+        .bg(paint.surface)
+        .rounded(px(radius))
+        .border_1()
+        .border_color(paint.border)
+        .child(
+            row()
+                .child(
+                    label(current.name.clone())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(paint.ink),
+                )
+                .child(secondary(plot::label(&current.chart)).text_color(paint.muted))
+                .child(spacer())
+                .child(secondary("↓ 下载").text_color(paint.download))
+                .child(secondary("↑ 上传").text_color(paint.upload)),
+        )
+        .child(plot::thumbnail(current.chart.clone(), paint));
+    let options = row().gap(px(6.)).children(BUILTINS.iter().map(|plugin| {
+        let (colors, _) = Palette::for_plugin(plugin);
+        let selected = current == plugin;
+        control(format!("选择配色 {}", plugin.name), move || {
+            if selected {
+                return;
+            }
+            if s.themes.preview.with_untracked(Option::is_some) {
+                s.themes.try_plugin(Arc::new(plugin.clone()));
+            } else {
+                let store = s.themes.library.get_untracked();
+                s.send(Action::SaveThemes(Arc::new(store.select(plugin))));
+            }
+        })
+        .disabled(move || pending(s))
+        .accessibility_state(selected_state(selected))
+        .flex_1()
+        .min_w(px(0.))
+        .h(px(36.))
+        .p(px(4.))
+        .bg(colors.surface)
+        .border_color(if selected { selected_edge() } else { border() })
+        .hover(|h| h.border_color(accent()))
+        .child(
+            row()
+                .flex_1()
+                .items_stretch()
+                .gap(px(0.))
+                .rounded(px(4.))
+                .overflow_hidden()
+                .child(view().flex_1().bg(colors.download))
+                .child(view().flex_1().bg(colors.upload)),
+        )
+    }));
+    view()
+        .gap(px(10.))
+        .flex_shrink_0()
+        .child(chart)
+        .child(options)
+}
+
 fn tile(s: State, plugin: &Plugin, library: &Store, example: Option<Example>) -> View {
-    let name = plugin.name.clone();
+    let name = if plugin.builtin() {
+        "经典".to_owned()
+    } else {
+        plugin.name.clone()
+    };
     let selected = library.active() == plugin;
     let preview = s.themes.preview.with(|p| p.as_deref() == Some(plugin));
     let id = plugin.id.clone();
-    let builtin = plugin.builtin();
-    let installed = !builtin && library.plugins.contains(plugin);
-    let byline = if let Some(example) = example {
+    let installed = library.plugins.contains(plugin);
+    let byline = if plugin.builtin() {
+        plugin.name.clone()
+    } else if let Some(example) = example {
         match example {
             Example::Sunset => "全景概览 · 功能卡片 · 导航排序",
             Example::Tidal => "顶部导航 · 分栏概览",
             Example::Pulse => "图标侧栏 · 右侧控制台",
         }
         .to_owned()
-    } else if builtin {
-        plot::label(&plugin.chart).to_owned()
     } else {
         format!("{} · v{}", plugin.author, plugin.version)
     };
     let (paint, radius) = Palette::for_plugin(plugin);
-    let graph = thumbnail::thumbnail(plugin, paint);
-    let plugin = Arc::new(plugin.clone());
+    let target = Arc::new(plugin.clone());
     let preview_button = control(format!("预览主题 {name}"), move || {
-        self::preview(s, plugin.clone())
+        self::preview(s, target.clone())
     })
     .disabled(move || pending(s))
     .accessibility_state(selected_state(selected || preview))
@@ -297,8 +428,7 @@ fn tile(s: State, plugin: &Plugin, library: &Store, example: Option<Example>) ->
     })
     .rounded(px(radius.clamp(5., 14.)))
     .overflow_hidden()
-    .hover(|h| h.border_color(accent()))
-    .child(graph);
+    .hover(|h| h.border_color(accent()));
     let mut footer = row().gap(px(6.)).child(
         view()
             .flex_1()
@@ -327,9 +457,13 @@ fn tile(s: State, plugin: &Plugin, library: &Store, example: Option<Example>) ->
     );
     if let Some(example) = example {
         footer = footer.child(
-            button("保存 JS", move || choose_file(s, Some(example)))
-                .label(format!("保存示例 {name}"))
-                .disabled(move || pending(s)),
+            icon_button(
+                format!("保存示例 {name}"),
+                "M12 3v12M7 10l5 5 5-5M4 15v5h16v-5",
+                muted(),
+                move || choose_file(s, Some(example)),
+            )
+            .disabled(move || pending(s)),
         );
     }
     if installed {
@@ -343,7 +477,7 @@ fn tile(s: State, plugin: &Plugin, library: &Store, example: Option<Example>) ->
                     s.confirm(
                         format!("移除「{name}」"),
                         if selected {
-                            "将恢复经典橙。原始 JS 文件不受影响。"
+                            "将恢复经典主题。原始 JS 文件不受影响。"
                         } else {
                             "只移除本地安装的主题，原始 JS 文件不受影响。"
                         },
@@ -358,17 +492,12 @@ fn tile(s: State, plugin: &Plugin, library: &Store, example: Option<Example>) ->
         .flex_1()
         .min_w(px(0.))
         .gap(px(8.))
-        .child(preview_button)
+        .child(preview_button.child(thumbnail::thumbnail(plugin, paint).h(px(146.))))
         .child(footer)
 }
 
-fn catalog<'a>(
-    s: State,
-    items: impl IntoIterator<Item = &'a Plugin>,
-    library: &Store,
-    cols: usize,
-) -> View {
-    let data = items.into_iter().collect::<Vec<_>>();
+fn catalog(s: State, library: &Store, cols: usize) -> View {
+    let data = installed_themes(library);
     view().gap(px(18.)).children(data.chunks(cols).map(|line| {
         row()
             .gap(px(16.))
@@ -385,11 +514,7 @@ fn catalog<'a>(
 }
 
 pub(super) fn page(s: State) -> View {
-    let cols = computed(|| match window().width.0 {
-        n if n < 1000. => 2,
-        n if n < 1360. => 3,
-        _ => 4,
-    });
+    let cols = computed(|| if window().width.0 >= 1360. { 4 } else { 2 });
     view()
         .flex_1()
         .gap(px(12.))
@@ -408,29 +533,9 @@ pub(super) fn page(s: State) -> View {
         ))
         .child(scrolled(view().pb_4().child(dynamic(move || {
             let store = s.themes.library.get();
-            let mut body = view().gap(px(14.));
-            if !store.plugins.is_empty() {
-                body = body.child(heading("已安装插件")).child(catalog(
-                    s,
-                    &store.plugins,
-                    &store,
-                    cols.get(),
-                ));
-            }
-            let available = EXAMPLES
-                .iter()
-                .map(|(_, p)| p)
-                .filter(|p| !store.plugins.contains(p))
-                .collect::<Vec<_>>();
-            if !available.is_empty() {
-                body = body.child(heading("整窗插件示例")).child(catalog(
-                    s,
-                    available,
-                    &store,
-                    cols.get().min(3),
-                ));
-            }
-            body.child(heading("内置主题"))
-                .child(catalog(s, BUILTINS.iter(), &store, cols.get()))
+            view()
+                .gap(px(14.))
+                .child(heading("已安装的主题"))
+                .child(catalog(s, &store, cols.get()))
         }))))
 }

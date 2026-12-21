@@ -126,6 +126,11 @@ fn fresh_library_uses_sunset_and_respects_saved_choices() -> Result<()> {
     let classic = fresh.select(&BUILTINS[0]);
     classic.save(dir.path())?;
     assert_eq!(Store::load(dir.path())?, classic);
+    let colored = fresh.select(&BUILTINS[1]).select(fresh.active());
+    colored.save(dir.path())?;
+    let restored = Store::load(dir.path())?;
+    assert_eq!(restored.classic(), &BUILTINS[1]);
+    assert_eq!(restored.remove(&restored.active).active(), &BUILTINS[1]);
     fresh.remove(&fresh.active).save(dir.path())?;
     assert_eq!(Store::load(dir.path())?, Store::default());
     Ok(())
@@ -684,5 +689,64 @@ fn service_layout_round_trips_and_only_accepts_builtin_services() -> Result<()> 
         compiler::compile(&source.replace("ui.slot('node')", "ui.slot('node', {columns: 2})"))
             .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn theme_cover_import_and_reload() -> Result<()> {
+    use image::{ImageFormat, RgbImage};
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("cover.theme.js");
+    let source =
+        |uri: &str| TIDE.replace("defineTheme({", &format!("defineTheme({{cover:'{uri}',"));
+    for (mime, format) in [
+        ("image/png", ImageFormat::Png),
+        ("image/jpeg", ImageFormat::Jpeg),
+        ("image/webp", ImageFormat::WebP),
+    ] {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        RgbImage::new(48, 24).write_to(&mut bytes, format)?;
+        let uri = nsh_core::platform::clipboard::data_uri(mime, bytes.get_ref());
+        std::fs::write(&file, source(&uri))?;
+        let plugin = inspect(&file)?;
+        let installed = Store::default().select(&plugin);
+        installed.save(dir.path())?;
+        std::fs::remove_file(&file)?;
+        let restored = Store::load(dir.path())?;
+        assert_eq!(
+            restored.active().cover.as_ref().unwrap().uri().as_ref(),
+            uri
+        );
+    }
+    let big = nsh_core::platform::clipboard::data_uri(
+        "image/jpeg",
+        include_bytes!("../../assets/sunset.jpg"),
+    );
+    std::fs::write(&file, source(&big))?;
+    assert!(inspect(&file)?.cover.is_some());
+    assert!(compiler::compile(TIDE)?.cover.is_none());
+    Ok(())
+}
+
+#[test]
+fn theme_cover_rejects_external_and_invalid_images() -> Result<()> {
+    let mut oversized = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(2561, 1).write_to(&mut oversized, image::ImageFormat::Png)?;
+    for uri in [
+        "https://example.org/image.png".to_owned(),
+        "file:///tmp/cover.png".to_owned(),
+        "data:image/svg+xml;base64,PHN2Zy8+".to_owned(),
+        "data:image/png;base64,not-base64".to_owned(),
+        "data:image/webp;base64,UklGRg==".to_owned(),
+        nsh_core::platform::clipboard::data_uri(
+            "image/png",
+            include_bytes!("../../assets/sunset-preview.jpg"),
+        ),
+        nsh_core::platform::clipboard::data_uri("image/png", oversized.get_ref()),
+        nsh_core::platform::clipboard::data_uri("image/jpeg", &vec![0; 512 * 1024 + 1]),
+    ] {
+        let source = TIDE.replace("defineTheme({", &format!("defineTheme({{cover:'{uri}',"));
+        assert!(compiler::compile(&source).is_err());
+    }
     Ok(())
 }

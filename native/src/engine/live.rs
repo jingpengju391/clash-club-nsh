@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::Duration};
 use tokio::time::{Instant, timeout};
 
+const CONNECTION_BATCH_MS: u64 = 30;
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Delta {
@@ -224,7 +226,7 @@ impl Live {
             Duration::from_secs(2),
             self.rpc.subscribe(
                 "connection.watch",
-                json!({"counters":counters,"maxBatchMs":30}),
+                json!({"counters":counters,"maxBatchMs":CONNECTION_BATCH_MS}),
             ),
         )
         .await??;
@@ -441,10 +443,13 @@ impl Live {
         if !self.record {
             return Ok(());
         }
-        // Settle queued close events and sample still-open counters once.
-        let deadline = Instant::now() + Duration::from_millis(250);
+        // Allow one batch plus scheduling slack for queued closes. Continuous
+        // traffic must not keep restarting the wait before the final snapshot.
+        let window = Duration::from_millis(CONNECTION_BATCH_MS + 5);
+        let deadline = Instant::now() + 2 * window;
         while Instant::now() < deadline
-            && let Ok(Ok(rows)) = timeout(Duration::from_millis(65), self.next()).await
+            && let Ok(Ok(rows)) =
+                tokio::time::timeout_at(deadline.min(Instant::now() + window), self.next()).await
         {
             for row in rows {
                 self.apply(row, Some(db), false)?;
@@ -620,11 +625,7 @@ mod tests {
                 b.write_all(&buf).await?;
                 a.read_exact(&mut buf).await?;
             }
-            while !live.rows.is_empty() || db.detail != [51200; 2] {
-                for event in live.next().await? {
-                    live.apply(event, Some(&mut db), false)?;
-                }
-            }
+            // Leave queued closes for finish(), as when quitting during traffic.
             anyhow::Ok(())
         })
         .await??;

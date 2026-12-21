@@ -292,7 +292,7 @@ async fn lifecycle() -> Result<()> {
     let runtime = root.join("work/config.yaml");
     let active = fs::read(&runtime)?;
     // The fixture accepts a reload but never brings up a TUN interface.
-    let saved_control = fs::read(root.join("mihomo.yaml"))?;
+    let saved_control = fs::read(root.join("concord.yaml"))?;
     #[cfg(target_os = "macos")]
     {
         assert!(!state.core_authorized);
@@ -302,7 +302,7 @@ async fn lifecycle() -> Result<()> {
             .err()
             .expect("unregistered test process");
         assert!(error.to_string().contains("签名的网络服务"));
-        assert_eq!(fs::read(root.join("mihomo.yaml"))?, saved_control);
+        assert_eq!(fs::read(root.join("concord.yaml"))?, saved_control);
         assert_eq!(fs::read(&runtime)?, active);
     }
     client.send(Action::Change(Change::Set(json!({"tun":{"enable":true}}))))?;
@@ -315,7 +315,7 @@ async fn lifecycle() -> Result<()> {
     assert!(failure.contains("已恢复旧配置") && failure.contains("虚拟网卡未启用"));
     #[cfg(target_os = "macos")]
     assert!(failure.contains("登录项与扩展"));
-    assert_eq!(fs::read(root.join("mihomo.yaml"))?, saved_control);
+    assert_eq!(fs::read(root.join("concord.yaml"))?, saved_control);
     assert_eq!(fs::read(&runtime)?, active);
     #[cfg(not(target_os = "macos"))]
     assert_eq!(fs::read(root.join("work/last-accepted.yaml"))?, active);

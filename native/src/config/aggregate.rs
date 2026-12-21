@@ -98,7 +98,7 @@ pub(super) fn validate(c: &Catalog, list: &[Source]) -> Result<()> {
     Ok(())
 }
 
-// Mihomo also supports multiple filter expressions separated by a backtick.
+// The core also supports multiple filter expressions separated by a backtick.
 // Only preflight the expressions here. The core owns the actual transformations.
 fn expression(pattern: &str, label: &str) -> Result<Regex> {
     RegexBuilder::new(pattern)
@@ -167,7 +167,7 @@ impl Source {
 
         let mut provider = match &self.input {
             Input::Http { url, minutes } => {
-                // Omitting path lets Mihomo key its cache by URL, independently
+                // Omitting path lets the core key its cache by URL, independently
                 // of the user-visible name or the position in the list.
                 json!({"type":"http","url":url.trim(),"interval":minutes * 60,"size-limit":DOCUMENT_LIMIT})
             }

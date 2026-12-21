@@ -4,12 +4,24 @@
 
 ## 试用和修改
 
-1. 在「主题商店」中选择「日落橘猫」并点「保存 JS」，或复制 [sunset.theme.js](sunset.theme.js)。改用自己的 `id`、`name` 和 `author`。
+1. 在「主题商店」中选择「日落橘猫」并点击下载图标，或复制 [sunset.theme.js](sunset.theme.js)。改用自己的 `id`、`name` 和 `author`。
 2. 修改 `shell`、`pages`、`dashboard` 或 `nodes`。例如，将 `shell` 中的 `pages` 换成 `['overview', 'profiles', 'proxies', 'traffic', 'settings']`，再把 `dashboard` 中 `traffic` 和 `services` 的位置互换。
 3. 在商店点「导入 JS 插件」，选择文件并预览。首次安装点「安装并使用」。想继续修改时按 Esc，编辑原文件后再次导入。
 4. 更新已有主题时保留 `id`、修改 `version`，预览后点「更新并使用」。同 ID 的安装会替换旧内容，另存为不同的 ID 可以同时保留两个版本。请自己保留源文件。
 
 预览时，顶部栏排序和主题自定义开关只影响预览，取消后会恢复。切换节点、启停内核和修改应用设置等操作会立即生效。若导航设计不合适，使用右上角的调色板图标或 `Ctrl+K`（macOS 用 `⌘K`）回到商店。
+
+## 主题商店封面
+
+在 `defineTheme({...})` 顶层添加可选的 `cover` 字段。商店会将图片等比缩放、居中裁切以填满卡片。省略该字段时，商店根据布局和图表自动生成预览。封面仅用于商店，不影响概览横幅。
+
+封面使用内嵌的 Base64 Data URL，支持 PNG、JPG 和 WebP。每张图片编码前最多 512 KiB，宽高各不超过 2560 像素。建议使用 1200 × 450 的横图。文件路径和网络地址均不支持。
+
+在图片所在目录运行以下命令，将输出的整行粘贴到 `defineTheme({` 下一行。将 `cover.webp` 替换为自己的图片文件名。
+
+```sh
+node -e 'const f=process.argv[1], t=f.split(".").pop().toLowerCase().replace(/^jpg$/, "jpeg"); console.log("cover: "+JSON.stringify("data:image/"+t+";base64,"+require("node:fs").readFileSync(f,"base64"))+",")' cover.webp
+```
 
 ## 一个可直接导入的例子
 
@@ -209,6 +221,6 @@ defineTheme({
 
 只导入可信文件。导入时 QuickJS 运行脚本并生成布局数据。脚本没有 Node、文件、网络、订阅正文、系统代理接口或任意原生回调，交互通过宿主定义的组件完成。安装后只保存校验过的数据到 `themes.json`。重启、窗口缩放和实时流量更新都不会重新运行第三方脚本。
 
-单个源文件最多 128 KiB，生成的主题最多 64 KiB。QuickJS 设置 16 MiB 堆、256 KiB 栈和 250 ms 协作式中断。每个布局最多 96 个组件、8 层嵌套，每个容器最多 24 个子组件。主题库最多 64 个插件和 2 MiB。校验未通过时保留原有主题。主题库损坏时应用临时回退到经典橙。
+扣除封面 Data URL 后，单个源文件最多 128 KiB，生成的主题最多 64 KiB。QuickJS 设置 16 MiB 堆、256 KiB 栈和 250 ms 协作式中断。每个布局最多 96 个组件、8 层嵌套，每个容器最多 24 个子组件。主题库最多 64 个插件，含封面共计最多 2 MiB。校验未通过时保留原有主题。主题库损坏时应用临时回退到经典橙。
 
 仓库内可运行 `nub run typecheck:themes` 检查示例类型，运行 `cargo test --locked --manifest-path native/Cargo.toml --lib theme` 检查插件解析和主题切换。

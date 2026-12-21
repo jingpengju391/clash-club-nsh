@@ -217,6 +217,8 @@ declare function defineTheme(plugin: {
   name: string
   author: string
   version: string
+  /** 主题商店封面，内嵌 PNG、JPEG 或 WebP，图片最大 512 KiB。 */
+  cover?: `data:image/${'png' | 'jpeg' | 'jpg' | 'webp'};base64,${string}`
   chart?: ThemePlot
   fullBleed?: boolean
   dashboardScroll?: boolean

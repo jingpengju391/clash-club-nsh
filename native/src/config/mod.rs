@@ -67,13 +67,21 @@ fn defaults() -> Value {
     })
 }
 
+pub(crate) const CONTROL_FILE: &str = "concord.yaml";
+const LEGACY_CONTROL_FILE: &str = "mihomo.yaml";
+const TUN_DEVICE: &str = if cfg!(target_os = "macos") {
+    "utun1500"
+} else {
+    "Concord"
+};
+
 fn control_defaults() -> Value {
     json!({
         "mode":"rule","ipv6":true,"mixed-port":7890,"socks-port":7891,"port":7892,"redir-port":0,
         "tproxy-port":0,"allow-lan":false,"bind-address":"*","unified-delay":true,"tcp-concurrent":false,
         "log-level":"info","find-process-mode":"strict","profile":{"store-selected":true,"store-fake-ip":true},
         "tun":{"enable":false,"stack":"mixed","auto-route":true,"auto-detect-interface":true,
-           "auto-redirect":false,"device":if cfg!(target_os="macos"){"utun1500"}else{"Mihomo"},
+           "auto-redirect":false,"device":TUN_DEVICE,
            "dns-hijack":["any:53"],"route-exclude-address":[],"mtu":1500},
         "dns":{"enable":true,"ipv6":false,"enhanced-mode":"fake-ip","fake-ip-range":"198.18.0.1/16",
           "fake-ip-filter":["*","+.lan","+.local","time.*.com","ntp.*.com","+.market.xiaomi.com"],
@@ -123,8 +131,40 @@ pub fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
+fn migrate_sidebar(app: &mut Value) -> bool {
+    let mut changed = false;
+    if let Some(order) = app.get_mut("siderOrder").and_then(Value::as_array_mut) {
+        let mut has_core = order.iter().any(|item| item == core::ID);
+        order.retain_mut(|item| {
+            if item != "mihomo" {
+                return true;
+            }
+            changed = true;
+            if has_core {
+                return false;
+            }
+            *item = json!(core::ID);
+            has_core = true;
+            true
+        });
+    }
+    if app["lastSelectedSiderCard"] == "mihomo" {
+        app["lastSelectedSiderCard"] = json!(core::ID);
+        changed = true;
+    }
+    changed
+}
+
 impl Catalog {
     pub fn load(ws: &Workspace) -> Result<Self> {
+        Self::load_inner(ws, false)
+    }
+
+    pub(crate) fn load_for_service(ws: &Workspace) -> Result<Self> {
+        Self::load_inner(ws, true)
+    }
+
+    fn load_inner(ws: &Workspace, persist_migrations: bool) -> Result<Self> {
         let load = |name: &str, mut d: Value| -> Result<Value> {
             if let Some(text) = ws.read(name)? {
                 let v = parse(&text).with_context(|| format!("无法读取 {name}"))?;
@@ -141,17 +181,40 @@ impl Catalog {
             }
             Ok(d)
         };
+        let control_file = if ws.root.join(CONTROL_FILE).try_exists()? {
+            CONTROL_FILE
+        } else {
+            LEGACY_CONTROL_FILE
+        };
         let mut c = Self {
             app: load("config.yaml", defaults())?,
-            control: load("mihomo.yaml", control_defaults())?,
+            control: load(control_file, control_defaults())?,
             profiles: load("profile.yaml", json!({"items":[]}))?,
             overrides: load("override.yaml", json!({"items":[]}))?,
         };
+        if control_file == LEGACY_CONTROL_FILE && c.control["tun"]["device"] == "Mihomo" {
+            c.control["tun"]["device"] = json!(TUN_DEVICE);
+        }
         if c.app["core"] != core::ID {
             c.app["core"] = json!(core::ID);
         }
+        let sidebar_changed = migrate_sidebar(&mut c.app);
         c.migrate_sources();
         c.validate()?;
+        if persist_migrations {
+            let mut changes = Changes::new();
+            if sidebar_changed {
+                changes.insert("config.yaml".into(), Some(yaml(&c.app)?));
+            }
+            if control_file == LEGACY_CONTROL_FILE
+                && ws.root.join(LEGACY_CONTROL_FILE).try_exists()?
+            {
+                changes.insert(CONTROL_FILE.into(), Some(yaml(&c.control)?));
+            }
+            if !changes.is_empty() {
+                ws.stage(&changes)?.commit()?;
+            }
+        }
         Ok(c)
     }
 
@@ -299,7 +362,7 @@ impl Catalog {
                 format!("override/{}.{ext}", checked_id(id)?)
             }
             Document::Rules(id) => format!("rules/{}.yaml", checked_id(id)?),
-            Document::Control => "mihomo.yaml".into(),
+            Document::Control => CONTROL_FILE.into(),
             Document::App => "config.yaml".into(),
             Document::Runtime => "work/config.yaml".into(),
         })
@@ -338,10 +401,11 @@ impl Draft {
     }
 
     pub fn save_indices(&mut self, before: &Catalog) -> Result<()> {
+        migrate_sidebar(&mut self.catalog.app);
         self.catalog.validate()?;
         for (name, old, new) in [
             ("config.yaml", &before.app, &self.catalog.app),
-            ("mihomo.yaml", &before.control, &self.catalog.control),
+            (CONTROL_FILE, &before.control, &self.catalog.control),
             ("profile.yaml", &before.profiles, &self.catalog.profiles),
             ("override.yaml", &before.overrides, &self.catalog.overrides),
         ] {
@@ -489,7 +553,7 @@ pub fn validate_profile(value: &Value) -> Result<()> {
         ]
         .iter()
         .any(|k| value.get(k).is_some()),
-        "需要 Mihomo YAML 配置，请检查订阅格式"
+        "需要 Clash 兼容的 YAML 配置，请检查订阅格式"
     );
     for key in ["proxies", "proxy-groups", "rules", "listeners"] {
         ensure!(
@@ -504,4 +568,35 @@ pub fn validate_profile(value: &Value) -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_migration_preserves_order_and_user_agent() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ws = Workspace::open(dir.path().into())?;
+        let source = "siderOrder: [connection, mihomo, dns]\nlastSelectedSiderCard: mihomo\nuserAgent: mihomo.party";
+        std::fs::write(ws.root.join("config.yaml"), source)?;
+        let preview = Catalog::load(&ws)?;
+        assert_eq!(ws.read("config.yaml")?.unwrap(), source);
+        let app = parse(&preview.read(&ws, &Document::App)?)?;
+        assert_eq!(app["siderOrder"], json!(["connection", "concord", "dns"]));
+        assert_eq!(app["lastSelectedSiderCard"], "concord");
+        assert_eq!(app["userAgent"], "mihomo.party");
+        let catalog = Catalog::load_for_service(&ws)?;
+        assert_eq!(parse(&ws.read("config.yaml")?.unwrap())?, app);
+        let mut draft = catalog.draft();
+        draft.edit(
+            &Document::App,
+            "siderOrder: [mihomo, dns, concord]\nlastSelectedSiderCard: proxy".into(),
+        )?;
+        draft.save_indices(&catalog)?;
+        let saved = parse(draft.changes["config.yaml"].as_ref().unwrap())?;
+        assert_eq!(saved["siderOrder"], json!(["dns", "concord"]));
+        assert_eq!(saved["lastSelectedSiderCard"], "proxy");
+        Ok(())
+    }
 }

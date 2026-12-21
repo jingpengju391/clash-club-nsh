@@ -842,6 +842,7 @@ fn settings(s: State) -> View {
         .child(section("通用")
             .child(setting("外观","",appearance(s)))
             .child(setting("主题","切换界面布局，导入或编写 JS 主题插件",button("打开主题商店",move || s.goto(Page::Themes))))
+            .child(when(move || s.themes.current(|p| p.builtin()), move || themes::settings_link(s)))
             .child(login(s))
             .child(flag(s,"打开应用时自动启动","有订阅时自动运行，端口被占用时仍可选节点和测速","autoStartCore",true))
             .child(flag(s,"托盘显示速率","关闭窗口后仍订阅实时速率","traySpeed",true))

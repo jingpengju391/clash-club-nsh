@@ -50,6 +50,11 @@ pub fn App() -> impl IntoElement {
         }
     }
     on_quit_request(move || state.quit());
+    // Let AppKit keep system termination pending until the service has restored networking.
+    #[cfg(target_os = "macos")]
+    nsh_core::element::desktop::set_quit_request_options(
+        nsh_core::desktop::QuitRequestOptions::default().system(true),
+    );
     on_reopen(move || state.show());
     ui::tray(state);
     bind_view(state);

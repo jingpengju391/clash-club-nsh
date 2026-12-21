@@ -195,7 +195,7 @@ fn app_icon(path: String, cache: Icons) -> View {
         .flex_shrink_0()
         .items_center()
         .justify_center();
-    if path == "mihomo" {
+    if matches!(path.as_str(), "concord" | "mihomo") {
         return frame.child(image(logo(false)).size(px(22.)));
     }
     let cached = cache.with(|icons| icons.get(&path).cloned());

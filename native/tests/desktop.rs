@@ -18,21 +18,21 @@ fn theme_shop(app: &mut Headless) -> Result<(), String> {
     assert!(app.screen().press_target("已停止")?.is_none());
     assert!(!app.shows("label:启动内核"));
     app.wait_for("label:切换虚拟网卡")?;
-    app.press("安装并使用")?;
+    app.press("使用主题")?;
     app.wait_for_gone("返回商店", Duration::from_secs(2))?;
     app.wait_for("label:查看全部节点")?;
     app.press("label:主题商店")?;
     app.wait_for("label:保存示例 日落橘猫")?;
     app.press("label:移除主题 日落橘猫")?;
     app.press("移除主题")?;
-    app.wait_for_gone("已安装插件", Duration::from_secs(2))?;
+    app.wait_for_gone("label:移除主题 日落橘猫", Duration::from_secs(2))?;
     app.wait_for("label:保存示例 潮汐")?;
     app.press("label:保存示例 潮汐")?;
     app.wait_for("示例已保存。修改 ID 和名称后，可重新导入预览。")?;
     let source = fs::read_to_string(&plugin).unwrap();
     assert_eq!(source, include_str!("../themes/tidal.theme.js"));
     app.press("导入 JS 插件")?;
-    app.wait_for("安装并使用")?;
+    app.wait_for("使用主题")?;
     app.wait_for("返回商店")?;
     app.wait_for("↓  实时下载")?;
     app.wait_for("当前订阅")?;
@@ -40,18 +40,28 @@ fn theme_shop(app: &mut Headless) -> Result<(), String> {
     app.press("取消预览")?;
     app.wait_for_gone("↓  实时下载", Duration::from_secs(2))?;
     app.press("label:主题商店")?;
-    assert!(!app.shows("已安装插件"));
+    assert!(!app.shows("label:移除主题 潮汐"));
     app.press("导入 JS 插件")?;
-    app.wait_for("安装并使用")?;
-    app.press("安装并使用")?;
+    app.wait_for("使用主题")?;
+    app.press("使用主题")?;
     app.wait_for_gone("返回商店", Duration::from_secs(2))?;
     app.press("label:主题商店")?;
-    app.wait_for("已安装插件")?;
+    app.wait_for("已安装的主题")?;
     app.wait_for("label:移除主题 潮汐")?;
     fs::write(
         &plugin,
         source
             .replace("1.0.0", "1.1.0")
+            .replace(
+                "defineTheme({",
+                &format!(
+                    "defineTheme({{ cover: '{}',",
+                    nsh_core::platform::clipboard::data_uri(
+                        "image/jpeg",
+                        include_bytes!("../assets/sunset-preview.jpg")
+                    )
+                ),
+            )
             .replace("ui.slot('brand')", "ui.text('新导航')")
             .replace("内核管理", "控制内核"),
     )
@@ -78,7 +88,10 @@ fn restored_theme(app: &mut Headless) -> Result<(), String> {
     app.wait_for("控制内核")?;
     app.press("label:主题商店")?;
     app.wait_for("Clash Party 示例 · v1.1.0")?;
-    app.press("label:预览主题 黑曜脉冲")?;
+    app.press("label:预览主题 经典")?;
+    app.press("label:应用设置")?;
+    app.press("label:前往主题设置")?;
+    app.press("label:选择配色 黑曜脉冲")?;
     app.wait_for("取消预览")?;
     app.press_key("Escape")?;
     app.wait_for_gone("取消预览", Duration::from_secs(2))?;
@@ -87,11 +100,16 @@ fn restored_theme(app: &mut Headless) -> Result<(), String> {
     app.press("label:主题商店")?;
     app.press("label:移除主题 潮汐")?;
     app.press("移除主题")?;
-    app.wait_for_gone("已安装插件", Duration::from_secs(2))?;
-    app.press("label:预览主题 黑曜脉冲")?;
-    app.wait_for("使用主题")?;
-    app.press("使用主题")?;
-    app.wait_for_gone("使用主题", Duration::from_secs(2))?;
+    app.wait_for_gone("label:移除主题 潮汐", Duration::from_secs(2))?;
+    app.press("label:应用设置")?;
+    app.press("label:前往主题设置")?;
+    app.press("label:选择配色 黑曜脉冲")?;
+    app.wait_for("橙色等高线")?;
+    assert!(!app.shows("取消预览"));
+    app.press("label:返回应用设置")?;
+    app.press("label:前往主题设置")?;
+    app.wait_for("橙色等高线")?;
+    app.press("label:主题商店")?;
     Ok(())
 }
 
@@ -223,6 +241,8 @@ fn native_desktop() -> Result<(), String> {
                 String::from_utf8_lossy(&output.stderr)
             );
         }
+        assert!(folder.path().join("mihomo.yaml").is_file());
+        assert!(folder.path().join("concord.yaml").is_file());
         assert!(folder.path().join("profile.yaml").is_file());
         assert!(!folder.path().join(".pending").exists());
         let ws = clash_party_native::storage::Workspace::open(folder.path().to_owned()).unwrap();
@@ -292,7 +312,7 @@ fn native_desktop() -> Result<(), String> {
     app.wait_for("label:移除主题 日落橘猫")?;
     app.press("label:移除主题 日落橘猫")?;
     app.press("移除主题")?;
-    app.wait_for_gone("已安装插件", Duration::from_secs(2))?;
+    app.wait_for_gone("label:移除主题 日落橘猫", Duration::from_secs(2))?;
     app.press("网络概览")?;
     app.wait_for("添加第一份订阅")?;
     // This author-defined bottom navigation is not a registered store example.

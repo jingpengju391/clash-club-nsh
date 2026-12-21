@@ -217,6 +217,7 @@ async fn local_mcp_approvals_and_conflicts() -> Result<()> {
     let init = http
         .send("initialize", json!({"protocolVersion":"2025-06-18"}))
         .await?;
+    assert_eq!(init["serverInfo"]["name"], "clash-club");
     assert_eq!(init["protocolVersion"], "2025-06-18");
     assert_eq!(
         http.send("tools/list", json!({})).await?["tools"]

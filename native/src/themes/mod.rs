@@ -1,5 +1,6 @@
 //! Installed themes are data. Only an explicit import evaluates author code.
 mod compiler;
+mod cover;
 mod layout;
 pub use layout::*;
 mod presets;
@@ -167,6 +168,8 @@ pub struct Plugin {
     pub name: String,
     pub author: String,
     pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cover: Option<cover::Cover>,
     pub css_vars: Value,
     #[serde(default)]
     pub chart: Plot,
@@ -273,7 +276,8 @@ impl Plugin {
             "版本号需要符合语义化版本规范，如 1.0.0"
         );
         ensure!(
-            serde_json::to_vec(self)?.len() <= PLUGIN_LIMIT,
+            serde_json::to_vec(self)?.len()
+                <= PLUGIN_LIMIT + self.cover.as_ref().map_or(0, cover::Cover::len),
             "生成的主题超过 64 KiB"
         );
         let vars = self.css_vars.as_object().context("缺少 cssVars 主题配色")?;
@@ -441,6 +445,8 @@ impl Preferences {
 pub struct Store {
     pub active: String,
     pub plugins: Vec<Plugin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    classic_color: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     preferences: BTreeMap<String, Preferences>,
 }
@@ -454,9 +460,26 @@ impl Store {
             .unwrap_or(&BUILTINS[0])
     }
 
+    pub(crate) fn classic(&self) -> &Plugin {
+        BUILTINS
+            .iter()
+            .find(|p| p.id == self.active)
+            .or_else(|| {
+                BUILTINS
+                    .iter()
+                    .find(|p| Some(&p.id) == self.classic_color.as_ref())
+            })
+            .unwrap_or(&BUILTINS[0])
+    }
+
     pub(crate) fn select(&self, plugin: &Plugin) -> Self {
         let mut next = self.clone();
-        if !plugin.builtin() {
+        if plugin.builtin() {
+            next.classic_color = Some(plugin.id.clone());
+        } else {
+            if self.active.starts_with("builtin:") {
+                next.classic_color = Some(self.active.clone());
+            }
             match next.plugins.iter_mut().find(|p| p.id == plugin.id) {
                 Some(p) if p != plugin => *p = plugin.clone(),
                 Some(_) => (),
@@ -498,7 +521,7 @@ impl Store {
         next.plugins.retain(|p| p.id != id);
         next.preferences.remove(id);
         if next.active == id {
-            next.active.clear();
+            next.active = next.classic_color.clone().unwrap_or_default();
         }
         next
     }

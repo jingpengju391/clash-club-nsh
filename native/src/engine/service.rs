@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     config::{
-        Catalog, Draft, Kind, array, backup, core, local, now, string,
+        CONTROL_FILE, Catalog, Draft, Kind, array, backup, core, local, now, string,
         subscription::{self, Download},
         wireguard, yaml,
     },
@@ -233,7 +233,7 @@ impl Service {
         events: mpsc::Sender<Event>,
         views: watch::Receiver<Option<Page>>,
     ) -> Result<Self> {
-        let catalog = Catalog::load(&ws)?;
+        let catalog = Catalog::load_for_service(&ws)?;
         let (sample_tx, sample_rx) = mpsc::channel(6);
         let (download_tx, download_rx) = mpsc::channel(2);
         Ok(Self {
@@ -1591,7 +1591,7 @@ impl Service {
             }
             let patch = if !(activate && was_standby)
                 && draft.changes.len() == 1
-                && draft.changes.contains_key("mihomo.yaml")
+                && draft.changes.contains_key(CONTROL_FILE)
             {
                 self.process.as_ref().unwrap().patch_for(&cfg)
             } else {

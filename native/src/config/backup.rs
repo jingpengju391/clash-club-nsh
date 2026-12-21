@@ -1,7 +1,7 @@
 //! Only copy indexed configuration documents. Never extract
 //! arbitrary directories, caches, executables or the Electron credential vault.
 use super::{
-    Catalog, Document, Draft, Kind, string,
+    CONTROL_FILE, Catalog, Document, Draft, Kind, LEGACY_CONTROL_FILE, string,
     subscription::{parse_url, read_body},
     yaml,
 };
@@ -19,12 +19,7 @@ use std::{
 };
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-const INDICES: [&str; 4] = [
-    "config.yaml",
-    "mihomo.yaml",
-    "profile.yaml",
-    "override.yaml",
-];
+const INDICES: [&str; 4] = ["config.yaml", CONTROL_FILE, "profile.yaml", "override.yaml"];
 
 fn documents(c: &Catalog) -> Result<Vec<String>> {
     let mut out = Vec::new();
@@ -45,7 +40,7 @@ fn documents(c: &Catalog) -> Result<Vec<String>> {
 }
 
 fn allowed(path: &str) -> bool {
-    if INDICES.contains(&path) {
+    if INDICES.contains(&path) || path == LEGACY_CONTROL_FILE {
         return true;
     }
     let Some((folder, file)) = path.split_once('/') else {
@@ -122,6 +117,9 @@ pub fn import_dir(dir: &Path, old: &Catalog) -> Result<Draft> {
     for name in INDICES {
         read(&mut changes, name)?;
     }
+    if !changes.contains_key(CONTROL_FILE) {
+        read(&mut changes, LEGACY_CONTROL_FILE)?;
+    }
     let c = read_catalog(&changes)?;
     for name in documents(&c)? {
         read(&mut changes, &name)?;
@@ -168,7 +166,7 @@ fn read_catalog(changes: &Changes) -> Result<Catalog> {
     let ws = Workspace::open(dir.path().to_owned())?;
     let indices = changes
         .iter()
-        .filter(|(p, _)| INDICES.contains(&p.as_str()))
+        .filter(|(p, _)| INDICES.contains(&p.as_str()) || p.as_str() == LEGACY_CONTROL_FILE)
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     ws.stage(&indices)?.commit()?;
@@ -300,6 +298,45 @@ pub async fn download(c: &Catalog) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
     #[test]
+    fn legacy_control_migrates_without_changing_import_sources() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let ws = Workspace::open(tmp.path().into())?;
+        let old = Catalog::load(&ws)?;
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, text) in [
+            ("profile.yaml", "items: []"),
+            (
+                LEGACY_CONTROL_FILE,
+                "mixed-port: 8089\ntun: {device: Mihomo}",
+            ),
+        ] {
+            std::fs::write(tmp.path().join(name), text)?;
+            zip.start_file(name, SimpleFileOptions::default())?;
+            zip.write_all(text.as_bytes())?;
+        }
+        for draft in [
+            import_zip(&zip.finish()?.into_inner(), &old)?,
+            import_dir(tmp.path(), &old)?,
+        ] {
+            assert_eq!(draft.catalog.control["mixed-port"], 8089);
+            assert_eq!(
+                draft.catalog.control["tun"]["device"],
+                super::super::TUN_DEVICE
+            );
+            assert!(draft.changes.contains_key(CONTROL_FILE));
+        }
+        assert!(ws.read(CONTROL_FILE)?.is_none());
+        std::fs::write(
+            tmp.path().join(LEGACY_CONTROL_FILE),
+            "tun: {device: utun42}",
+        )?;
+        Catalog::load_for_service(&ws)?;
+        std::fs::write(tmp.path().join(LEGACY_CONTROL_FILE), "invalid")?;
+        assert_eq!(Catalog::load(&ws)?.control["tun"]["device"], "utun42");
+        Ok(())
+    }
+
+    #[test]
     fn roundtrip_preserves_documents_without_enabling_privileged_settings() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let ws = Workspace::open(tmp.path().into())?;
@@ -322,7 +359,7 @@ mod tests {
         let data = export(&ws, &d.catalog)?;
         let mut zip = ZipArchive::new(Cursor::new(&data))?;
         let mut text = String::new();
-        zip.by_name("mihomo.yaml")?.read_to_string(&mut text)?;
+        zip.by_name(CONTROL_FILE)?.read_to_string(&mut text)?;
         assert!(!text.contains("never-upload"));
         let restored = import_zip(&data, &old)?;
         assert!(restored.catalog.control.get("mesh").is_none());

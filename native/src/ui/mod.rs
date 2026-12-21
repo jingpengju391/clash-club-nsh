@@ -67,6 +67,7 @@ impl Page {
             Self::Dns => "DNS",
             Self::Sniffer => "域名嗅探",
             Self::Themes => "主题商店",
+            Self::ThemeSettings => "主题设置",
             Self::Settings => "应用设置",
             Self::Custom(_) => "主题页面",
         }
@@ -98,7 +99,7 @@ impl Page {
             Self::Dns => "M4 4h16v6H4zM4 14h16v6H4zM7 7h1M7 17h1",
             Self::Sniffer => "M3 10a7 7 0 1 0 14 0 7 7 0 1 0-14 0M15 15l6 6M7 10h2l1-2 2 4 1-2",
             Self::Custom(_) => "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
-            Self::Themes => {
+            Self::Themes | Self::ThemeSettings => {
                 "M12 3a9 9 0 1 0 0 18c5 0-1-6 4-6h1a4 4 0 0 0 4-4c0-4-4-8-9-8ZM7 12h.2M9 8h.2M14 7h.2M17 10h.2"
             }
             Self::Settings => {
@@ -110,6 +111,7 @@ impl Page {
     fn content(self, s: State) -> View {
         match self {
             Self::Themes => themes::page(s),
+            Self::ThemeSettings => themes::classic_settings(s),
             Self::Overview => overview::page(s),
             Self::Profiles => library::library(s, Kind::Profile),
             Self::Overrides => library::library(s, Kind::Override),

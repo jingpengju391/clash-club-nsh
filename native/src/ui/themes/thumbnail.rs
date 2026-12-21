@@ -8,6 +8,14 @@ fn bar(width: f32, height: f32, color: AdaptiveColor) -> View {
 // Illustrate the frame rather than mounting actual controls or live streams
 // in a tile. Only the full-window preview binds to application data.
 pub(super) fn thumbnail(plugin: &Plugin, p: Palette) -> View {
+    if let Some(cover) = &plugin.cover {
+        return view().relative().overflow_hidden().child(
+            image(nsh_core::element::ImageSrc::from(cover.uri()))
+                .absolute()
+                .size_full()
+                .object_fit(nsh_core::ResizeMode::Cover),
+        );
+    }
     let graph = plot::thumbnail(plugin.chart.clone(), p);
     let Some(shell) = &plugin.shell else {
         return row()

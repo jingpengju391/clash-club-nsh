@@ -213,7 +213,7 @@ async fn rpc(r: Value, policy: Policy, requests: mpsc::Sender<Call>) -> Response
                 _ => "2025-11-25",
             };
             json!({"protocolVersion":version,"capabilities":{"tools":{}},
-                "serverInfo":{"name":"mihomo-party","version":env!("CLASH_CLUB_VERSION")}})
+                "serverInfo":{"name":"clash-club","version":env!("CLASH_CLUB_VERSION")}})
         }
         "ping" => json!({}),
         "tools/list" => {

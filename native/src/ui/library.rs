@@ -54,7 +54,7 @@ pub(super) fn backup(s: State) {
 }
 
 pub(super) fn import(s: State, path: PathBuf) {
-    s.confirm("导入备份或旧版配置",format!("将导入选定的订阅、覆写和规则。仅导入已保存的 Mihomo 配置，旧版内置服务的订阅将保留为本地快照。替换前会自动备份。不会改动源文件。请确认信任其中的 JavaScript 脚本。\n\n{}",path.display()),Action::Import(path));
+    s.confirm("导入备份或旧版配置",format!("将导入选定的订阅、覆写和规则。仅导入已保存的 YAML 配置，旧版内置服务的订阅将保留为本地快照。替换前会自动备份。不会改动源文件。请确认信任其中的 JavaScript 脚本。\n\n{}",path.display()),Action::Import(path));
 }
 
 fn metadata(item: &Value, kind: Kind) -> String {

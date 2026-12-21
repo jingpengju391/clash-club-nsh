@@ -40,6 +40,8 @@ pub enum Page {
     Sniffer,
     Themes,
     Settings,
+    #[serde(skip)]
+    ThemeSettings,
     // Only the active theme can resolve a page index. Saved layouts use stable IDs.
     #[serde(skip)]
     Custom(u8),

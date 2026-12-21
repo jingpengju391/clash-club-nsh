@@ -18,6 +18,7 @@ pub(crate) static BUILTINS: LazyLock<Vec<Plugin>> = LazyLock::new(|| {
         author: "Clash Party".into(),
         api_version: 1,
         version: "1.0.0".into(),
+        cover: None,
         css_vars: json!({
             "theme": { "radius": format!("{radius}px") },
             "light": colors(light), "dark": colors(dark)

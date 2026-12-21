@@ -205,6 +205,8 @@ impl State {
             return;
         }
         self.quitting.set(true);
+        #[cfg(target_os = "macos")]
+        self.open.set(false);
         self.busy.set(true);
         self.notify(if restart {
             "更新已安装，正在重启…"
@@ -243,7 +245,7 @@ impl State {
         self.card_path.with(|path| {
             if let Some(i) = path.iter().position(|p| *p == page) {
                 path.truncate(i);
-            } else if matches!(current, Page::Custom(_)) {
+            } else if matches!(current, Page::Custom(_)) || page == Page::ThemeSettings {
                 path.push(current);
             } else {
                 path.clear();
@@ -503,7 +505,10 @@ impl State {
         }
         match event {
             Event::Themes(store) => {
-                if self.themes.current(|p| p != store.active()) {
+                if self.themes.current(|p| p != store.active())
+                    && !(self.page.get_untracked() == Page::ThemeSettings
+                        && store.active().builtin())
+                {
                     self.leave_theme_pages();
                 }
                 self.themes.saved(store);
@@ -846,7 +851,10 @@ impl State {
 
     pub(super) fn leave_theme_pages(self) {
         self.card_path.with(Vec::clear);
-        if matches!(self.page.get_untracked(), Page::Custom(_)) {
+        if matches!(
+            self.page.get_untracked(),
+            Page::Custom(_) | Page::ThemeSettings
+        ) {
             self.show_page(Page::Overview);
         }
     }

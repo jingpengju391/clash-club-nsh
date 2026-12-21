@@ -861,13 +861,13 @@ fn theme_pages_install_keeps_the_preview_order_and_cards_clear_of_actions() -> R
     app.wait_for("label:主题商店")?;
     app.press("label:主题商店")?;
     app.press("label:预览主题 日落橘猫")?;
-    app.wait_for("安装并使用")?;
+    app.wait_for("使用主题")?;
     app.press("label:更多")?;
     for width in [892., 1050.] {
         app.set_viewport(size(px(width), px(600.)))?;
         app.wait_for("label:前往主题设置")?;
         let last = app.screen().layout("label:前往主题设置")?.unwrap();
-        let apply = app.screen().layout("安装并使用")?.unwrap();
+        let apply = app.screen().layout("使用主题")?.unwrap();
         assert!(
             !last.clipped
                 && !last.hidden
@@ -878,11 +878,11 @@ fn theme_pages_install_keeps_the_preview_order_and_cards_clear_of_actions() -> R
     app.press("label:前往主题设置")?;
     app.press("label:上移更多")?;
     assert!(more_before_settings(&app));
-    app.press("安装并使用")?;
+    app.press("使用主题")?;
     app.wait_for("label:返回更多")?;
     app.press("label:返回更多")?;
     app.wait_for("example.org")?;
-    assert!(!app.shows("安装并使用") && more_before_settings(&app));
+    assert!(!app.shows("使用主题") && more_before_settings(&app));
     Ok(())
 }
 
@@ -2158,6 +2158,67 @@ fn accepted_selection_never_reverts_to_a_stale_list_and_rule_rejections_do_rever
 }
 
 #[test]
+fn theme_preview_cycles_through_layouts_and_colors() -> Result<(), String> {
+    let mut app = fixture(892., 600.);
+    app.wait_for("代理组与节点")?;
+    app.press("label:主题商店")?;
+    app.wait_for("已安装的主题")?;
+    assert!(!app.shows("label:选择配色 青岚水墨"));
+    for name in ["经典", "日落橘猫", "潮汐", "脉冲控制台"] {
+        app.wait_for(&format!("label:预览主题 {name}"))?;
+    }
+    assert!(!app.shows("主题设置"));
+    app.press("label:预览主题 经典")?;
+    app.wait_for("正在预览 · 经典橙")?;
+    app.press("label:应用设置")?;
+    app.press("label:前往主题设置")?;
+    app.wait_for("主题配色")?;
+    app.wait_for("label:返回应用设置")?;
+    app.wait_for("双色折线")?;
+    let header = app.screen().layout("双色折线")?.unwrap();
+    let first = app.screen().layout("label:选择配色 经典橙")?.unwrap();
+    let last = app.screen().layout("label:选择配色 青岚水墨")?.unwrap();
+    assert!(
+        !first.clipped && !last.clipped && !first.hidden && !last.hidden,
+        "{first:?} {last:?}"
+    );
+    assert_eq!(first.bounds.origin.y, last.bounds.origin.y);
+    assert!(first.bounds.origin.y.0 - header.bounds.origin.y.0 > 140.);
+    app.press("label:选择配色 青岚水墨")?;
+    app.wait_for("青绿山峦")?;
+    app.press("label:返回应用设置")?;
+    app.press("label:前往主题设置")?;
+    app.wait_for("青绿山峦")?;
+    app.wait_for_gone("双色折线", Duration::from_secs(1))?;
+    let option = app.screen().layout("label:选择配色 经典橙")?.unwrap();
+    assert!(!option.hidden && !option.clipped, "{option:?}");
+    app.press("label:选择配色 经典橙")?;
+    app.wait_for("正在预览 · 经典橙")?;
+    for key in ["label:上一个主题", "label:下一个主题", "使用主题"] {
+        let item = app.screen().layout(key)?.unwrap();
+        assert!(!item.hidden && !item.clipped, "{key}: {item:?}");
+    }
+    app.press("label:下一个主题")?;
+    app.wait_for("正在预览 · 日落橘猫")?;
+    app.press("label:上一个主题")?;
+    app.wait_for("正在预览 · 经典橙")?;
+    app.press("label:上一个主题")?;
+    app.wait_for("↓  下载速率")?;
+    app.press("label:上一个主题")?;
+    app.wait_for("↓  实时下载")?;
+    app.press("label:上一个主题")?;
+    app.wait_for("正在预览 · 日落橘猫")?;
+    app.press("label:上一个主题")?;
+    app.wait_for("正在预览 · 经典橙")?;
+    app.press("label:下一个主题")?;
+    app.wait_for("正在预览 · 日落橘猫")?;
+    app.press("取消预览")?;
+    app.wait_for_gone("label:下一个主题", Duration::from_secs(1))?;
+    app.wait_for("label:系统代理开关")?;
+    Ok(())
+}
+
+#[test]
 fn theme_frames_replace_navigation_and_keep_virtual_proxy_actions() -> Result<(), String> {
     for os in [
         nsh_core::platform::Os::Windows,
@@ -2166,7 +2227,7 @@ fn theme_frames_replace_navigation_and_keep_virtual_proxy_actions() -> Result<()
         let mut app = fixture_on(Root::of::<RunningFixture>(), os, 1120., 740.);
         app.wait_for("代理组与节点")?;
         app.press("label:主题商店")?;
-        app.wait_for("整窗插件示例")?;
+        app.wait_for("已安装的主题")?;
         app.press("label:预览主题 潮汐")?;
         app.wait_for("↓  实时下载")?;
         let top = app.screen().layout("label:代理组")?.unwrap();
@@ -2261,7 +2322,7 @@ fn sunset_preview_keeps_navigation_and_services_in_view() -> Result<(), String> 
             let meter = visible("label:查看下载详情")?;
             let node = visible("label:查看 Discord 服务状态")?;
             let delay = visible("label:查看 Bilibili 服务状态")?;
-            let apply = visible("安装并使用")?;
+            let apply = visible("使用主题")?;
             assert!(
                 nav.origin.y.0 < 58.
                     && mode.origin.y < toggle.origin.y
