@@ -29,6 +29,12 @@ fn entry(
             line = line.child(secondary("开启系统代理或虚拟网卡时授权后台服务"));
         }
         if state.pid.is_some() {
+            if state.standby && state.config.control["tun"]["enable"] == true {
+                line = line.child(
+                    button("取消自动开启 TUN", move || s.send(Action::Tun(false)))
+                        .disabled(move || s.busy.get() || s.feedback.core_pending()),
+                );
+            }
             return line.child(
                 button("停止 Concord", move || s.send(Action::Stop)).disabled(move || s.busy.get()),
             );

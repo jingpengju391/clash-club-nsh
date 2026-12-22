@@ -1025,8 +1025,21 @@ impl Service {
             let suspend = !self.core_authorized();
             #[cfg(not(target_os = "macos"))]
             let suspend = false;
-            self.apply_runtime(self.catalog.draft(), true, true, suspend)
-                .await?;
+            if let Err(error) = self
+                .apply_runtime(self.catalog.draft(), true, true, suspend)
+                .await
+            {
+                if !suspend && self.catalog.control["tun"]["enable"] == true && self.standby() {
+                    self.apply_runtime(self.catalog.draft(), true, true, true)
+                        .await?;
+                    self.emit(Event::Failure(format!(
+                        "虚拟网卡未能启动，已仅开启系统代理：{error:#}"
+                    )))
+                    .await;
+                } else {
+                    return Err(error);
+                }
+            }
         }
         let mixed = if interactive {
             MixedPort::RetryOnce

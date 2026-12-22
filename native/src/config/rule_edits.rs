@@ -530,6 +530,7 @@ mod tests {
             json!({"name":"B"}),
             "rules: ['MATCH,DIRECT']".into(),
         )?;
+        d.catalog.control["mesh"]["tailscale"]["enable"] = json!(true);
         let text = "rule-overrides:\n  prepend: ['DOMAIN,local,TAILSCALE']\ntun:\n  route-exclude-address: [192.168.9.0/24]\n";
         d.save_full_subscription_override(&a, None, text.into())?;
         let id = binding(&d.catalog, &a);
@@ -607,6 +608,7 @@ mod tests {
             json!({"name":"New"}),
             "rules: ['MATCH,DIRECT']".into(),
         )?;
+        d.catalog.control["mesh"]["tailscale"]["enable"] = json!(true);
         let rules = "prepend: ['DOMAIN,local,TAILSCALE']";
         d.edit(&Document::Rules(a.clone()), rules.into())?;
         let expected = d.compile(&ws)?["rules"].clone();
@@ -653,7 +655,8 @@ mod tests {
     fn subscription_rules_bind_share_and_rebind_without_changing_rule_order() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let ws = Workspace::open(dir.path().into())?;
-        let old = Catalog::load(&ws)?;
+        let mut old = Catalog::load(&ws)?;
+        old.control["mesh"]["tailscale"]["enable"] = json!(true);
         let mut d = old.draft();
         let a = d.add(
             Kind::Profile,
