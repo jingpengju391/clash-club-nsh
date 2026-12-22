@@ -2,6 +2,7 @@
 //! 1. Right-click node plugins (built-in probes + custom QuickJS scripts).
 //! 2. Provider (airport) plugins implementing `cpx-plugin/2` (`deploy/gateway/`).
 pub mod cpx;
+pub mod mesl;
 pub mod node;
 
 use crate::storage::{Workspace, atomic_write};
@@ -145,6 +146,9 @@ pub struct ProviderPlugin {
 pub struct PluginSnapshot {
     pub node_plugins: Vec<NodePlugin>,
     pub providers: Vec<ProviderPlugin>,
+    pub mesl_enabled: bool,
+    pub mesl_logged_in: bool,
+    pub mesl_email: String,
 }
 
 impl PluginSnapshot {
@@ -162,11 +166,27 @@ pub enum PluginAction {
     ToggleNodePlugin(String, bool),
     ImportNodePlugin(PathBuf),
     RemoveNodePlugin(String),
-    RunNodePlugin { plugin_id: String, proxy: String },
+    RunNodePlugin {
+        plugin_id: String,
+        proxy: String,
+    },
     ImportProvider(PathBuf),
     LoginProvider(String),
     RefreshProvider(String),
     RemoveProvider(String),
+    ToggleMesl(bool),
+    LogoutMesl,
+    MeslLogin {
+        profile_id: String,
+        email: String,
+        password: String,
+    },
+    MeslVerify {
+        profile_id: String,
+        ticket: String,
+        kind: mesl::MeslChallengeKind,
+        code: String,
+    },
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -214,7 +234,23 @@ impl PluginStore {
         atomic_write(&ws.root.join(STORE_FILE), &bytes).context("无法保存插件配置")
     }
 
-    pub fn snapshot(&self) -> PluginSnapshot {
+    pub fn mesl_enabled(&self) -> bool {
+        !self.disabled_builtins.contains(mesl::BUILTIN_MESL)
+    }
+
+    pub fn toggle_mesl(&mut self, enabled: bool) {
+        if enabled {
+            self.disabled_builtins.remove(mesl::BUILTIN_MESL);
+        } else {
+            self.disabled_builtins.insert(mesl::BUILTIN_MESL.to_owned());
+        }
+    }
+
+    pub fn mesl_session_path(ws: &Workspace) -> PathBuf {
+        ws.root.join(KEY_DIR).join("builtin-mesl.json")
+    }
+
+    pub fn snapshot(&self, ws: &Workspace) -> PluginSnapshot {
         let mut node_plugins: Vec<NodePlugin> = node::builtins()
             .into_iter()
             .map(|mut p| {
@@ -223,17 +259,28 @@ impl PluginStore {
             })
             .collect();
         node_plugins.extend(self.custom_node_plugins.iter().cloned());
+        let mesl_session = mesl::load_session(&Self::mesl_session_path(ws));
         PluginSnapshot {
             node_plugins,
             providers: self.providers.clone(),
+            mesl_enabled: self.mesl_enabled(),
+            mesl_logged_in: mesl_session
+                .auth_data
+                .as_deref()
+                .is_some_and(|s| !s.is_empty()),
+            mesl_email: mesl_session.email,
         }
     }
 
     pub fn find_node_plugin(&self, id: &str) -> Option<NodePlugin> {
-        self.snapshot()
-            .node_plugins
-            .into_iter()
+        if let Some(mut p) = node::builtins().into_iter().find(|p| p.id == id) {
+            p.enabled = !self.disabled_builtins.contains(&p.id);
+            return Some(p);
+        }
+        self.custom_node_plugins
+            .iter()
             .find(|p| p.id == id)
+            .cloned()
     }
 
     pub fn toggle_node_plugin(&mut self, id: &str, enabled: bool) -> Result<()> {

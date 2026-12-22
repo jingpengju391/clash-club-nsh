@@ -280,6 +280,27 @@ fn entry(
                 })
                 .disabled(waiting)
             }));
+            if kind == Kind::Profile
+                && crate::engine::plugins::mesl::matches_url(string(item, "url"))
+            {
+                let key = id.clone();
+                let pname = name.clone();
+                actions = actions.child(dynamic(move || {
+                    if !s.plugins.get().mesl_enabled {
+                        return view();
+                    }
+                    let key = key.clone();
+                    let pname = pname.clone();
+                    button("登录更新", move || {
+                        s.mesl_challenge.set(None);
+                        s.panel.set(Some(Panel::MeslLogin {
+                            profile_id: key.clone(),
+                            profile_name: pname.clone(),
+                        }));
+                    })
+                    .disabled(move || s.busy.get())
+                }));
+            }
         } else {
             actions = actions.child(secondary("请在旧版更新此订阅"));
         }

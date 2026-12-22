@@ -19,6 +19,7 @@ pub(super) fn overlay(s: State, value: Panel) -> View {
             if !res.services.is_empty() { 740. } else { 620. },
             if !res.services.is_empty() { 716. } else { 460. },
         ),
+        Panel::MeslLogin { .. } => ("MESL 登录更新".into(), 480., 360.),
         Panel::ConnectionDetail(detail) => (detail.title.clone(), 720., 510.),
         Panel::ConnectionRule(..) => ("添加前置规则".into(), 580., 520.),
         Panel::Rename(..) => ("重命名".into(), 470., 232.),
@@ -336,6 +337,10 @@ fn panel(s: State, panel: Panel, compact: Signal<bool>) -> View {
         }
         Panel::Detail(title, text) => detail(s, title, text, view()),
         Panel::NodePluginResult(res) => plugins::result_panel(s, res),
+        Panel::MeslLogin {
+            profile_id,
+            profile_name,
+        } => plugins::mesl_login_panel(s, profile_id, profile_name),
         Panel::ConnectionDetail(connection) => {
             let request = connection.clone();
             detail(
@@ -418,6 +423,7 @@ fn source(s: State, kind: Kind, id: String) -> View {
             .unwrap_or(30)
             .to_string(),
     );
+    let save_id = id.clone();
     let save = move || {
         let Ok(mins) = minutes.get_untracked().parse::<u32>() else {
             s.error("请填写更新间隔".into());
@@ -440,7 +446,12 @@ fn source(s: State, kind: Kind, id: String) -> View {
             "userAgent":agent.get_untracked().trim(),"userAgentPreset":agent_preset.get_untracked(),
             "interval":mins,"updateTimeout":secs,"autoUpdate":update.get_untracked(),
             "useProxy":via.get_untracked(),"allowFixedInterval":fixed.get_untracked()});
-        s.change(Change::Source(kind, id.clone(), status.revision, patch))
+        s.change(Change::Source(
+            kind,
+            save_id.clone(),
+            status.revision,
+            patch,
+        ))
     };
     content(
         s,
@@ -450,7 +461,40 @@ fn source(s: State, kind: Kind, id: String) -> View {
             stack()
                 .child(
                     section("来源与认证")
-                        .child(field("配置地址", "https://…", address, true))
+                        .child(revealable_url_field(s, address, false))
+                        .child(dynamic(move || {
+                            if kind == Kind::Profile
+                                && s.plugins.get().mesl_enabled
+                                && crate::engine::plugins::mesl::matches_url(&address.get())
+                            {
+                                let pid = id.clone();
+                                let pname = s
+                                    .config()
+                                    .and_then(|c| c.item(Kind::Profile, &pid).ok().cloned())
+                                    .map(|v| string(&v, "name").to_owned())
+                                    .unwrap_or_else(|| "MESL".into());
+                                return row()
+                                    .gap(px(8.))
+                                    .px(px(10.))
+                                    .py(px(8.))
+                                    .rounded(px(8.))
+                                    .bg(inset())
+                                    .items_center()
+                                    .child(
+                                        secondary("已匹配 MESL 订阅插件（临时链接 10 分钟有效）")
+                                            .flex_1()
+                                            .truncate(),
+                                    )
+                                    .child(button("登录更新", move || {
+                                        s.mesl_challenge.set(None);
+                                        s.panel.set(Some(Panel::MeslLogin {
+                                            profile_id: pid.clone(),
+                                            profile_name: pname.clone(),
+                                        }));
+                                    }));
+                            }
+                            view()
+                        }))
                         .child(field("Authorization", "可选，完整请求头的值", auth, true))
                         .child(user_agents::source_field(s, agent_preset, agent))
                         .child(when(
@@ -664,10 +708,9 @@ fn add(s: State, kind: Kind, compact: Signal<bool>) -> View {
                     move || {
                         scrolled(
                             card()
-                                .child(secondary("配置地址"))
-                                .child(text_field("配置地址", "https://…", address, true, true))
+                                .child(revealable_url_field(s, address, true))
                                 .child(secondary(
-                                    "地址会隐藏显示。保存时下载并检查配置，默认仅手动更新。",
+                                    "默认隐藏显示，可点击「显示」查看。保存时下载并检查配置，默认仅手动更新。",
                                 ))
                                 .child(row().child(disclosure(
                                     "认证与更新设置",
@@ -955,4 +998,47 @@ fn webdav(s: State) -> View {
         .child(field("服务器","https://…",url,false)).child(field("备份目录","clash-party",dir,false))
         .child(field("用户名","用户名",user,false)).child(field("密码","应用专用密码",password,true))
         .child(secondary("连接信息保存在本机私有配置目录。上传的 ZIP 包含订阅地址和节点配置，请使用受信任的 WebDAV 服务。")))))
+}
+
+fn revealable_url_field(s: State, value: Signal<String>, auto_focus: bool) -> View {
+    let shown = signal(false);
+    view()
+        .gap(px(6.))
+        .child(
+            row()
+                .items_center()
+                .gap(px(6.))
+                .child(secondary("配置地址"))
+                .child(spacer())
+                .child(
+                    control("切换配置地址显示", move || {
+                        shown.update(|v| *v = !*v)
+                    })
+                    .px(px(6.))
+                    .py(px(2.))
+                    .rounded(px(6.))
+                    .hover(|h| h.bg(hover()))
+                    .child(secondary(move || if shown.get() { "隐藏" } else { "显示" })),
+                )
+                .child(dynamic(move || {
+                    if value.with(|v| v.trim().is_empty()) {
+                        return view();
+                    }
+                    control("复制配置地址", move || {
+                        let text = value.get_untracked().trim().to_owned();
+                        spawn(async move {
+                            let _ = set_clipboard_text(text).await;
+                            s.notify("已复制配置地址");
+                        });
+                    })
+                    .px(px(6.))
+                    .py(px(2.))
+                    .rounded(px(6.))
+                    .hover(|h| h.bg(hover()))
+                    .child(secondary("复制"))
+                })),
+        )
+        .child(dynamic_view(move || {
+            text_field("配置地址", "https://…", value, !shown.get(), auto_focus)
+        }))
 }

@@ -309,7 +309,7 @@ impl Service {
             self.emit(Event::Themes(Arc::new(store))).await;
         }
         self.mcp_init().await;
-        self.emit(Event::Plugins(Arc::new(self.plugins.snapshot())))
+        self.emit(Event::Plugins(Arc::new(self.plugins.snapshot(&self.ws))))
             .await;
         self.status().await;
         if failed {
@@ -1488,7 +1488,20 @@ impl Service {
             self.retry_at.insert(id.clone(), now() + 5 * 60_000);
         }
         let mut d = self.catalog.draft();
-        let mut download = job.result?;
+        let mut download = match job.result {
+            Ok(download) => download,
+            Err(err) => {
+                if job.kind == Kind::Profile
+                    && self.plugins.mesl_enabled()
+                    && super::plugins::mesl::matches_url(string(&job.item, "url"))
+                {
+                    return Err(anyhow::anyhow!(
+                        "MESL 临时订阅链接可能已过期（仅 10 分钟有效），请点击该订阅的「登录更新」重新获取订阅地址：{err:#}"
+                    ));
+                }
+                return Err(err);
+            }
+        };
         if job.kind == Kind::Profile {
             self.convert_profile(&mut download.item, &mut download.text)
                 .await?;
@@ -1572,8 +1585,25 @@ impl Service {
     }
 
     async fn emit_plugins(&self) {
-        self.emit(Event::Plugins(Arc::new(self.plugins.snapshot())))
+        self.emit(Event::Plugins(Arc::new(self.plugins.snapshot(&self.ws))))
             .await;
+    }
+
+    async fn apply_mesl_profile(
+        &mut self,
+        profile_id: &str,
+        new_url: String,
+        yaml_text: String,
+    ) -> Result<()> {
+        let mut draft = self.catalog.draft();
+        draft.edit(&Document::Profile(profile_id.to_owned()), yaml_text)?;
+        if let Ok(item) = draft.catalog.item_mut(Kind::Profile, profile_id) {
+            item["url"] = json!(new_url);
+            item["updated"] = json!(now());
+        }
+        let reload = draft.catalog.current() == profile_id;
+        self.apply(draft, reload).await?;
+        Ok(())
     }
 
     async fn apply_provider_yaml(
@@ -1760,6 +1790,103 @@ impl Service {
                 self.emit_plugins().await;
                 self.emit(Event::Notice(format!("已卸载机场插件「{}」", plugin.name)))
                     .await;
+            }
+            ToggleMesl(enabled) => {
+                self.plugins.toggle_mesl(enabled);
+                self.plugins.save(&self.ws)?;
+                self.emit_plugins().await;
+            }
+            LogoutMesl => {
+                let path = super::plugins::PluginStore::mesl_session_path(&self.ws);
+                let mut session = super::plugins::mesl::load_session(&path);
+                session.auth_data = None;
+                super::plugins::mesl::save_session(&path, &session)?;
+                self.emit_plugins().await;
+                self.emit(Event::Notice("已清除 MESL 登录状态".into()))
+                    .await;
+            }
+            MeslLogin {
+                profile_id,
+                email,
+                password,
+            } => {
+                ensure!(
+                    self.catalog.item(Kind::Profile, &profile_id).is_ok(),
+                    "找不到对应的订阅记录"
+                );
+                let path = super::plugins::PluginStore::mesl_session_path(&self.ws);
+                let mut session = super::plugins::mesl::ensure_device_id(&path)?;
+                session.email = email.trim().to_owned();
+                super::plugins::mesl::save_session(&path, &session)?;
+                match super::plugins::mesl::login_start(&email, &password, &session.device_id)
+                    .await?
+                {
+                    super::plugins::mesl::MeslLoginOutcome::Done(auth_data) => {
+                        session.auth_data = Some(auth_data.clone());
+                        super::plugins::mesl::save_session(&path, &session)?;
+                        let (new_url, yaml) =
+                            super::plugins::mesl::open_and_fetch(&auth_data).await?;
+                        self.apply_mesl_profile(&profile_id, new_url, yaml).await?;
+                        self.emit_plugins().await;
+                        self.emit(Event::MeslDone(profile_id)).await;
+                        self.emit(Event::Notice("MESL 订阅已重新开启并更新".into()))
+                            .await;
+                    }
+                    super::plugins::mesl::MeslLoginOutcome::Challenge {
+                        ticket,
+                        kind,
+                        prompt,
+                    } => {
+                        self.emit(Event::MeslChallenge(super::plugins::mesl::MeslChallenge {
+                            profile_id,
+                            ticket,
+                            kind,
+                            prompt,
+                        }))
+                        .await;
+                    }
+                }
+            }
+            MeslVerify {
+                profile_id,
+                ticket,
+                kind,
+                code,
+            } => {
+                ensure!(
+                    self.catalog.item(Kind::Profile, &profile_id).is_ok(),
+                    "找不到对应的订阅记录"
+                );
+                let path = super::plugins::PluginStore::mesl_session_path(&self.ws);
+                let mut session = super::plugins::mesl::ensure_device_id(&path)?;
+                match super::plugins::mesl::login_verify(&ticket, kind, &code, &session.device_id)
+                    .await?
+                {
+                    super::plugins::mesl::MeslLoginOutcome::Done(auth_data) => {
+                        session.auth_data = Some(auth_data.clone());
+                        super::plugins::mesl::save_session(&path, &session)?;
+                        let (new_url, yaml) =
+                            super::plugins::mesl::open_and_fetch(&auth_data).await?;
+                        self.apply_mesl_profile(&profile_id, new_url, yaml).await?;
+                        self.emit_plugins().await;
+                        self.emit(Event::MeslDone(profile_id)).await;
+                        self.emit(Event::Notice("MESL 订阅已重新开启并更新".into()))
+                            .await;
+                    }
+                    super::plugins::mesl::MeslLoginOutcome::Challenge {
+                        ticket,
+                        kind,
+                        prompt,
+                    } => {
+                        self.emit(Event::MeslChallenge(super::plugins::mesl::MeslChallenge {
+                            profile_id,
+                            ticket,
+                            kind,
+                            prompt,
+                        }))
+                        .await;
+                    }
+                }
             }
         }
         Ok(())
@@ -2555,6 +2682,39 @@ impl Service {
                 {
                     let res = self.refresh_provider_plugin(&pid).await;
                     self.complete(ticket, res).await;
+                } else if kind == Kind::Profile
+                    && self.plugins.mesl_enabled()
+                    && super::plugins::mesl::matches_url(string(&item, "url"))
+                {
+                    let path = super::plugins::PluginStore::mesl_session_path(&self.ws);
+                    let mut session = super::plugins::mesl::load_session(&path);
+                    if let Some(auth_data) = session.auth_data.clone().filter(|s| !s.is_empty()) {
+                        let res = match super::plugins::mesl::open_and_fetch(&auth_data).await {
+                            Ok((new_url, yaml)) => {
+                                self.apply_mesl_profile(&id, new_url, yaml).await
+                            }
+                            Err(err) => {
+                                session.auth_data = None;
+                                let _ = super::plugins::mesl::save_session(&path, &session);
+                                self.emit_plugins().await;
+                                Err(anyhow::anyhow!(
+                                    "MESL 登录状态已失效或临时订阅已过期，请点击该订阅的「登录更新」重新获取：{err:#}"
+                                ))
+                            }
+                        };
+                        match res {
+                            Ok(()) => {
+                                self.emit(Event::Notice("MESL 订阅已重新开启并更新".into()))
+                                    .await;
+                                self.complete(ticket, Ok(())).await;
+                            }
+                            Err(err) => {
+                                self.complete(ticket, Err(err)).await;
+                            }
+                        }
+                    } else {
+                        self.fetch(kind, item, false, ticket)?;
+                    }
                 } else {
                     self.fetch(kind, item, false, ticket)?;
                 }

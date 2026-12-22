@@ -263,6 +263,80 @@ fn provider_card(s: State, provider: ProviderPlugin) -> View {
         .child(row().gap(px(12.)).items_center().child(info).child(btns))
 }
 
+fn mesl_provider_card(s: State) -> View {
+    dynamic_view(move || {
+        let snap = s.plugins.get();
+        let enabled = snap.mesl_enabled;
+        let logged_in = snap.mesl_logged_in;
+        let email = snap.mesl_email.clone();
+        let status_label = if logged_in {
+            if email.is_empty() {
+                "已登录".to_owned()
+            } else {
+                format!("已登录 · {email}")
+            }
+        } else {
+            "未登录".to_owned()
+        };
+        let status_tone = if logged_in {
+            BadgeTone::Good
+        } else {
+            BadgeTone::Neutral
+        };
+        let mut right = row().gap(px(8.)).items_center();
+        if logged_in {
+            right = right.child(
+                button("清除登录", move || {
+                    s.send(Action::Plugin(PluginAction::LogoutMesl))
+                })
+                .disabled(move || s.busy.get()),
+            );
+        }
+        right = right.child(
+            toggle(
+                "启用 MESL 订阅登录",
+                move || s.plugins.get().mesl_enabled,
+                move || {
+                    let next = !s.plugins.get_untracked().mesl_enabled;
+                    s.send(Action::Plugin(PluginAction::ToggleMesl(next)));
+                },
+            )
+            .disabled(move || s.busy.get()),
+        );
+        card().p(px(16.)).child(
+            row()
+                .gap(px(12.))
+                .items_center()
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .gap(px(4.))
+                        .child(
+                            row()
+                                .gap(px(8.))
+                                .items_center()
+                                .child(heading("MESL 订阅登录"))
+                                .child(badge_view("内置".into(), BadgeTone::Neutral))
+                                .child(badge_view(status_label, status_tone)),
+                        )
+                        .child(secondary(
+                            "自动匹配 em.mesl.cloud 订阅，支持账号密码与二次验证，登录后重新开启 10 分钟临时订阅并替换更新。",
+                        ))
+                        .child(
+                            secondary(if enabled {
+                                "匹配域名：em.mesl.cloud · 已在订阅列表显示「登录更新」"
+                            } else {
+                                "匹配域名：em.mesl.cloud · 已停用"
+                            })
+                            .text_size(px(12.)),
+                        ),
+                )
+                .child(right),
+        )
+    })
+}
+
 fn provider_plugins_tab(s: State) -> View {
     let header = card().p(px(16.)).gap(px(10.)).child(
         row()
@@ -272,9 +346,9 @@ fn provider_plugins_tab(s: State) -> View {
                 view()
                     .flex_1()
                     .gap(px(4.))
-                    .child(heading("机场插件（cpx-plugin/2）"))
+                    .child(heading("机场插件（内置 + cpx-plugin/2）"))
                     .child(secondary(
-                        "导入服务商分发的 .cpx 描述文件，通过浏览器 OAuth 登录并由本机 Ed25519 设备密钥安全同步订阅。",
+                        "内置 MESL 临时订阅刷新插件，同时支持导入服务商分发的 .cpx 描述文件进行 OAuth + Ed25519 订阅同步。",
                     )),
             )
             .child(
@@ -291,7 +365,7 @@ fn provider_plugins_tab(s: State) -> View {
         let providers = s.plugins.get().providers.clone();
         if providers.is_empty() {
             return card().p(px(20.)).child(
-                secondary("尚未安装机场插件。点击右上角「导入 .cpx 插件」添加支持 cpx-plugin/2（deploy/gateway）的服务商。"),
+                secondary("尚未安装第三方 .cpx 机场插件。点击右上角「导入 .cpx 插件」添加支持 cpx-plugin/2 的服务商。"),
             );
         }
         let mut box_view = view().gap(px(10.));
@@ -301,7 +375,11 @@ fn provider_plugins_tab(s: State) -> View {
         box_view
     });
 
-    view().gap(px(12.)).child(header).child(list)
+    view()
+        .gap(px(12.))
+        .child(header)
+        .child(mesl_provider_card(s))
+        .child(list)
 }
 
 pub(super) fn page(s: State) -> View {
@@ -407,4 +485,142 @@ pub(super) fn result_panel(s: State, result: Arc<NodePluginResult>) -> View {
         actions,
         body,
     )
+}
+
+pub(super) fn mesl_login_panel(s: State, profile_id: String, profile_name: String) -> View {
+    let email = signal(s.plugins.get_untracked().mesl_email.clone());
+    let password = signal(String::new());
+    let show_password = signal(false);
+    let code = signal(String::new());
+
+    let pid_body = profile_id.clone();
+    let pname_body = profile_name.clone();
+    let body = dynamic_view(move || {
+        let active_challenge = s
+            .mesl_challenge
+            .get()
+            .filter(|ch| ch.profile_id == pid_body);
+        if let Some(ch) = active_challenge {
+            let pid_submit = pid_body.clone();
+            let ticket = ch.ticket.clone();
+            let kind = ch.kind;
+            return view()
+                .flex_1()
+                .gap(px(14.))
+                .child(secondary(format!(
+                    "账号需要额外验证才能完成「{}」订阅更新。",
+                    pname_body
+                )))
+                .child(
+                    view()
+                        .gap(px(6.))
+                        .child(secondary(ch.prompt.clone()))
+                        .child(text_field("验证码", "输入验证码", code, false, true)),
+                )
+                .child(spacer())
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .justify_end()
+                        .child(
+                            button("返回重填", move || {
+                                code.set(String::new());
+                                s.mesl_challenge.set(None);
+                            })
+                            .disabled(move || s.busy.get()),
+                        )
+                        .child(
+                            primary_button(
+                                if s.busy.get() {
+                                    "验证中…"
+                                } else {
+                                    "验证并更新"
+                                },
+                                move || {
+                                    s.send(Action::Plugin(PluginAction::MeslVerify {
+                                        profile_id: pid_submit.clone(),
+                                        ticket: ticket.clone(),
+                                        kind,
+                                        code: code.get_untracked(),
+                                    }));
+                                },
+                            )
+                            .disabled(move || s.busy.get()),
+                        ),
+                );
+        }
+
+        let pid_submit = pid_body.clone();
+        view()
+            .flex_1()
+            .gap(px(12.))
+            .child(secondary(format!(
+                "登录 MESL 账号后将自动开启临时订阅、替换「{}」的地址并更新配置（仅保存会话凭据，不保存明文密码）。",
+                pname_body
+            )))
+            .child(field("邮箱", "name@example.com", email, false))
+            .child(
+                view()
+                    .gap(px(6.))
+                    .child(
+                        row()
+                            .items_center()
+                            .child(secondary("密码"))
+                            .child(spacer())
+                            .child(
+                                control(
+                                    "切换密码显示",
+                                    move || show_password.update(|v| *v = !*v),
+                                )
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(6.))
+                                .hover(|h| h.bg(hover()))
+                                .child(secondary(move || {
+                                    if show_password.get() {
+                                        "隐藏"
+                                    } else {
+                                        "显示"
+                                    }
+                                })),
+                            ),
+                    )
+                    .child(dynamic_view(move || {
+                        text_field("密码", "输入登录密码", password, !show_password.get(), false)
+                    })),
+            )
+            .child(spacer())
+            .child(
+                row()
+                    .gap(px(8.))
+                    .justify_end()
+                    .child(button("取消", move || {
+                        s.mesl_challenge.set(None);
+                        s.close();
+                    }))
+                    .child(
+                        primary_button(
+                            if s.busy.get() {
+                                "登录中…"
+                            } else {
+                                "登录并更新"
+                            },
+                            move || {
+                                code.set(String::new());
+                                s.send(Action::Plugin(PluginAction::MeslLogin {
+                                    profile_id: pid_submit.clone(),
+                                    email: email.get_untracked(),
+                                    password: password.get_untracked(),
+                                }));
+                            },
+                        )
+                        .disabled(move || s.busy.get()),
+                    ),
+            )
+    });
+
+    forms::content_with_back(s, "MESL 登录更新", view(), body, move || {
+        s.mesl_challenge.set(None);
+        s.close();
+    })
 }

@@ -228,6 +228,8 @@ pub enum Event {
     ThemePreview(Arc<crate::themes::Plugin>),
     Plugins(Arc<super::plugins::PluginSnapshot>),
     NodePluginResult(Arc<super::plugins::NodePluginResult>),
+    MeslChallenge(super::plugins::mesl::MeslChallenge),
+    MeslDone(String),
     AppUpdate(super::update::State),
     RestartApp,
     Approval(Option<(u64, String)>),
