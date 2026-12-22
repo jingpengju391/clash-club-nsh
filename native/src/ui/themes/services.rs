@@ -1054,7 +1054,11 @@ pub(in crate::ui) fn node_exit_summary(exit: &crate::engine::plugins::NodeExitIn
             .flex_shrink_0(),
         );
     }
-    with_risk(line, exit.risk)
+    let mut section = view().gap(px(4.)).child(with_risk(line, exit.risk));
+    if let Some(ip) = &exit.secondary_ipv6 {
+        section = section.child(secondary(format!("IPv6   {ip}")).min_w(px(0.)).truncate());
+    }
+    section
 }
 
 pub(in crate::ui) fn node_service_table(

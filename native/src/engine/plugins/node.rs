@@ -3,7 +3,7 @@ use super::{Badge, BadgeTone, NodeExitInfo, NodePlugin, NodePluginResult, NodeSe
 use crate::{
     config::{array, string},
     engine::{
-        probe::{self, Network, Risk, Target},
+        probe::{self, Network, Risk},
         process::rpc::Rpc,
     },
 };
@@ -41,6 +41,7 @@ fn check_stamp(reply: &Value, stamp: &Value) -> Result<()> {
 #[derive(Clone, Debug)]
 struct ExitProbe {
     ip: String,
+    secondary_ipv6: Option<String>,
     location: String,
     country: String,
     country_code: Option<String>,
@@ -56,6 +57,7 @@ impl ExitProbe {
     fn to_info(&self) -> NodeExitInfo {
         NodeExitInfo {
             ip: self.ip.clone(),
+            secondary_ipv6: self.secondary_ipv6.clone(),
             country: self.country_code.clone(),
             region: self.region_name.clone(),
             city: self.city_name.clone(),
@@ -91,20 +93,49 @@ impl ServiceProbeItem {
 }
 
 async fn probe_exit(rpc: &Rpc, proxy: &str) -> Result<ExitProbe> {
-    let mut urls = vec![Target::Exit.url()];
-    urls.extend(probe::EXIT_BACKUPS);
-    let reply = rpc
-        .call(
-            "probe.outboundIp",
-            json!({"proxy": proxy, "urls": urls, "timeout": 6000}),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("出口探测失败，请检查节点连接状态"))?;
     let stamp = rpc.subscribe("route.watch", json!({})).await?.snapshot;
-    check_stamp(&reply, &stamp)?;
-    ensure!(reply["error"].is_null(), "未能通过指定节点获取出口 IP");
-    let data = probe::parse_ippure(string(&reply, "body")).context("出口服务未返回可识别的 IP")?;
-    let ip = data.ip.context("未获得出口 IP")?.to_string();
+    let delay_ms = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
+    let chains = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let data = probe::lookup_exit(|url| {
+        let stamp = stamp.clone();
+        let delay_ms = delay_ms.clone();
+        let chains = chains.clone();
+        async move {
+            let Ok(reply) = rpc
+                .call(
+                    "probe.outboundIp",
+                    json!({"proxy": proxy, "urls": [url], "timeout": 5000}),
+                )
+                .await
+            else {
+                return probe::Report::default();
+            };
+            if check_stamp(&reply, &stamp).is_err() || !reply["error"].is_null() {
+                return probe::Report::default();
+            }
+            let Some(report) = probe::parse_exit_response(url, string(&reply, "body")) else {
+                return probe::Report::default();
+            };
+            if delay_ms.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+                delay_ms.store(
+                    reply["delay"].as_i64().unwrap_or_default(),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+            }
+            if let Ok(mut guard) = chains.lock()
+                && guard.is_empty()
+            {
+                *guard = array(&reply, "chains")
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" → ");
+            }
+            report
+        }
+    })
+    .await;
+    let ip = data.ip.context("未能通过指定节点获取出口 IP")?.to_string();
     let country = data.country.clone().unwrap_or_else(|| "未知".into());
     let mut loc = Vec::new();
     if let Some(c) = &data.country {
@@ -125,14 +156,11 @@ async fn probe_exit(rpc: &Rpc, proxy: &str) -> Result<ExitProbe> {
     } else {
         loc.join(" · ")
     };
-    let delay_ms = reply["delay"].as_i64().unwrap_or_default();
-    let chains = array(&reply, "chains")
-        .iter()
-        .filter_map(Value::as_str)
-        .collect::<Vec<_>>()
-        .join(" → ");
+    let delay_ms = delay_ms.load(std::sync::atomic::Ordering::Relaxed);
+    let chains = chains.lock().map(|g| g.clone()).unwrap_or_default();
     Ok(ExitProbe {
         ip,
+        secondary_ipv6: data.secondary_ipv6.map(|ip| ip.to_string()),
         location,
         country,
         country_code: data.country,

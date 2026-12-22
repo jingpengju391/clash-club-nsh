@@ -352,29 +352,17 @@ pub(super) fn page(s: State) -> View {
 }
 
 pub(super) fn result_panel(s: State, result: Arc<NodePluginResult>) -> View {
-    let copy_text = crate::engine::plugins::format_rows_text(&result);
     let rerun_id = result.plugin_id.clone();
     let rerun_proxy = result.proxy.clone();
 
-    let actions = row()
-        .gap(px(8.))
-        .child(button("复制结果", move || {
-            let text = copy_text.clone();
-            spawn(async move {
-                let _ = set_clipboard_text(text).await;
-                s.notify("已复制探测结果");
-            });
-        }))
-        .child(
-            button("重新探测", move || {
-                s.close();
-                s.send(Action::Plugin(PluginAction::RunNodePlugin {
-                    plugin_id: rerun_id.clone(),
-                    proxy: rerun_proxy.clone(),
-                }));
-            })
-            .disabled(move || s.busy.get()),
-        );
+    let actions = button("重新探测", move || {
+        s.close();
+        s.send(Action::Plugin(PluginAction::RunNodePlugin {
+            plugin_id: rerun_id.clone(),
+            proxy: rerun_proxy.clone(),
+        }));
+    })
+    .disabled(move || s.busy.get());
 
     let body = if !result.services.is_empty() {
         let mut section = view().flex_1().min_h(px(0.)).gap(px(10.));

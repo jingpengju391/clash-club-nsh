@@ -4,7 +4,7 @@ defineTheme({
   apiVersion: 1,
   id: 'example.sunset',
   name: '日落橘猫',
-  version: '1.5.0',
+  version: '1.5.1',
   author: 'Clash Party',
   fullBleed: true,
   dashboardScroll: false,

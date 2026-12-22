@@ -268,6 +268,9 @@ impl Plugin {
             ("example.sunset", "1.3.0") => {
                 "cc443e1b4ccfbc4f0864eba99d83c0ffdd21cb531fffb12048b5b742b288e9ec"
             }
+            ("example.sunset", "1.5.0") => {
+                "72edc3e750aa9568f5df71d7e532d645413708f9a854e59fc3fbcbdd11c27de1"
+            }
             ("example.sunset", "1.4.1") => {
                 "4427e50afc2b098f3816dac2b9f8f42d6a860df9d1175ec436b2ffd5e10a19e9"
             }

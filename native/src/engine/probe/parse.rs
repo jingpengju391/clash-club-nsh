@@ -114,17 +114,21 @@ pub(super) fn ippure(body: &str) -> Option<Report> {
         .as_str()
         .and_then(country)
         .or(report.country);
-    report.network = data["isResidential"].as_bool().map(|residential| {
-        if residential {
-            Network::Residential
-        } else {
-            Network::Hosting
-        }
-    });
+    report.network = data["isResidential"]
+        .as_bool()
+        .map(|residential| {
+            if residential {
+                Network::Residential
+            } else {
+                Network::Hosting
+            }
+        })
+        .or(report.network);
     report.risk = data["fraudScore"]
         .as_u64()
         .filter(|&n| n <= 100)
-        .map(|n| Risk::IpPure(n as u8));
+        .map(|n| Risk::IpPure(n as u8))
+        .or(report.risk);
     Some(report)
 }
 

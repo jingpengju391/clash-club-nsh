@@ -3,14 +3,25 @@ use super::*;
 const TIDE: &str = include_str!("../../themes/tidal.theme.js");
 const SUNSET_SERVICES: &str = "ui.slot('services', { limit: 4 })";
 
-fn sunset_141() -> String {
+fn sunset_150() -> String {
     Example::Sunset
         .source()
         .replace("\r\n", "\n")
+        .replace("'1.5.1'", "'1.5.0'")
+        .replace(
+            "            ['overrides', ui.preview('overrides')],\n            ['plugins', ui.text('右键节点探测与 cpx 机场插件', 'muted', 13)]\n",
+            "            ['overrides', ui.preview('overrides')]\n",
+        )
+}
+
+fn sunset_141() -> String {
+    sunset_150()
         .replace("'1.5.0'", "'1.4.1'")
-        .replace("  settingsPage(items) {\n    return items.filter((item) => item !== 'tailscale')\n  },\n", "")
+        .replace(
+            "  settingsPage(items) {\n    return items.filter((item) => item !== 'tailscale')\n  },\n",
+            "",
+        )
         .replace("            ['tailscale', ui.preview('tailscale')],\n", "")
-        .replace("            ['overrides', ui.preview('overrides')],\n            ['plugins', ui.text('右键节点探测与 cpx 机场插件', 'muted', 13)]\n", "            ['overrides', ui.preview('overrides')]\n")
 }
 
 fn sunset_140() -> String {
@@ -386,6 +397,9 @@ fn only_unmodified_sunset_gets_the_new_pages() -> Result<()> {
     let tidal = compiler::compile(TIDE)?;
     assert!(has_logs(&tidal.shell.as_ref().unwrap().wide));
     let base = Store::default().select(&tidal);
+    let before_plugins = compiler::compile(&sunset_150())?;
+    base.select(&before_plugins).save(dir.path())?;
+    assert_eq!(Store::load(dir.path())?, base.select(&current));
     let before_mesh = compiler::compile(&sunset_141())?;
     base.select(&before_mesh).save(dir.path())?;
     assert_eq!(Store::load(dir.path())?, base.select(&current));

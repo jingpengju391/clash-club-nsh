@@ -5,7 +5,7 @@ defineTheme({
   id: 'example.system',
   name: '系统原生',
   author: 'Clash Club',
-  version: '1.5.2',
+  version: '1.5.3',
   systemAccent: true,
   windowBackdrop: 'window',
   fullBleed: true,

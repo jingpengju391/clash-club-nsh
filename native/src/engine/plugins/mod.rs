@@ -36,6 +36,7 @@ pub struct Badge {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeExitInfo {
     pub ip: String,
+    pub secondary_ipv6: Option<String>,
     pub country: Option<String>,
     pub region: Option<String>,
     pub city: Option<String>,
@@ -333,24 +334,6 @@ impl PluginStore {
     pub fn key_path(ws: &Workspace, provider_id: &str) -> PathBuf {
         ws.root.join(KEY_DIR).join(format!("{provider_id}.key"))
     }
-}
-
-pub fn format_rows_text(result: &NodePluginResult) -> String {
-    let mut lines = vec![format!("{} · {}", result.title, result.proxy)];
-    if !result.badges.is_empty() {
-        lines.push(
-            result
-                .badges
-                .iter()
-                .map(|b| b.label.as_str())
-                .collect::<Vec<_>>()
-                .join(" | "),
-        );
-    }
-    for (k, v) in &result.rows {
-        lines.push(format!("{k}: {v}"));
-    }
-    lines.join("\n")
 }
 
 pub fn builtin_labels() -> BTreeMap<&'static str, &'static str> {
