@@ -20,6 +20,7 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 const native = join(root, 'native')
 const mac = process.platform === 'darwin'
 const win = process.platform === 'win32'
+const linux = process.platform === 'linux'
 const suffix = win ? '.exe' : ''
 const bundledCore = 'concord' + suffix
 const toolchain = process.env.RUSTUP_TOOLCHAIN || 'stable'
@@ -338,8 +339,8 @@ async function pack() {
     } else {
       copy(exe, join(app, 'clash-club' + suffix), true)
       copy(
-        join(root, 'resources', win ? 'icon.ico' : 'icon.png'),
-        join(app, win ? 'icon.ico' : 'icon.png')
+        join(root, 'resources', win ? 'icon.ico' : linux ? 'icon-linux.png' : 'icon.png'),
+        join(app, win ? 'icon.ico' : linux ? 'icon-linux.png' : 'icon.png')
       )
       run('tar', [win ? '-acf' : '-czf', output, name], staging)
     }
