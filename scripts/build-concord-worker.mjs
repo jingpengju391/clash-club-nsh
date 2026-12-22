@@ -16,7 +16,8 @@ const native = fileURLToPath(new URL('../native/', import.meta.url))
 const worker = join(native, 'worker')
 const target = join(native, 'target')
 const upstream = join(target, 'concord-upstream.git')
-const revision = 'fcd534e14290150415c52bff02509ad330499105'
+const sourceRepository = 'kalicyh/concord'
+const revision = 'eb1ee878a466212c0c0fd7795dd2a3d438b50596'
 const manifest = JSON.parse(readFileSync(new URL('./native-concord.json', import.meta.url), 'utf8'))
 
 function digest(bytes) {
@@ -24,7 +25,7 @@ function digest(bytes) {
 }
 
 function prepareSource() {
-  const { repository, tag } = manifest.sources.desktop
+  const { tag } = manifest.sources.desktop
   if (decodeURIComponent(tag) !== 'v0.1.1+3')
     throw new Error('Rebase the macOS Concord worker patch before updating Concord')
   const patch = readFileSync(join(worker, 'inherit.patch'))
@@ -37,18 +38,21 @@ function prepareSource() {
 
   mkdirSync(target, { recursive: true })
   if (!existsSync(join(upstream, 'HEAD'))) execFileSync('git', ['init', '--bare', '-q', upstream])
-  const ref = 'refs/tags/' + decodeURIComponent(tag)
   const git = (...args) => execFileSync('git', ['-C', upstream, ...args])
-  if (!git('tag', '-l', decodeURIComponent(tag)).length) {
+  const hasRevision =
+    spawnSync('git', ['-C', upstream, 'cat-file', '-e', revision + '^{commit}'], {
+      stdio: 'ignore'
+    }).status === 0
+  if (!hasRevision) {
     git(
       'fetch',
       '--depth=1',
-      process.env.NSH_CONCORD_REPOSITORY || 'https://github.com/' + repository + '.git',
-      ref + ':' + ref
+      process.env.NSH_CONCORD_REPOSITORY || 'https://github.com/' + sourceRepository + '.git',
+      revision
     )
   }
   if (
-    git('rev-parse', ref + '^{commit}')
+    git('rev-parse', revision + '^{commit}')
       .toString()
       .trim() !== revision
   )
