@@ -21,7 +21,8 @@
     "test:native": "node --test native/tests/prepare.mjs native/tests/release.mjs && node scripts/native.mjs test",
     "check:native": "node scripts/native.mjs check",
     "build": "node scripts/native.mjs package",
-    "build:native": "node scripts/native.mjs package"
+    "build:native": "node scripts/native.mjs package",
+    "build:arch": "node scripts/package-arch.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
