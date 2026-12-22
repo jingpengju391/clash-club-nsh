@@ -321,13 +321,13 @@ fn mesl_provider_card(s: State) -> View {
                                 .child(badge_view(status_label, status_tone)),
                         )
                         .child(secondary(
-                            "自动匹配 em.mesl.cloud 订阅，支持账号密码与二次验证，登录后重新开启 10 分钟临时订阅并替换更新。",
+                            "自动匹配 em.mesl.cloud / client.meslapp.com 订阅，支持账号密码与二次验证，优先获取现有订阅，失效时自动重新开启并更新。",
                         ))
                         .child(
                             secondary(if enabled {
-                                "匹配域名：em.mesl.cloud · 已在订阅列表显示「登录更新」"
+                                "匹配域名：*.mesl.cloud · *.meslapp.com · 已在订阅列表显示「登录更新」"
                             } else {
-                                "匹配域名：em.mesl.cloud · 已停用"
+                                "匹配域名：*.mesl.cloud · *.meslapp.com · 已停用"
                             })
                             .text_size(px(12.)),
                         ),

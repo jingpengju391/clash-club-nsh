@@ -59,8 +59,15 @@ pub fn matches_url(raw: &str) -> bool {
     let Ok(url) = Url::parse(raw.trim()) else {
         return false;
     };
-    url.host_str()
-        .is_some_and(|host| host.eq_ignore_ascii_case(MATCH_HOST))
+    url.host_str().is_some_and(|host| {
+        let host = host.to_ascii_lowercase();
+        host == "mesl.cloud"
+            || host.ends_with(".mesl.cloud")
+            || host == "meslapp.com"
+            || host.ends_with(".meslapp.com")
+            || host == "meslcloud.com"
+            || host.ends_with(".meslcloud.com")
+    })
 }
 
 fn generate_device_id() -> Result<String> {
@@ -281,23 +288,9 @@ fn validate_yaml(content: &[u8]) -> Result<String> {
     Ok(text.to_owned())
 }
 
-/// Calls `openSubscribe` -> `getSubscribe`, ensures `flag=tags`, downloads and
-/// validates the YAML without forwarding panel `Authorization` to the
-/// subscription host, and returns `(subscribe_url_with_flag, yaml_text)`.
-pub async fn open_and_fetch(auth_data: &str) -> Result<(String, String)> {
-    let client = http_client(15)?;
-    api_request(
-        &client,
-        reqwest::Method::POST,
-        "access/openSubscribe",
-        None,
-        Some(auth_data),
-    )
-    .await
-    .context("开启 MESL 临时订阅失败")?;
-
+async fn fetch_subscribe_once(client: &Client, auth_data: &str) -> Result<(String, String)> {
     let sub_resp = api_request(
-        &client,
+        client,
         reqwest::Method::GET,
         "access/getSubscribe",
         None,
@@ -329,6 +322,29 @@ pub async fn open_and_fetch(auth_data: &str) -> Result<(String, String)> {
     let bytes = resp.bytes().await.context("读取 MESL 订阅内容失败")?;
     let yaml = validate_yaml(&bytes)?;
     Ok((final_url, yaml))
+}
+
+/// First tries `getSubscribe` + download directly; if fetching or downloading
+/// fails (e.g. temporary link closed/expired), calls `openSubscribe` and
+/// retries `getSubscribe` + download. Never forwards panel `Authorization` to
+/// the subscription host.
+pub async fn open_and_fetch(auth_data: &str) -> Result<(String, String)> {
+    let client = http_client(15)?;
+    if let Ok(result) = fetch_subscribe_once(&client, auth_data).await {
+        return Ok(result);
+    }
+
+    api_request(
+        &client,
+        reqwest::Method::POST,
+        "access/openSubscribe",
+        None,
+        Some(auth_data),
+    )
+    .await
+    .context("开启 MESL 临时订阅失败")?;
+
+    fetch_subscribe_once(&client, auth_data).await
 }
 
 /// Best-effort download of MESL's panel logo for subscription card display.
@@ -368,8 +384,12 @@ mod tests {
     fn matches_mesl_subscription_host_only() {
         assert!(matches_url("https://em.mesl.cloud/sub/abc?token=1"));
         assert!(matches_url("https://EM.MESL.CLOUD/api/v1/client/subscribe"));
-        assert!(!matches_url("https://panel.meslcloud.com/"));
+        assert!(matches_url(
+            "https://client.meslapp.com/s/abc?token=1&flag=tags"
+        ));
+        assert!(matches_url("https://panel.meslcloud.com/"));
         assert!(!matches_url("https://example.com/em.mesl.cloud"));
+        assert!(!matches_url("https://fakemeslapp.com/sub"));
     }
 
     #[test]
