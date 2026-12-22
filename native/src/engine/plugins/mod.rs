@@ -149,7 +149,7 @@ pub struct PluginSnapshot {
     pub mesl_enabled: bool,
     pub mesl_logged_in: bool,
     pub mesl_email: String,
-    pub mesl_icon: Option<PathBuf>,
+    pub profile_icons: BTreeMap<String, PathBuf>,
 }
 
 impl PluginSnapshot {
@@ -251,8 +251,29 @@ impl PluginStore {
         ws.root.join(KEY_DIR).join("builtin-mesl.json")
     }
 
-    pub fn mesl_icon_path(ws: &Workspace) -> PathBuf {
-        ws.root.join(KEY_DIR).join("mesl-logo.png")
+    pub fn profile_icon_path(ws: &Workspace, profile_id: &str) -> PathBuf {
+        ws.root
+            .join("profiles")
+            .join(format!("{profile_id}.icon.png"))
+    }
+
+    pub fn scan_profile_icons(ws: &Workspace) -> BTreeMap<String, PathBuf> {
+        let mut icons = BTreeMap::new();
+        let Ok(entries) = fs::read_dir(ws.root.join("profiles")) else {
+            return icons;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if let Some(id) = name.strip_suffix(".icon.png")
+                && path.is_file()
+            {
+                icons.insert(id.to_owned(), path);
+            }
+        }
+        icons
     }
 
     pub fn snapshot(&self, ws: &Workspace) -> PluginSnapshot {
@@ -265,7 +286,6 @@ impl PluginStore {
             .collect();
         node_plugins.extend(self.custom_node_plugins.iter().cloned());
         let mesl_session = mesl::load_session(&Self::mesl_session_path(ws));
-        let icon_path = Self::mesl_icon_path(ws);
         PluginSnapshot {
             node_plugins,
             providers: self.providers.clone(),
@@ -275,7 +295,7 @@ impl PluginStore {
                 .as_deref()
                 .is_some_and(|s| !s.is_empty()),
             mesl_email: mesl_session.email,
-            mesl_icon: icon_path.is_file().then_some(icon_path),
+            profile_icons: Self::scan_profile_icons(ws),
         }
     }
 

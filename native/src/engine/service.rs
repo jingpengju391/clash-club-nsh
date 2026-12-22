@@ -309,16 +309,45 @@ impl Service {
             self.emit(Event::Themes(Arc::new(store))).await;
         }
         self.mcp_init().await;
+        let _ = std::fs::remove_file(self.ws.root.join("plugin-keys").join("mesl-logo.png"));
         let initial_plugins = self.plugins.snapshot(&self.ws);
-        if initial_plugins.mesl_logged_in && initial_plugins.mesl_icon.is_none() {
-            super::plugins::mesl::ensure_logo(&super::plugins::PluginStore::mesl_icon_path(
-                &self.ws,
-            ))
-            .await;
-        }
-        self.emit(Event::Plugins(Arc::new(self.plugins.snapshot(&self.ws))))
-            .await;
+        let missing_mesl_icons: Vec<(String, PathBuf)> = if initial_plugins.mesl_logged_in {
+            self.catalog
+                .items(Kind::Profile)
+                .iter()
+                .filter(|item| {
+                    item["type"] == "remote"
+                        && super::plugins::mesl::matches_url(string(item, "url"))
+                })
+                .map(|item| string(item, "id").to_owned())
+                .filter(|id| !initial_plugins.profile_icons.contains_key(id))
+                .map(|id| {
+                    let path = super::plugins::PluginStore::profile_icon_path(&self.ws, &id);
+                    (id, path)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.emit(Event::Plugins(Arc::new(initial_plugins))).await;
         self.status().await;
+        if !missing_mesl_icons.is_empty() {
+            let mut snap = self.plugins.snapshot(&self.ws);
+            let events = self.events.clone();
+            tokio::spawn(async move {
+                let mut changed = false;
+                for (id, icon_path) in missing_mesl_icons {
+                    super::plugins::mesl::ensure_logo(&icon_path).await;
+                    if icon_path.is_file() {
+                        snap.profile_icons.insert(id, icon_path);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let _ = events.send(Event::Plugins(Arc::new(snap))).await;
+                }
+            });
+        }
         if failed {
             self.emit(Event::Failure(
                 "无法读取 themes.json，已临时使用经典橙。请检查主题库后重试。".into(),
@@ -1791,6 +1820,9 @@ impl Service {
                     if draft.remove(Kind::Profile, &pid).is_ok() {
                         let reload = was_current && draft.catalog.has_profile();
                         let _ = self.apply(draft, reload).await;
+                        let _ = std::fs::remove_file(
+                            super::plugins::PluginStore::profile_icon_path(&self.ws, &pid),
+                        );
                     }
                 }
                 self.plugins.save(&self.ws)?;
@@ -1834,7 +1866,7 @@ impl Service {
                         let (new_url, yaml) =
                             super::plugins::mesl::open_and_fetch(&auth_data).await?;
                         super::plugins::mesl::ensure_logo(
-                            &super::plugins::PluginStore::mesl_icon_path(&self.ws),
+                            &super::plugins::PluginStore::profile_icon_path(&self.ws, &profile_id),
                         )
                         .await;
                         self.apply_mesl_profile(&profile_id, new_url, yaml).await?;
@@ -1879,7 +1911,7 @@ impl Service {
                         let (new_url, yaml) =
                             super::plugins::mesl::open_and_fetch(&auth_data).await?;
                         super::plugins::mesl::ensure_logo(
-                            &super::plugins::PluginStore::mesl_icon_path(&self.ws),
+                            &super::plugins::PluginStore::profile_icon_path(&self.ws, &profile_id),
                         )
                         .await;
                         self.apply_mesl_profile(&profile_id, new_url, yaml).await?;
@@ -2309,6 +2341,12 @@ impl Service {
                 d.remove(kind, &id)?;
                 let removal = crate::config::Removal::capture(&self.ws, &self.catalog, &d)?;
                 self.apply(d, true).await?;
+                if kind == Kind::Profile {
+                    let _ = std::fs::remove_file(super::plugins::PluginStore::profile_icon_path(
+                        &self.ws, &id,
+                    ));
+                    self.emit_plugins().await;
+                }
                 self.removal = Some(removal);
                 return Ok(());
             }
@@ -2707,7 +2745,7 @@ impl Service {
                         let res = match super::plugins::mesl::open_and_fetch(&auth_data).await {
                             Ok((new_url, yaml)) => {
                                 super::plugins::mesl::ensure_logo(
-                                    &super::plugins::PluginStore::mesl_icon_path(&self.ws),
+                                    &super::plugins::PluginStore::profile_icon_path(&self.ws, &id),
                                 )
                                 .await;
                                 self.apply_mesl_profile(&id, new_url, yaml).await

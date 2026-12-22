@@ -304,12 +304,22 @@ fn entry(
                 let key = id.clone();
                 let pname = name.clone();
                 actions = actions.child(dynamic(move || {
-                    if !s.plugins.get().mesl_enabled {
+                    let snap = s.plugins.get();
+                    if !snap.mesl_enabled {
                         return view();
                     }
+                    let btn_label = if snap.mesl_logged_in {
+                        if snap.mesl_email.is_empty() {
+                            "已登录".to_owned()
+                        } else {
+                            format!("已登录 {}", snap.mesl_email)
+                        }
+                    } else {
+                        "登录更新".to_owned()
+                    };
                     let key = key.clone();
                     let pname = pname.clone();
-                    button("登录更新", move || {
+                    button(btn_label, move || {
                         s.mesl_challenge.set(None);
                         s.panel.set(Some(Panel::MeslLogin {
                             profile_id: key.clone(),
@@ -547,12 +557,10 @@ fn entry(
             );
         }
     }
-    let is_mesl = kind == Kind::Profile
-        && item["type"] == "remote"
-        && crate::engine::plugins::mesl::matches_url(string(item, "url"));
+    let icon_id = id.clone();
     let avatar = dynamic_view(move || {
-        if is_mesl
-            && let Some(path) = s.plugins.get().mesl_icon.clone()
+        if kind == Kind::Profile
+            && let Some(path) = s.plugins.get().profile_icons.get(&icon_id).cloned()
             && let Ok(bytes) = std::fs::read(&path)
             && let Ok(img) = image::load_from_memory(&bytes)
         {
