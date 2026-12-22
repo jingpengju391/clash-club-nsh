@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+
+status=0
+for core in \
+    /usr/lib/clash-club/resources/sidecar/concord \
+    /opt/FlClash/FlClashCore
+do
+    if [ ! -x "$core" ]; then
+        continue
+    fi
+    if ! /usr/bin/setcap cap_net_admin,cap_net_raw+ep "$core"; then
+        printf 'clash-helper: cannot set capabilities on %s\n' "$core" >&2
+        status=1
+    fi
+done
+
+exit "$status"

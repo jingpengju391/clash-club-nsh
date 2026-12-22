@@ -1,0 +1,17 @@
+_apply_helper() {
+    /usr/bin/systemctl daemon-reload
+    /usr/bin/systemctl start clash-helper.service || true
+}
+
+post_install() {
+    _apply_helper
+}
+
+post_upgrade() {
+    _apply_helper
+}
+
+post_remove() {
+    /usr/bin/systemctl stop clash-helper.service 2>/dev/null || true
+    /usr/bin/systemctl daemon-reload
+}

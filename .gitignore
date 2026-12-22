@@ -15,3 +15,9 @@ tsconfig.node.tsbuildinfo
 
 /native/target/
 /native/.nsh/
+
+# Local Linux packaging artifacts
+/native/linux/*.pkg.tar.*
+/native/linux/*.tar.gz
+/native/linux/pkg/
+/native/linux/src/

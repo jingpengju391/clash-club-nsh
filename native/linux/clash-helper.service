@@ -1,0 +1,7 @@
+[Unit]
+Description=Apply TUN capabilities for Clash Club and FlClash
+ConditionPathExists=/usr/bin/setcap
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/clash-club/clash-helper

@@ -1,0 +1,48 @@
+pkgname=clash-club
+pkgver=3.8.1
+pkgrel=3
+pkgdesc='Native Clash Club desktop proxy client'
+arch=('x86_64')
+url='https://github.com/kalicyh/clash-club-nsh'
+license=('GPL3')
+depends=('gtk4' 'glib2' 'libcap')
+conflicts=('clash-helper')
+replaces=('clash-helper')
+install=clash-club.install
+source=(
+    "clash-club-${pkgver}-linux-x86_64.tar.gz"
+    'clash-helper'
+    'clash-helper.service'
+    'clash-club.install'
+    'clash-helper.hook'
+)
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+
+package() {
+    install -dm755 "$pkgdir/usr/lib/clash-club"
+    install -dm755 "$pkgdir/usr/bin"
+    install -dm755 "$pkgdir/usr/share/applications"
+    install -dm755 "$pkgdir/usr/share/icons/hicolor/512x512/apps"
+    install -dm755 "$pkgdir/usr/share/libalpm/hooks"
+
+    cp -a "$srcdir/Clash Club/." "$pkgdir/usr/lib/clash-club/"
+    install -Dm755 "$srcdir/clash-helper" "$pkgdir/usr/lib/clash-club/clash-helper"
+    install -Dm644 "$srcdir/clash-helper.service" \
+        "$pkgdir/usr/lib/systemd/system/clash-helper.service"
+    install -Dm644 "$srcdir/clash-helper.hook" \
+        "$pkgdir/usr/share/libalpm/hooks/clash-helper.hook"
+    ln -s /usr/lib/clash-club/clash-club "$pkgdir/usr/bin/clash-club"
+    install -Dm644 "$pkgdir/usr/lib/clash-club/icon-linux.png" \
+        "$pkgdir/usr/share/icons/hicolor/512x512/apps/clash-club.png"
+    install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/clash-club.desktop" <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=Clash Club
+Comment=Clash Club native proxy client
+Exec=/usr/bin/clash-club
+Icon=clash-club
+Terminal=false
+Categories=Network;
+StartupNotify=true
+DESKTOP
+}
