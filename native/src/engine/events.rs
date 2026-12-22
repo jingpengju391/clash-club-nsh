@@ -41,6 +41,7 @@ pub enum Page {
     Tailscale,
     #[serde(skip)]
     TailscaleStatus,
+    Plugins,
     Themes,
     Settings,
     #[serde(skip)]
@@ -175,6 +176,7 @@ pub enum Action {
     DnsQuery(String, String),
     Maintain(super::maintenance::Maintenance),
     Tool(super::tools::Tool),
+    Plugin(super::plugins::PluginAction),
     LocalHttp(super::mitm::capture::Command),
 }
 
@@ -224,6 +226,8 @@ pub enum CoreProgress {
 pub enum Event {
     Themes(Arc<crate::themes::Store>),
     ThemePreview(Arc<crate::themes::Plugin>),
+    Plugins(Arc<super::plugins::PluginSnapshot>),
+    NodePluginResult(Arc<super::plugins::NodePluginResult>),
     AppUpdate(super::update::State),
     RestartApp,
     Approval(Option<(u64, String)>),

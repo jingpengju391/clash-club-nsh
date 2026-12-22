@@ -79,7 +79,7 @@ impl Target {
         }
     }
 
-    fn url(self) -> &'static str {
+    pub(in crate::engine) fn url(self) -> &'static str {
         match self {
             Self::Exit => "https://my.ippure.com/v1/info",
             Self::ChatGpt => "https://chat.openai.com/cdn-cgi/trace",
@@ -430,7 +430,11 @@ async fn request(
     Ok(report)
 }
 
-const EXIT_BACKUPS: [&str; 3] = [
+pub(in crate::engine) fn parse_ippure(body: &str) -> Option<Report> {
+    parse::ippure(body)
+}
+
+pub(in crate::engine) const EXIT_BACKUPS: [&str; 3] = [
     "https://api.ipapi.is/",
     "https://iplocate.io/api/lookup/",
     "https://api.ipquery.io/?format=json",

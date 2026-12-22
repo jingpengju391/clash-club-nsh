@@ -777,6 +777,7 @@ fn node(
                 .child(secondary(protocol).text_size(px(11.5)).truncate()),
         )
     }
+    let menu_name = name.clone();
     let card = view()
         .flex_1()
         .relative()
@@ -788,6 +789,11 @@ fn node(
         } else {
             62.
         }))
+        .on_context_menu(move |e: &ContextMenuEvent| {
+            if live {
+                s.node_menu.set(Some((menu_name.clone(), e.page_position)));
+            }
+        })
         .child(target);
     if !live {
         return card;
@@ -892,6 +898,101 @@ fn row_view(layout: Layout, line: Line, live: bool) -> View {
                 })
             }),
     }
+}
+
+pub(super) fn context_menu(s: State) -> impl IntoElement {
+    dynamic(move || {
+        let Some((proxy, pos)) = s.node_menu.get() else {
+            return view();
+        };
+        let plugins = s.plugins.get().enabled_node_plugins();
+        let win = window();
+        let menu_w = 224.;
+        let menu_h = (plugins.len() as f32 * 34. + 108.).min(380.);
+        let x = pos.x.0.min((win.width.0 - menu_w - 12.).max(8.)).max(8.);
+        let y = pos.y.0.min((win.height.0 - menu_h - 12.).max(8.)).max(8.);
+        let close = move || s.node_menu.set(None);
+
+        let mut menu = card()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(menu_w))
+            .p(px(6.))
+            .gap(px(2.))
+            .child(
+                secondary(proxy.clone())
+                    .text_size(px(11.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .truncate(),
+            );
+
+        for plugin in plugins {
+            let pid = plugin.id.clone();
+            let pname = plugin.name.clone();
+            let target_proxy = proxy.clone();
+            menu = menu.child(
+                control(format!("{} · {target_proxy}", pname), move || {
+                    close();
+                    s.send(Action::Plugin(
+                        crate::engine::plugins::PluginAction::RunNodePlugin {
+                            plugin_id: pid.clone(),
+                            proxy: target_proxy.clone(),
+                        },
+                    ));
+                })
+                .flex_row()
+                .items_center()
+                .px(px(8.))
+                .min_h(px(32.))
+                .rounded(px(6.))
+                .hover(|h| h.bg(hover()))
+                .child(label(pname).flex_1().truncate()),
+            );
+        }
+
+        let delay_proxy = proxy.clone();
+        menu = menu
+            .child(view().my(px(4.)).h(px(1.)).bg(border()))
+            .child(
+                control(format!("测试延迟 · {delay_proxy}"), move || {
+                    close();
+                    s.send(Action::Delay(vec![delay_proxy.clone()]));
+                })
+                .flex_row()
+                .items_center()
+                .px(px(8.))
+                .min_h(px(30.))
+                .rounded(px(6.))
+                .hover(|h| h.bg(hover()))
+                .child(label("测试延迟").flex_1()),
+            )
+            .child(
+                control("管理节点插件", move || {
+                    close();
+                    s.goto(Page::Plugins);
+                })
+                .flex_row()
+                .items_center()
+                .px(px(8.))
+                .min_h(px(30.))
+                .rounded(px(6.))
+                .hover(|h| h.bg(hover()))
+                .child(secondary("管理节点插件…").flex_1()),
+            );
+
+        view()
+            .absolute()
+            .inset(px(0.))
+            .on_key_down(move |e: &KeyEvent| {
+                if e.key.as_str() == "Escape" {
+                    close();
+                }
+            })
+            .child(control("关闭节点菜单", close).absolute().inset(px(0.)))
+            .child(menu)
+    })
 }
 
 pub(super) fn page(s: State) -> View {

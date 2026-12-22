@@ -168,6 +168,7 @@ pub(super) struct Service {
     sample_tx: mpsc::Sender<Sample>,
     sample_rx: mpsc::Receiver<Sample>,
     pub(super) portrait: super::portrait::Logbook,
+    plugins: super::plugins::PluginStore,
     usage: Option<Recorder>,
     last_insights: i64,
     record_from: i64,
@@ -250,6 +251,7 @@ impl Service {
             pending_proxy: None,
             tun_suspended: false,
             portrait: super::portrait::Logbook::load(&ws),
+            plugins: super::plugins::PluginStore::load(&ws),
             app_update: Updater::new(&ws.root),
             ws,
             assets,
@@ -307,6 +309,8 @@ impl Service {
             self.emit(Event::Themes(Arc::new(store))).await;
         }
         self.mcp_init().await;
+        self.emit(Event::Plugins(Arc::new(self.plugins.snapshot())))
+            .await;
         self.status().await;
         if failed {
             self.emit(Event::Failure(
@@ -349,7 +353,14 @@ impl Service {
                     let busy=!action.quiet();
                     if busy{self.emit(Event::Busy(true)).await}
                     let restart = matches!(action, Action::InstallAppUpdate(_));
-                    let deferred = matches!(action,Action::Fetch(..) | Action::RefreshItem(..) | Action::UpdateGeo | Action::Tool(_));
+                    let deferred = matches!(
+                        action,
+                        Action::Fetch(..)
+                            | Action::RefreshItem(..)
+                            | Action::UpdateGeo
+                            | Action::Tool(_)
+                            | Action::Plugin(super::plugins::PluginAction::RunNodePlugin { .. })
+                    );
                     self.current_ticket = ticket;
                     let result=self.handle_request(action,ticket).await;
                     self.current_ticket = None;
@@ -381,7 +392,7 @@ impl Service {
                             Err(anyhow::anyhow!("探测期间已切换代理，请重新探测"))
                         }
                         Ok(event)=>{
-                            if job.origin==self.page || matches!(event, Event::Notice(_)) {
+                            if job.origin==self.page || matches!(event, Event::Notice(_) | Event::NodePluginResult(_)) {
                                 self.emit(event).await;
                             }
                             Ok(())
@@ -1560,6 +1571,200 @@ impl Service {
             .await
     }
 
+    async fn emit_plugins(&self) {
+        self.emit(Event::Plugins(Arc::new(self.plugins.snapshot())))
+            .await;
+    }
+
+    async fn apply_provider_yaml(
+        &mut self,
+        provider_id: &str,
+        name: &str,
+        yaml_text: String,
+    ) -> Result<String> {
+        let mut draft = self.catalog.draft();
+        let existing_profile = self
+            .plugins
+            .provider(provider_id)
+            .and_then(|p| p.profile_id.clone())
+            .filter(|pid| draft.catalog.item(Kind::Profile, pid).is_ok());
+        let profile_id = if let Some(pid) = existing_profile {
+            draft.edit(&Document::Profile(pid.clone()), yaml_text)?;
+            if let Ok(item) = draft.catalog.item_mut(Kind::Profile, &pid) {
+                item["updated"] = json!(now());
+            }
+            pid
+        } else {
+            draft.add(
+                Kind::Profile,
+                json!({
+                    "name": name,
+                    "type": "remote",
+                    "pluginId": provider_id,
+                    "updated": now(),
+                }),
+                yaml_text,
+            )?
+        };
+        let reload = draft.catalog.current() == profile_id;
+        self.apply(draft, reload).await?;
+        Ok(profile_id)
+    }
+
+    async fn refresh_provider_plugin(&mut self, provider_id: &str) -> Result<()> {
+        let mut plugin = self
+            .plugins
+            .provider(provider_id)
+            .cloned()
+            .context("找不到该机场插件")?;
+        let key_path = super::plugins::PluginStore::key_path(&self.ws, provider_id);
+        match super::plugins::cpx::fetch_config(&mut plugin, &key_path).await {
+            Ok(yaml_text) => {
+                let profile_id = self
+                    .apply_provider_yaml(provider_id, &plugin.name, yaml_text)
+                    .await?;
+                plugin.profile_id = Some(profile_id);
+                if let Some(slot) = self.plugins.provider_mut(provider_id) {
+                    *slot = plugin;
+                }
+                self.plugins.save(&self.ws)?;
+                self.emit_plugins().await;
+                self.emit(Event::Notice("已更新机场插件订阅".into())).await;
+                Ok(())
+            }
+            Err(err) => {
+                if super::plugins::cpx::is_revoked_error(&err) {
+                    plugin.status = super::plugins::ProviderStatus::NeedsRelogin;
+                }
+                plugin.last_error = Some(format!("{err:#}"));
+                if let Some(slot) = self.plugins.provider_mut(provider_id) {
+                    *slot = plugin;
+                }
+                let _ = self.plugins.save(&self.ws);
+                self.emit_plugins().await;
+                Err(err)
+            }
+        }
+    }
+
+    async fn handle_plugin(
+        &mut self,
+        action: super::plugins::PluginAction,
+        ticket: Option<u64>,
+    ) -> Result<()> {
+        use super::plugins::PluginAction::*;
+        match action {
+            ToggleNodePlugin(id, enabled) => {
+                self.plugins.toggle_node_plugin(&id, enabled)?;
+                self.plugins.save(&self.ws)?;
+                self.emit_plugins().await;
+            }
+            ImportNodePlugin(path) => {
+                let plugin = self.plugins.import_node_plugin(&path)?;
+                self.plugins.save(&self.ws)?;
+                self.emit_plugins().await;
+                self.emit(Event::Notice(format!("已导入节点插件「{}」", plugin.name)))
+                    .await;
+            }
+            RemoveNodePlugin(id) => {
+                self.plugins.remove_node_plugin(&id)?;
+                self.plugins.save(&self.ws)?;
+                self.emit_plugins().await;
+                self.emit(Event::Notice("已移除节点插件".into())).await;
+            }
+            RunNodePlugin { plugin_id, proxy } => {
+                ensure!(self.tool.is_none(), "请等待上一次探测任务完成");
+                let plugin = self
+                    .plugins
+                    .find_node_plugin(&plugin_id)
+                    .context("找不到该节点插件")?;
+                let session = super::tools::Session {
+                    running: self
+                        .process
+                        .as_ref()
+                        .map(|p| (p.api.clone(), p.files.clone())),
+                    assets: self.assets.clone(),
+                    current: self.catalog.current().to_owned(),
+                    local_scripts: Value::Null,
+                };
+                let request = super::tools::Tool::NodePlugin { plugin, proxy };
+                self.tool = Some(super::tools::Job {
+                    origin: self.page,
+                    ticket,
+                    selection: None,
+                    task: tokio::spawn(request.run(session)),
+                });
+            }
+            ImportProvider(path) => {
+                let plugin = self.plugins.import_provider(&path)?;
+                self.plugins.save(&self.ws)?;
+                self.emit_plugins().await;
+                self.emit(Event::Notice(format!("已导入机场插件「{}」", plugin.name)))
+                    .await;
+            }
+            LoginProvider(id) => {
+                let mut plugin = self
+                    .plugins
+                    .provider(&id)
+                    .cloned()
+                    .context("找不到该机场插件")?;
+                let key_path = super::plugins::PluginStore::key_path(&self.ws, &id);
+                match super::plugins::cpx::login_and_fetch(&mut plugin, &key_path).await {
+                    Ok(yaml_text) => {
+                        let profile_id = self
+                            .apply_provider_yaml(&id, &plugin.name, yaml_text)
+                            .await?;
+                        plugin.profile_id = Some(profile_id);
+                        if let Some(slot) = self.plugins.provider_mut(&id) {
+                            *slot = plugin.clone();
+                        }
+                        self.plugins.save(&self.ws)?;
+                        self.emit_plugins().await;
+                        self.emit(Event::Notice(format!(
+                            "「{}」已登录并同步订阅",
+                            plugin.name
+                        )))
+                        .await;
+                    }
+                    Err(err) => {
+                        plugin.last_error = Some(format!("{err:#}"));
+                        if let Some(slot) = self.plugins.provider_mut(&id) {
+                            *slot = plugin;
+                        }
+                        let _ = self.plugins.save(&self.ws);
+                        self.emit_plugins().await;
+                        return Err(err);
+                    }
+                }
+            }
+            RefreshProvider(id) => self.refresh_provider_plugin(&id).await?,
+            RemoveProvider(id) => {
+                let plugin = self
+                    .plugins
+                    .remove_provider(&id)
+                    .context("找不到该机场插件")?;
+                let key_path = super::plugins::PluginStore::key_path(&self.ws, &id);
+                super::plugins::cpx::revoke(&plugin, &key_path).await;
+                let _ = std::fs::remove_file(&key_path);
+                if let Some(pid) = plugin.profile_id
+                    && self.catalog.item(Kind::Profile, &pid).is_ok()
+                {
+                    let mut draft = self.catalog.draft();
+                    let was_current = draft.catalog.current() == pid;
+                    if draft.remove(Kind::Profile, &pid).is_ok() {
+                        let reload = was_current && draft.catalog.has_profile();
+                        let _ = self.apply(draft, reload).await;
+                    }
+                }
+                self.plugins.save(&self.ws)?;
+                self.emit_plugins().await;
+                self.emit(Event::Notice(format!("已卸载机场插件「{}」", plugin.name)))
+                    .await;
+            }
+        }
+        Ok(())
+    }
+
     #[cfg(target_os = "macos")]
     async fn handle_network_change(&mut self) {
         if !self.listening() {
@@ -2150,6 +2355,7 @@ impl Service {
                 self.emit(Event::Notice("已重新加载配置".into())).await;
             }
             Profile(request) => self.profile_request(request).await?,
+            Plugin(action) => self.handle_plugin(action, ticket).await?,
             Maintain(action) => self.maintain(action).await?,
             LocalHttp(command) => {
                 use super::mitm::capture::{Command, Recorder};
@@ -2343,7 +2549,15 @@ impl Service {
             }
             Fetch(kind, item) => self.fetch(kind, item, false, ticket)?,
             RefreshItem(kind, id) => {
-                self.fetch(kind, self.catalog.item(kind, &id)?.clone(), false, ticket)?
+                let item = self.catalog.item(kind, &id)?.clone();
+                if kind == Kind::Profile
+                    && let Some(pid) = item["pluginId"].as_str().map(str::to_owned)
+                {
+                    let res = self.refresh_provider_plugin(&pid).await;
+                    self.complete(ticket, res).await;
+                } else {
+                    self.fetch(kind, item, false, ticket)?;
+                }
             }
             SelectProxy(group, name) => self.select_proxy(&group, &name).await?,
             Unfix(group) => self.select_proxy(&group, "").await?,

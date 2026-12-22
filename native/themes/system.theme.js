@@ -49,7 +49,7 @@ defineTheme({
     /** @type {ThemePage[]} */
     const networkPages = ['proxy', 'tun', 'dns', 'sniffer', 'tailscale']
     /** @type {ThemePage[]} */
-    const kernelPages = ['providers', 'overrides', 'core']
+    const kernelPages = ['providers', 'overrides', 'plugins', 'core']
     const sidebar = compact
       ? ui.stack(
           {

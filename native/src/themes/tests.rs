@@ -10,6 +10,7 @@ fn sunset_141() -> String {
         .replace("'1.5.0'", "'1.4.1'")
         .replace("  settingsPage(items) {\n    return items.filter((item) => item !== 'tailscale')\n  },\n", "")
         .replace("            ['tailscale', ui.preview('tailscale')],\n", "")
+        .replace("            ['overrides', ui.preview('overrides')],\n            ['plugins', ui.text('右键节点探测与 cpx 机场插件', 'muted', 13)]\n", "            ['overrides', ui.preview('overrides')]\n")
 }
 
 fn sunset_140() -> String {

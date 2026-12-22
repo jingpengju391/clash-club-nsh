@@ -14,6 +14,7 @@ pub(super) fn overlay(s: State, value: Panel) -> View {
         Panel::Provider(p) => (p.name.clone(), 590., 368.),
         Panel::RuleTools => ("规则集工具".into(), 590., 350.),
         Panel::Detail(title, ..) => (title.clone(), 720., 510.),
+        Panel::NodePluginResult(res) => (res.title.clone(), 620., 520.),
         Panel::ConnectionDetail(detail) => (detail.title.clone(), 720., 510.),
         Panel::ConnectionRule(..) => ("添加前置规则".into(), 580., 520.),
         Panel::Rename(..) => ("重命名".into(), 470., 232.),
@@ -48,7 +49,10 @@ pub(super) fn overlay(s: State, value: Panel) -> View {
     let dismissible = confirm
         || matches!(
             value,
-            Panel::Detail(..) | Panel::ConnectionDetail(..) | Panel::Services
+            Panel::Detail(..)
+                | Panel::NodePluginResult(..)
+                | Panel::ConnectionDetail(..)
+                | Panel::Services
         );
     let mut backdrop = view()
         .absolute()
@@ -327,6 +331,7 @@ fn panel(s: State, panel: Panel, compact: Signal<bool>) -> View {
                 )
         }
         Panel::Detail(title, text) => detail(s, title, text, view()),
+        Panel::NodePluginResult(res) => plugins::result_panel(s, res),
         Panel::ConnectionDetail(connection) => {
             let request = connection.clone();
             detail(

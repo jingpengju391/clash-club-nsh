@@ -51,6 +51,7 @@ pub(super) enum Panel {
         action: Action,
     },
     Detail(String, String),
+    NodePluginResult(Arc<crate::engine::plugins::NodePluginResult>),
     ConnectionDetail(Arc<activity::ConnectionDetail>),
     ConnectionRule(
         Arc<crate::config::rule_edits::Book>,
@@ -94,6 +95,8 @@ pub(crate) struct State {
     pub speed: Signal<Speed>,
     pub summary: Signal<Summary>,
     pub diagnostics: Signal<Vec<String>>,
+    pub plugins: Signal<Arc<crate::engine::plugins::PluginSnapshot>>,
+    pub node_menu: Signal<Option<(String, Point<Points>)>>,
     pub mesh: Signal<crate::engine::mesh::Status>,
     pub modules: Signal<Option<Arc<crate::engine::mitm::Modules>>>,
     pub http_test: Signal<Option<Arc<crate::engine::mitm::capture::Report>>>,
@@ -170,6 +173,10 @@ impl State {
             speed: live(Speed::default()),
             summary: signal(Summary::default()),
             diagnostics: signal(vec![]),
+            plugins: signal(Arc::new(
+                crate::engine::plugins::PluginStore::default().snapshot(),
+            )),
+            node_menu: signal(None),
             mesh: signal(Default::default()),
             modules: signal(None),
             http_test: signal(None),
@@ -653,6 +660,10 @@ impl State {
                 }
             }
             Event::Detail(title, text) => self.panel.set(Some(Panel::Detail(title, text))),
+            Event::Plugins(snapshot) => self.plugins.set(snapshot),
+            Event::NodePluginResult(result) => {
+                self.panel.set(Some(Panel::NodePluginResult(result)));
+            }
             Event::LocalHttp(report) => {
                 if report.is_none() || self.viewing(Page::Core) {
                     self.http_test.set(report);
