@@ -12,11 +12,13 @@ use std::{fs, path::Path, time::Duration};
 
 pub const BUILTIN_MESL: &str = "builtin:mesl";
 pub const MATCH_HOST: &str = "em.mesl.cloud";
+pub const LOGO_URL: &str = "https://panel.meslcloud.com/site/logo.png";
 
 const API_BASE: &str = "https://client.meslapp.com/api/v1/";
 const VERSION: &str = "2.0.4";
 const USER_AGENT: &str = "MeslClientForLinux/v2.0.4";
 const MAX_YAML_BYTES: usize = 16 * 1024 * 1024;
+const MAX_LOGO_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -327,6 +329,35 @@ pub async fn open_and_fetch(auth_data: &str) -> Result<(String, String)> {
     let bytes = resp.bytes().await.context("读取 MESL 订阅内容失败")?;
     let yaml = validate_yaml(&bytes)?;
     Ok((final_url, yaml))
+}
+
+/// Best-effort download of MESL's panel logo for subscription card display.
+pub async fn ensure_logo(path: &Path) {
+    if path.is_file() {
+        return;
+    }
+    let Ok(client) = http_client(8) else {
+        return;
+    };
+    let Ok(resp) = client.get(LOGO_URL).send().await else {
+        return;
+    };
+    if !resp.status().is_success() {
+        return;
+    }
+    let Ok(bytes) = resp.bytes().await else {
+        return;
+    };
+    if bytes.is_empty() || bytes.len() > MAX_LOGO_BYTES {
+        return;
+    }
+    if image::load_from_memory(&bytes).is_err() {
+        return;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = atomic_write(path, &bytes);
 }
 
 #[cfg(test)]

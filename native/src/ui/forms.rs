@@ -1001,44 +1001,34 @@ fn webdav(s: State) -> View {
 }
 
 fn revealable_url_field(s: State, value: Signal<String>, auto_focus: bool) -> View {
-    let shown = signal(false);
+    let copy_btn = dynamic_view(move || {
+        if value.with(|v| v.trim().is_empty()) {
+            return view();
+        }
+        control("复制配置地址", move || {
+            let text = value.get_untracked().trim().to_owned();
+            spawn(async move {
+                let _ = set_clipboard_text(text).await;
+                s.notify("已复制配置地址");
+            });
+        })
+        .focusable(false)
+        .w(px(28.))
+        .h(px(28.))
+        .rounded(px(6.))
+        .items_center()
+        .justify_center()
+        .hover(|h| h.bg(hover()))
+        .child(icon(COPY_ICON, 15., muted()))
+    });
     view()
         .gap(px(6.))
-        .child(
-            row()
-                .items_center()
-                .gap(px(6.))
-                .child(secondary("配置地址"))
-                .child(spacer())
-                .child(
-                    control("切换配置地址显示", move || {
-                        shown.update(|v| *v = !*v)
-                    })
-                    .px(px(6.))
-                    .py(px(2.))
-                    .rounded(px(6.))
-                    .hover(|h| h.bg(hover()))
-                    .child(secondary(move || if shown.get() { "隐藏" } else { "显示" })),
-                )
-                .child(dynamic(move || {
-                    if value.with(|v| v.trim().is_empty()) {
-                        return view();
-                    }
-                    control("复制配置地址", move || {
-                        let text = value.get_untracked().trim().to_owned();
-                        spawn(async move {
-                            let _ = set_clipboard_text(text).await;
-                            s.notify("已复制配置地址");
-                        });
-                    })
-                    .px(px(6.))
-                    .py(px(2.))
-                    .rounded(px(6.))
-                    .hover(|h| h.bg(hover()))
-                    .child(secondary("复制"))
-                })),
-        )
-        .child(dynamic_view(move || {
-            text_field("配置地址", "https://…", value, !shown.get(), auto_focus)
-        }))
+        .child(secondary("配置地址"))
+        .child(secret_input(
+            "配置地址",
+            "https://…",
+            value,
+            auto_focus,
+            Some(copy_btn),
+        ))
 }

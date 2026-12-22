@@ -309,6 +309,13 @@ impl Service {
             self.emit(Event::Themes(Arc::new(store))).await;
         }
         self.mcp_init().await;
+        let initial_plugins = self.plugins.snapshot(&self.ws);
+        if initial_plugins.mesl_logged_in && initial_plugins.mesl_icon.is_none() {
+            super::plugins::mesl::ensure_logo(&super::plugins::PluginStore::mesl_icon_path(
+                &self.ws,
+            ))
+            .await;
+        }
         self.emit(Event::Plugins(Arc::new(self.plugins.snapshot(&self.ws))))
             .await;
         self.status().await;
@@ -1826,6 +1833,10 @@ impl Service {
                         super::plugins::mesl::save_session(&path, &session)?;
                         let (new_url, yaml) =
                             super::plugins::mesl::open_and_fetch(&auth_data).await?;
+                        super::plugins::mesl::ensure_logo(
+                            &super::plugins::PluginStore::mesl_icon_path(&self.ws),
+                        )
+                        .await;
                         self.apply_mesl_profile(&profile_id, new_url, yaml).await?;
                         self.emit_plugins().await;
                         self.emit(Event::MeslDone(profile_id)).await;
@@ -1867,6 +1878,10 @@ impl Service {
                         super::plugins::mesl::save_session(&path, &session)?;
                         let (new_url, yaml) =
                             super::plugins::mesl::open_and_fetch(&auth_data).await?;
+                        super::plugins::mesl::ensure_logo(
+                            &super::plugins::PluginStore::mesl_icon_path(&self.ws),
+                        )
+                        .await;
                         self.apply_mesl_profile(&profile_id, new_url, yaml).await?;
                         self.emit_plugins().await;
                         self.emit(Event::MeslDone(profile_id)).await;
@@ -2691,6 +2706,10 @@ impl Service {
                     if let Some(auth_data) = session.auth_data.clone().filter(|s| !s.is_empty()) {
                         let res = match super::plugins::mesl::open_and_fetch(&auth_data).await {
                             Ok((new_url, yaml)) => {
+                                super::plugins::mesl::ensure_logo(
+                                    &super::plugins::PluginStore::mesl_icon_path(&self.ws),
+                                )
+                                .await;
                                 self.apply_mesl_profile(&id, new_url, yaml).await
                             }
                             Err(err) => {
@@ -2704,6 +2723,7 @@ impl Service {
                         };
                         match res {
                             Ok(()) => {
+                                self.emit_plugins().await;
                                 self.emit(Event::Notice("MESL 订阅已重新开启并更新".into()))
                                     .await;
                                 self.complete(ticket, Ok(())).await;

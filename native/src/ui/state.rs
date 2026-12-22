@@ -100,6 +100,7 @@ pub(crate) struct State {
     pub summary: Signal<Summary>,
     pub diagnostics: Signal<Vec<String>>,
     pub plugins: Signal<Arc<crate::engine::plugins::PluginSnapshot>>,
+    pub plugins_tab: Signal<u8>,
     pub mesl_challenge: Signal<Option<crate::engine::plugins::mesl::MeslChallenge>>,
     pub node_menu: Signal<Option<(String, Point<Points>)>>,
     pub mesh: Signal<crate::engine::mesh::Status>,
@@ -183,6 +184,7 @@ impl State {
                 mesl_enabled: true,
                 ..Default::default()
             })),
+            plugins_tab: signal(0),
             mesl_challenge: signal(None),
             node_menu: signal(None),
             mesh: signal(Default::default()),

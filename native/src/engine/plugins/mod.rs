@@ -149,6 +149,7 @@ pub struct PluginSnapshot {
     pub mesl_enabled: bool,
     pub mesl_logged_in: bool,
     pub mesl_email: String,
+    pub mesl_icon: Option<PathBuf>,
 }
 
 impl PluginSnapshot {
@@ -250,6 +251,10 @@ impl PluginStore {
         ws.root.join(KEY_DIR).join("builtin-mesl.json")
     }
 
+    pub fn mesl_icon_path(ws: &Workspace) -> PathBuf {
+        ws.root.join(KEY_DIR).join("mesl-logo.png")
+    }
+
     pub fn snapshot(&self, ws: &Workspace) -> PluginSnapshot {
         let mut node_plugins: Vec<NodePlugin> = node::builtins()
             .into_iter()
@@ -260,6 +265,7 @@ impl PluginStore {
             .collect();
         node_plugins.extend(self.custom_node_plugins.iter().cloned());
         let mesl_session = mesl::load_session(&Self::mesl_session_path(ws));
+        let icon_path = Self::mesl_icon_path(ws);
         PluginSnapshot {
             node_plugins,
             providers: self.providers.clone(),
@@ -269,6 +275,7 @@ impl PluginStore {
                 .as_deref()
                 .is_some_and(|s| !s.is_empty()),
             mesl_email: mesl_session.email,
+            mesl_icon: icon_path.is_file().then_some(icon_path),
         }
     }
 

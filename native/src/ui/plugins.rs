@@ -383,7 +383,7 @@ fn provider_plugins_tab(s: State) -> View {
 }
 
 pub(super) fn page(s: State) -> View {
-    let tab = signal(0u8);
+    let tab = s.plugins_tab;
     let switcher = row()
         .gap(px(6.))
         .p(px(4.))
@@ -490,7 +490,6 @@ pub(super) fn result_panel(s: State, result: Arc<NodePluginResult>) -> View {
 pub(super) fn mesl_login_panel(s: State, profile_id: String, profile_name: String) -> View {
     let email = signal(s.plugins.get_untracked().mesl_email.clone());
     let password = signal(String::new());
-    let show_password = signal(false);
     let code = signal(String::new());
 
     let pid_body = profile_id.clone();
@@ -551,6 +550,7 @@ pub(super) fn mesl_login_panel(s: State, profile_id: String, profile_name: Strin
         }
 
         let pid_submit = pid_body.clone();
+        let email_empty = email.get_untracked().trim().is_empty();
         view()
             .flex_1()
             .gap(px(12.))
@@ -558,37 +558,13 @@ pub(super) fn mesl_login_panel(s: State, profile_id: String, profile_name: Strin
                 "登录 MESL 账号后将自动开启临时订阅、替换「{}」的地址并更新配置（仅保存会话凭据，不保存明文密码）。",
                 pname_body
             )))
-            .child(field("邮箱", "name@example.com", email, false))
             .child(
                 view()
                     .gap(px(6.))
-                    .child(
-                        row()
-                            .items_center()
-                            .child(secondary("密码"))
-                            .child(spacer())
-                            .child(
-                                control(
-                                    "切换密码显示",
-                                    move || show_password.update(|v| *v = !*v),
-                                )
-                                .px(px(6.))
-                                .py(px(2.))
-                                .rounded(px(6.))
-                                .hover(|h| h.bg(hover()))
-                                .child(secondary(move || {
-                                    if show_password.get() {
-                                        "隐藏"
-                                    } else {
-                                        "显示"
-                                    }
-                                })),
-                            ),
-                    )
-                    .child(dynamic_view(move || {
-                        text_field("密码", "输入登录密码", password, !show_password.get(), false)
-                    })),
+                    .child(secondary("邮箱"))
+                    .child(text_field("邮箱", "name@example.com", email, false, email_empty)),
             )
+            .child(secret_field("密码", "输入登录密码", password, !email_empty))
             .child(spacer())
             .child(
                 row()
