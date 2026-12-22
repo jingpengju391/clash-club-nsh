@@ -342,6 +342,8 @@ async function pack() {
         join(root, 'resources', win ? 'icon.ico' : linux ? 'icon-linux.png' : 'icon.png'),
         join(app, win ? 'icon.ico' : linux ? 'icon-linux.png' : 'icon.png')
       )
+      if (linux)
+        copy(join(root, 'resources', 'icon-linux-window.png'), join(app, 'icon-linux-window.png'))
       run('tar', [win ? '-acf' : '-czf', output, name], staging)
     }
     const artifacts = [archive]

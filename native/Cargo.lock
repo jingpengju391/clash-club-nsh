@@ -503,6 +503,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "gio",
+ "gtk4",
  "hashbrown 0.17.2",
  "http-body-util",
  "hyper",

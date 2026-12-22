@@ -47,6 +47,7 @@ file_icon_provider = "1.0.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gio = "0.22"
+gtk4 = "0.11.5"
 nsh-platform-linux = { version = "=0.10.1", default-features = false, features = ["svg"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

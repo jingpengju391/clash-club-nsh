@@ -18,9 +18,17 @@ fn main() -> impl std::process::Termination {
     platform::run_app(
         platform::AppSource::Rust(root),
         platform::AppOptions {
-            title: meta["name"].as_str().unwrap().into(),
+            title: if cfg!(target_os = "linux") {
+                "Clash Club".into()
+            } else {
+                meta["name"].as_str().unwrap().into()
+            },
             #[cfg(any(target_os = "linux", target_os = "windows"))]
-            app_id: meta["id"].as_str().unwrap().into(),
+            app_id: if cfg!(target_os = "linux") {
+                "clash.club".into()
+            } else {
+                meta["id"].as_str().unwrap().into()
+            },
             #[cfg(target_os = "windows")]
             icon: std::env::current_exe()
                 .ok()

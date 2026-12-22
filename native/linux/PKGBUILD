@@ -34,6 +34,8 @@ package() {
     ln -s /usr/lib/clash-club/clash-club "$pkgdir/usr/bin/clash-club"
     install -Dm644 "$pkgdir/usr/lib/clash-club/icon-linux.png" \
         "$pkgdir/usr/share/icons/hicolor/512x512/apps/clash-club.png"
+    install -Dm644 "$pkgdir/usr/lib/clash-club/icon-linux-window.png" \
+        "$pkgdir/usr/share/icons/hicolor/512x512/apps/clash-club-window.png"
     install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/clash-club.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
@@ -44,5 +46,6 @@ Icon=clash-club
 Terminal=false
 Categories=Network;
 StartupNotify=true
+StartupWMClass=clash.club
 DESKTOP
 }

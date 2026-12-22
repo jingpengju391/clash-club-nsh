@@ -13,7 +13,11 @@ const DISPLAY_VERSION: &str = concat!(
 );
 
 use engine::service::Client;
-use nsh_core::desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes, WindowKind};
+#[cfg(target_os = "linux")]
+use gtk4::prelude::{Cast, GtkWindowExt};
+use nsh_core::desktop::{
+    TitleBarControls, TitleBarOptions, TitleBarStyle, WindowAttributes, WindowKind,
+};
 use nsh_core::element::desktop::{
     current_window, on_app_quit, on_quit_request, on_reopen, window as app_window,
 };
@@ -26,6 +30,8 @@ fn native(registry: &mut Registry) {
 
 #[component]
 pub fn App() -> impl IntoElement {
+    #[cfg(target_os = "linux")]
+    set_linux_window_icon();
     let state = ui::State::new();
     let service = storage::data_dir().and_then(|root| Client::start(root, storage::assets()?));
     match service {
@@ -87,16 +93,24 @@ fn bind_view(state: ui::State) {
 fn window(state: ui::State) -> impl IntoElement {
     let mut attrs = WindowAttributes::default();
     attrs.min_size = Some(Some(size(px(892.), px(600.))));
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", target_os = "linux")) {
         let mut bar = TitleBarOptions::default();
         bar.style = TitleBarStyle::Hidden;
         bar.height = Some(px(ui::TITLE_BAR_HEIGHT));
+        #[cfg(target_os = "linux")]
+        {
+            bar.controls = TitleBarControls::App;
+        }
         attrs.title_bar = Some(bar);
     }
     app_window()
         .id("main")
         .kind(WindowKind::Normal)
-        .title(APP_NAME)
+        .title(if cfg!(target_os = "linux") {
+            "Clash Club"
+        } else {
+            APP_NAME
+        })
         .default_size(size(px(1120.), px(740.)))
         .restore_bounds(true)
         .attributes(move || {
@@ -135,4 +149,16 @@ fn window(state: ui::State) -> impl IntoElement {
             });
             ui::shell(state)
         })
+}
+
+#[cfg(target_os = "linux")]
+fn set_linux_window_icon() {
+    gtk4::glib::idle_add_once(|| {
+        gtk4::Window::set_default_icon_name("clash-club-window");
+        for widget in gtk4::Window::list_toplevels() {
+            if let Ok(window) = widget.downcast::<gtk4::Window>() {
+                window.set_icon_name(Some("clash-club-window"));
+            }
+        }
+    });
 }
