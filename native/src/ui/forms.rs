@@ -14,6 +14,18 @@ pub(super) fn overlay(s: State, value: Panel) -> View {
         Panel::Provider(p) => (p.name.clone(), 590., 368.),
         Panel::RuleTools => ("规则集工具".into(), 590., 350.),
         Panel::Detail(title, ..) => (title.clone(), 720., 510.),
+        Panel::NodePluginLoading {
+            plugin_id,
+            plugin_name,
+            ..
+        } => {
+            let full = plugin_id == crate::engine::plugins::node::BUILTIN_FULL;
+            (
+                plugin_name.clone(),
+                if full { 740. } else { 620. },
+                if full { 716. } else { 460. },
+            )
+        }
         Panel::NodePluginResult(res) => (
             res.title.clone(),
             if !res.services.is_empty() { 740. } else { 620. },
@@ -55,6 +67,7 @@ pub(super) fn overlay(s: State, value: Panel) -> View {
         || matches!(
             value,
             Panel::Detail(..)
+                | Panel::NodePluginLoading { .. }
                 | Panel::NodePluginResult(..)
                 | Panel::ConnectionDetail(..)
                 | Panel::Services
@@ -336,6 +349,11 @@ fn panel(s: State, panel: Panel, compact: Signal<bool>) -> View {
                 )
         }
         Panel::Detail(title, text) => detail(s, title, text, view()),
+        Panel::NodePluginLoading {
+            plugin_id,
+            plugin_name,
+            proxy,
+        } => plugins::loading_panel(s, plugin_id, plugin_name, proxy),
         Panel::NodePluginResult(res) => plugins::result_panel(s, res),
         Panel::MeslLogin {
             profile_id,

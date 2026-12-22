@@ -429,12 +429,39 @@ pub(super) fn page(s: State) -> View {
     )
 }
 
+pub(super) fn loading_panel(
+    s: State,
+    plugin_id: String,
+    plugin_name: String,
+    proxy: String,
+) -> View {
+    let actions = button("检测中…", || {}).disabled(true);
+    let body = if plugin_id == crate::engine::plugins::node::BUILTIN_FULL {
+        themes::node_service_loading_table()
+    } else {
+        view()
+            .flex_1()
+            .min_h(px(0.))
+            .items_center()
+            .justify_center()
+            .gap(px(10.))
+            .child(spinner(false))
+            .child(secondary(format!("正在通过「{proxy}」执行检测…")))
+    };
+    forms::content(s, format!("{plugin_name} · {proxy}"), actions, body)
+}
+
 pub(super) fn result_panel(s: State, result: Arc<NodePluginResult>) -> View {
     let rerun_id = result.plugin_id.clone();
+    let rerun_name = result.plugin_name.clone();
     let rerun_proxy = result.proxy.clone();
 
     let actions = button("重新探测", move || {
-        s.close();
+        s.panel.set(Some(Panel::NodePluginLoading {
+            plugin_id: rerun_id.clone(),
+            plugin_name: rerun_name.clone(),
+            proxy: rerun_proxy.clone(),
+        }));
         s.send(Action::Plugin(PluginAction::RunNodePlugin {
             plugin_id: rerun_id.clone(),
             proxy: rerun_proxy.clone(),

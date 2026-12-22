@@ -1153,6 +1153,56 @@ pub(in crate::ui) fn node_service_table(
         )
 }
 
+pub(in crate::ui) fn node_service_loading_table() -> View {
+    let order = ServiceLayout::complete_order(&DEFAULT_LAYOUT.items);
+    let mut list = view().w_full().gap(px(4.));
+    for target in order {
+        list = list.child(
+            row()
+                .h(px(39.))
+                .px(px(9.))
+                .gap(px(6.))
+                .rounded(px(8.))
+                .hover(|v| v.bg(surface()))
+                .child(service_icon(target).size(px(18.)))
+                .child(heading(target.name()).text_size(px(14.)).w(px(96.)))
+                .child(secondary("检测中…").w(px(70.)))
+                .child(secondary("").w(px(98.)))
+                .child(secondary("—").flex_1().min_w(px(0.)))
+                .child(secondary("—").w(px(116.))),
+        );
+    }
+
+    view()
+        .flex_1()
+        .min_h(px(0.))
+        .gap(px(10.))
+        .child(
+            row()
+                .gap(px(8.))
+                .items_center()
+                .child(spinner(false))
+                .child(
+                    secondary("出口 IP   正在查询出口与纯净度…")
+                        .flex_1()
+                        .truncate(),
+                ),
+        )
+        .child(
+            row()
+                .gap(px(6.))
+                .px(px(9.))
+                .h(px(24.))
+                .child(secondary("服务").w(px(120.)))
+                .child(secondary("状态").w(px(70.)))
+                .child(secondary("地区").w(px(98.)))
+                .child(secondary("出口 IP").flex_1())
+                .child(secondary("耗时").w(px(116.))),
+        )
+        .child(scrolled(list))
+        .child(secondary("正在通过所选节点并行探测出口与各服务状态，请稍候…").text_size(px(12.)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

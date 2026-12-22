@@ -934,10 +934,16 @@ pub(super) fn context_menu(s: State) -> impl IntoElement {
             for plugin in plugins {
                 let pid = plugin.id.clone();
                 let pname = plugin.name.clone();
+                let pname_open = plugin.name.clone();
                 let target_proxy = proxy.clone();
                 menu = menu.child(
                     control(format!("{} · {target_proxy}", pname), move || {
                         close();
+                        s.panel.set(Some(Panel::NodePluginLoading {
+                            plugin_id: pid.clone(),
+                            plugin_name: pname_open.clone(),
+                            proxy: target_proxy.clone(),
+                        }));
                         s.send(Action::Plugin(
                             crate::engine::plugins::PluginAction::RunNodePlugin {
                                 plugin_id: pid.clone(),

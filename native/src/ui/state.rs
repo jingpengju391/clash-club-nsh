@@ -51,6 +51,11 @@ pub(super) enum Panel {
         action: Action,
     },
     Detail(String, String),
+    NodePluginLoading {
+        plugin_id: String,
+        plugin_name: String,
+        proxy: String,
+    },
     NodePluginResult(Arc<crate::engine::plugins::NodePluginResult>),
     MeslLogin {
         profile_id: String,
@@ -885,7 +890,15 @@ impl State {
                 }
                 self.feedback.load_error.set(Some((page, message)));
             }
-            Event::Failure(e) => self.error(e),
+            Event::Failure(e) => {
+                if self
+                    .panel
+                    .with_untracked(|p| matches!(p, Some(Panel::NodePluginLoading { .. })))
+                {
+                    self.panel.set(None);
+                }
+                self.error(e);
+            }
             Event::CoreProgress(id, phase) => self.feedback.update_phase(id, phase),
             Event::Completed(id, result) => self.completed(id, result),
             Event::Notice(info) => self.notify(info),
