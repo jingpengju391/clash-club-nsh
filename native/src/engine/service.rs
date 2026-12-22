@@ -325,6 +325,8 @@ impl Service {
             self.respond(result).await;
         }
         let mut last_recovery = None;
+        #[cfg(target_os = "macos")]
+        let mut network_refresh_at: Option<tokio::time::Instant> = None;
         let mut audit = tokio::time::interval(Duration::from_secs(1));
         audit.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut schedule = tokio::time::interval(Duration::from_secs(60));
@@ -410,11 +412,26 @@ impl Service {
                     if self.listening() { self.portrait.save(&self.ws); }
                     self.scheduled();
                 },
-                _=audit.tick(),if self.live.is_some() || (cfg!(target_os = "macos") && self.proxy.is_some())=>{
+                _=audit.tick(),if self.live.is_some() || (cfg!(target_os = "macos") && (self.proxy.is_some() || self.process.is_some()))=>{
                     #[cfg(target_os = "macos")]
                     if self.proxy.is_some() && super::network::disconnected() {
                         let result = self.reconnect_proxy().await;
                         self.respond(result).await;
+                    }
+                    #[cfg(target_os = "macos")]
+                    if self.process.is_some() {
+                        if super::network::link_changed() {
+                            network_refresh_at =
+                                Some(tokio::time::Instant::now() + Duration::from_secs(2));
+                        }
+                        if network_refresh_at
+                            .is_some_and(|at| tokio::time::Instant::now() >= at)
+                        {
+                            network_refresh_at = None;
+                            self.handle_network_change().await;
+                        }
+                    } else {
+                        network_refresh_at = None;
                     }
                     if let Some(live)=&self.live && live.routes.receiver_count()==0{
                         live.routes.send_if_modified(|routes|{routes.clear();false});
@@ -1541,6 +1558,25 @@ impl Service {
                 MixedPort::Required,
             )
             .await
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn handle_network_change(&mut self) {
+        if !self.listening() {
+            return;
+        }
+        let Ok(api) = self.api() else {
+            return;
+        };
+        let Ok(rpc) = api.ipc() else {
+            return;
+        };
+        if rpc.supports("network.update") {
+            let _ = rpc
+                .call("network.update", json!({"interfaceChanged": true}))
+                .await;
+            self.emit(Event::InvalidateProbes).await;
+        }
     }
 
     #[cfg(target_os = "macos")]

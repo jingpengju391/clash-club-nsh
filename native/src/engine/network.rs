@@ -9,6 +9,8 @@ use std::{
 unsafe extern "C" {
     fn ClubNetworkPathChanged() -> bool;
     #[cfg(not(test))]
+    fn ClubNetworkLinkChanged() -> bool;
+    #[cfg(not(test))]
     fn ClubPrimaryInterface() -> *mut c_char;
     fn ClubNetworkStatus(install: bool, interactive: bool) -> c_int;
     fn ClubProxyRead() -> *mut c_char;
@@ -25,6 +27,16 @@ static LOST: AtomicBool = AtomicBool::new(false);
 pub(super) fn path_changed() -> bool {
     // SAFETY: the process-wide monitor returns an atomic flag by value.
     unsafe { ClubNetworkPathChanged() }
+}
+
+pub(super) fn link_changed() -> bool {
+    #[cfg(not(test))]
+    // SAFETY: the process-wide monitor returns an atomic flag by value.
+    unsafe {
+        ClubNetworkLinkChanged()
+    }
+    #[cfg(test)]
+    false
 }
 
 #[cfg(not(test))]
