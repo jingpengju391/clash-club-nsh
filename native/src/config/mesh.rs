@@ -87,7 +87,38 @@ fn validate_inbound(inbound: &Value) -> Result<()> {
     Ok(())
 }
 
+fn targets_tailscale(rule: &Value) -> bool {
+    let Some(s) = rule.as_str().filter(|s| !s.starts_with("SUB-RULE,")) else {
+        return false;
+    };
+    let mut fields = s.split(',').map(str::trim);
+    if fields.next() != Some("MATCH") {
+        fields.next();
+    }
+    fields.rev().find(|s| {
+        !matches!(
+            *s,
+            "no-resolve" | "src" | "prefer-ipv6" | "force-remote-dns"
+        )
+    }) == Some("TAILSCALE")
+}
+
+fn strip_disabled_rules(profile: &mut Value) {
+    if profile["mesh"]["tailscale"]["enable"] == true {
+        return;
+    }
+    if let Some(rules) = profile.get_mut("rules").and_then(Value::as_array_mut) {
+        rules.retain(|rule| !targets_tailscale(rule));
+    }
+    if let Some(groups) = profile.get_mut("sub-rules").and_then(Value::as_object_mut) {
+        for rules in groups.values_mut().filter_map(Value::as_array_mut) {
+            rules.retain(|rule| !targets_tailscale(rule));
+        }
+    }
+}
+
 pub(super) fn resolve(profile: &mut Value, id: &str) -> Result<()> {
+    strip_disabled_rules(profile);
     validate_inbound(&profile["mesh"]["tailscale"]["inbound"])?;
     let Some(ts) = profile
         .get_mut("mesh")
@@ -261,5 +292,52 @@ mod tests {
         assert_eq!(list.len(), 2);
         assert!(list[0].group && list[0].name == "Paris");
         assert!(!list[1].group && list[1].name == "Tokyo");
+    }
+
+    #[test]
+    fn disabled_tailscale_strips_tailscale_rules_without_mutating_sources() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let ws = Workspace::open(tmp.path().into())?;
+        let mut d = Catalog::load(&ws)?.draft();
+        d.catalog.app["enableSmartOverride"] = json!(false);
+        d.add(
+            Kind::Profile,
+            json!({"name":"mesh"}),
+            concat!(
+                "rules:\n",
+                "  - DOMAIN-SUFFIX,nz.com,TAILSCALE\n",
+                "  - IP-CIDR,192.168.9.0/24,TAILSCALE,no-resolve\n",
+                "  - DOMAIN,keep.test,DIRECT\n",
+                "  - MATCH,DIRECT\n",
+                "sub-rules:\n",
+                "  inner:\n",
+                "    - DOMAIN,sub.nz.com,TAILSCALE\n",
+                "    - MATCH,DIRECT\n",
+            )
+            .into(),
+        )?;
+        let disabled = d.compile(&ws)?;
+        assert_eq!(
+            disabled["rules"],
+            json!(["DOMAIN,keep.test,DIRECT", "MATCH,DIRECT"])
+        );
+        assert_eq!(disabled["sub-rules"]["inner"], json!(["MATCH,DIRECT"]));
+
+        d.catalog.control["mesh"]["tailscale"]["enable"] = json!(true);
+        let enabled = d.compile(&ws)?;
+        assert_eq!(
+            enabled["rules"],
+            json!([
+                "DOMAIN-SUFFIX,nz.com,TAILSCALE",
+                "IP-CIDR,192.168.9.0/24,TAILSCALE,no-resolve",
+                "DOMAIN,keep.test,DIRECT",
+                "MATCH,DIRECT"
+            ])
+        );
+        assert_eq!(
+            enabled["sub-rules"]["inner"],
+            json!(["DOMAIN,sub.nz.com,TAILSCALE", "MATCH,DIRECT"])
+        );
+        Ok(())
     }
 }
