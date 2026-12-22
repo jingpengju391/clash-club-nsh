@@ -33,7 +33,29 @@ pub struct Badge {
     pub tone: BadgeTone,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeExitInfo {
+    pub ip: String,
+    pub country: Option<String>,
+    pub region: Option<String>,
+    pub city: Option<String>,
+    pub network: Option<crate::engine::probe::Network>,
+    pub risk: Option<crate::engine::probe::Risk>,
+    pub delay_ms: i64,
+    pub chains: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeServiceItem {
+    pub name: String,
+    pub status_code: String,
+    pub status_label: String,
+    pub region: String,
+    pub ip: String,
+    pub delay_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodePluginResult {
     pub plugin_id: String,
     pub plugin_name: String,
@@ -41,6 +63,8 @@ pub struct NodePluginResult {
     pub title: String,
     pub badges: Vec<Badge>,
     pub rows: Vec<(String, String)>,
+    pub exit: Option<NodeExitInfo>,
+    pub services: Vec<NodeServiceItem>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -330,20 +354,5 @@ pub fn format_rows_text(result: &NodePluginResult) -> String {
 }
 
 pub fn builtin_labels() -> BTreeMap<&'static str, &'static str> {
-    node::builtins()
-        .into_iter()
-        .map(|p| {
-            let k: &'static str = match p.id.as_str() {
-                "builtin:exit" => "builtin:exit",
-                "builtin:services" => "builtin:services",
-                _ => "builtin:full",
-            };
-            let v: &'static str = match p.id.as_str() {
-                "builtin:exit" => "查询出口与纯净度",
-                "builtin:services" => "流媒体与 AI 解锁检测",
-                _ => "节点完整体检",
-            };
-            (k, v)
-        })
-        .collect()
+    BTreeMap::from([(node::BUILTIN_FULL, "节点状态检测")])
 }

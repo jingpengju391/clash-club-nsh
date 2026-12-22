@@ -356,67 +356,67 @@ pub(super) fn result_panel(s: State, result: Arc<NodePluginResult>) -> View {
     let rerun_id = result.plugin_id.clone();
     let rerun_proxy = result.proxy.clone();
 
-    let mut badges_row = row().gap(px(6.)).flex_wrap();
-    for b in &result.badges {
-        badges_row = badges_row.child(badge_view(b.label.clone(), b.tone));
-    }
-
-    let mut rows_view = view().gap(px(6.));
-    for (k, v) in &result.rows {
-        rows_view = rows_view.child(
-            row()
-                .py(px(6.))
-                .px(px(10.))
-                .rounded(px(8.))
-                .bg(inset())
-                .gap(px(12.))
-                .items_center()
-                .child(secondary(k.clone()).w(px(110.)).truncate())
-                .child(label(v.clone()).flex_1().min_w(px(0.)).truncate()),
-        );
-    }
-
-    let mut content = view().flex_1().min_h(px(0.)).gap(px(12.)).child(
-        row()
-            .border_b_1()
-            .border_color(border())
-            .pb(px(12.))
-            .items_center()
-            .child(
-                view()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .gap(px(2.))
-                    .child(heading(result.title.clone()).truncate())
-                    .child(secondary(format!("节点：{}", result.proxy)).truncate()),
-            )
-            .child(icon_button("关闭", CLOSE_ICON, muted(), move || {
-                s.close()
-            })),
-    );
-    if !result.badges.is_empty() {
-        content = content.child(badges_row);
-    }
-    content
-        .child(scroll().flex_1().min_h(px(0.)).child(rows_view))
+    let actions = row()
+        .gap(px(8.))
+        .child(button("复制结果", move || {
+            let text = copy_text.clone();
+            spawn(async move {
+                let _ = set_clipboard_text(text).await;
+                s.notify("已复制探测结果");
+            });
+        }))
         .child(
-            row()
-                .gap(px(8.))
-                .justify_end()
-                .child(button("复制结果", move || {
-                    let text = copy_text.clone();
-                    spawn(async move {
-                        let _ = set_clipboard_text(text).await;
-                        s.notify("已复制探测结果");
-                    });
-                }))
-                .child(button("重新探测", move || {
-                    s.close();
-                    s.send(Action::Plugin(PluginAction::RunNodePlugin {
-                        plugin_id: rerun_id.clone(),
-                        proxy: rerun_proxy.clone(),
-                    }));
-                }))
-                .child(primary_button("完成", move || s.close())),
-        )
+            button("重新探测", move || {
+                s.close();
+                s.send(Action::Plugin(PluginAction::RunNodePlugin {
+                    plugin_id: rerun_id.clone(),
+                    proxy: rerun_proxy.clone(),
+                }));
+            })
+            .disabled(move || s.busy.get()),
+        );
+
+    let body = if !result.services.is_empty() {
+        let mut section = view().flex_1().min_h(px(0.)).gap(px(10.));
+        if let Some(exit) = &result.exit {
+            section = section.child(themes::node_exit_summary(exit));
+        }
+        section.child(themes::node_service_table(
+            &result.services,
+            result.exit.as_ref().map(|e| e.ip.as_str()),
+        ))
+    } else {
+        let mut section = view().flex_1().min_h(px(0.)).gap(px(10.));
+        if let Some(exit) = &result.exit {
+            section = section.child(themes::node_exit_summary(exit));
+        } else if !result.badges.is_empty() {
+            let mut badges_row = row().gap(px(6.)).flex_wrap();
+            for b in &result.badges {
+                badges_row = badges_row.child(badge_view(b.label.clone(), b.tone));
+            }
+            section = section.child(badges_row);
+        }
+        let mut rows_view = view().gap(px(6.));
+        for (k, v) in &result.rows {
+            rows_view = rows_view.child(
+                row()
+                    .h(px(39.))
+                    .px(px(10.))
+                    .rounded(px(8.))
+                    .hover(|v| v.bg(surface()))
+                    .gap(px(12.))
+                    .items_center()
+                    .child(secondary(k.clone()).w(px(110.)).truncate())
+                    .child(label(v.clone()).flex_1().min_w(px(0.)).truncate()),
+            );
+        }
+        section.child(scrolled(rows_view))
+    };
+
+    forms::content(
+        s,
+        format!("{} · {}", result.title, result.proxy),
+        actions,
+        body,
+    )
 }

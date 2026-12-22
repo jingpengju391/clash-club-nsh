@@ -1010,6 +1010,145 @@ fn service_details(s: State, order: Memo<Vec<Target>>) -> View {
         )
 }
 
+fn target_from_service_name(name: &str) -> Option<Target> {
+    match name {
+        "chatgpt" => Some(Target::ChatGpt),
+        "claude" => Some(Target::Claude),
+        "discord" => Some(Target::Discord),
+        "bilibili" => Some(Target::Bilibili),
+        "google" => Some(Target::Google),
+        "github" => Some(Target::GitHub),
+        "youtube" => Some(Target::YouTube),
+        "gemini" => Some(Target::Gemini),
+        "netflix" => Some(Target::Netflix),
+        "disney-plus" => Some(Target::Disney),
+        "prime-video" => Some(Target::Prime),
+        "spotify" => Some(Target::Spotify),
+        "tiktok" => Some(Target::TikTok),
+        _ => None,
+    }
+}
+
+pub(in crate::ui) fn node_exit_summary(exit: &crate::engine::plugins::NodeExitInfo) -> View {
+    let report = Report {
+        country: exit.country.clone(),
+        region: exit.region.clone(),
+        city: exit.city.clone(),
+        ..Default::default()
+    };
+    let loc = location(&report);
+    let detail = match exit.network {
+        Some(kind) => format!("{} · {}", network_name(kind), exit.ip),
+        None => exit.ip.clone(),
+    };
+    let text = format!("出口 IP   {} · {detail}", loc.trim_start_matches(TW_PREFIX));
+    let mut line = row()
+        .gap(px(6.))
+        .child(secondary(text).flex_1().min_w(px(0.)).truncate());
+    if let Some(risk) = exit.risk {
+        line = line.child(
+            secondary(match risk {
+                Risk::IpPure(_) => "IPPure",
+                Risk::Estimated(_) => "本地估算",
+            })
+            .flex_shrink_0(),
+        );
+    }
+    with_risk(line, exit.risk)
+}
+
+pub(in crate::ui) fn node_service_table(
+    services: &[crate::engine::plugins::NodeServiceItem],
+    fallback_ip: Option<&str>,
+) -> View {
+    let order = ServiceLayout::complete_order(&DEFAULT_LAYOUT.items);
+    let mut sorted: Vec<&crate::engine::plugins::NodeServiceItem> = services.iter().collect();
+    sorted.sort_by_key(|item| {
+        target_from_service_name(&item.name)
+            .and_then(|t| order.iter().position(|o| *o == t))
+            .unwrap_or(usize::MAX)
+    });
+
+    let mut list = view().w_full().gap(px(4.));
+    for item in sorted {
+        let target = target_from_service_name(&item.name);
+        let display_name = target
+            .map(|t| t.name().to_owned())
+            .unwrap_or_else(|| item.name.clone());
+        let icon_view = target
+            .map(|t| service_icon(t).size(px(18.)))
+            .unwrap_or_else(|| icon(Page::Proxies.path(), 18., muted()));
+        let status_color = match item.status_code.as_str() {
+            "available" => good(),
+            "originals-only" | "restricted" | "disallowed-isp" | "coming-soon" => accent(),
+            _ => danger(),
+        };
+        let region_text = if item.region.is_empty() {
+            String::new()
+        } else {
+            format!("{} {}", flag(&item.region), place(&item.region))
+        };
+        let ip_text = if !item.ip.is_empty() {
+            item.ip.clone()
+        } else if let Some(ip) = fallback_ip.filter(|_| {
+            matches!(
+                item.status_code.as_str(),
+                "available" | "originals-only" | "restricted" | "disallowed-isp"
+            )
+        }) {
+            format!("≈ {ip}")
+        } else {
+            "—".into()
+        };
+        let delay_text = if item.delay_ms > 0 {
+            format!("{} ms", item.delay_ms)
+        } else {
+            "—".into()
+        };
+        list = list.child(
+            row()
+                .h(px(39.))
+                .px(px(9.))
+                .gap(px(6.))
+                .rounded(px(8.))
+                .hover(|v| v.bg(surface()))
+                .child(icon_view)
+                .child(heading(display_name).text_size(px(14.)).w(px(96.)))
+                .child(
+                    label(item.status_label.clone())
+                        .w(px(70.))
+                        .text_color(status_color),
+                )
+                .child(regional_label(move || region_text.clone(), || px(13.), label).w(px(98.)))
+                .child(label(ip_text).flex_1().min_w(px(0.)).truncate())
+                .child(secondary(delay_text).w(px(116.)).truncate()),
+        );
+    }
+
+    view()
+        .flex_1()
+        .min_h(px(0.))
+        .gap(px(10.))
+        .child(
+            row()
+                .gap(px(6.))
+                .px(px(9.))
+                .h(px(24.))
+                .child(secondary("服务").w(px(120.)))
+                .child(secondary("状态").w(px(70.)))
+                .child(secondary("地区").w(px(98.)))
+                .child(secondary("出口 IP").flex_1())
+                .child(secondary("耗时").w(px(116.))),
+        )
+        .child(scrolled(list))
+        .child(
+            secondary(
+                "可用仅表示公开页面或接口探测通过。≈ 表示同节点的参考 IP，各服务的实际出口可能不同。",
+            )
+            .text_size(px(12.)),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

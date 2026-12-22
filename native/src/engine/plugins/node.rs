@@ -1,5 +1,5 @@
 //! Right-click node plugins: built-in Concord probe plugins + sandboxed QuickJS scripts.
-use super::{Badge, BadgeTone, NodePlugin, NodePluginResult};
+use super::{Badge, BadgeTone, NodeExitInfo, NodePlugin, NodePluginResult, NodeServiceItem};
 use crate::{
     config::{array, string},
     engine::{
@@ -11,41 +11,19 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
-pub const BUILTIN_EXIT: &str = "builtin:exit";
-pub const BUILTIN_SERVICES: &str = "builtin:services";
 pub const BUILTIN_FULL: &str = "builtin:full";
 
 pub fn builtins() -> Vec<NodePlugin> {
-    vec![
-        NodePlugin {
-            id: BUILTIN_EXIT.into(),
-            name: "查询出口与纯净度".into(),
-            description: "通过指定节点探测出口 IP、归属地、网络类型与 IPPure 风险评分".into(),
-            builtin: true,
-            enabled: true,
-            needs: vec!["exit".into()],
-            source: String::new(),
-        },
-        NodePlugin {
-            id: BUILTIN_SERVICES.into(),
-            name: "流媒体与 AI 解锁检测".into(),
-            description: "通过指定节点检测 ChatGPT、Claude、Gemini、Netflix、YouTube 等可用性"
-                .into(),
-            builtin: true,
-            enabled: true,
-            needs: vec!["services".into()],
-            source: String::new(),
-        },
-        NodePlugin {
-            id: BUILTIN_FULL.into(),
-            name: "节点完整体检".into(),
-            description: "同时检测节点出口纯净度与主流流媒体 / AI 解锁状态".into(),
-            builtin: true,
-            enabled: true,
-            needs: vec!["exit".into(), "services".into()],
-            source: String::new(),
-        },
-    ]
+    vec![NodePlugin {
+        id: BUILTIN_FULL.into(),
+        name: "节点状态检测".into(),
+        description: "通过指定节点并行探测出口 IP、归属地、IPPure 纯净度与主流流媒体 / AI 解锁状态"
+            .into(),
+        builtin: true,
+        enabled: true,
+        needs: vec!["exit".into(), "services".into()],
+        source: String::new(),
+    }]
 }
 
 fn check_stamp(reply: &Value, stamp: &Value) -> Result<()> {
@@ -65,10 +43,28 @@ struct ExitProbe {
     ip: String,
     location: String,
     country: String,
+    country_code: Option<String>,
+    region_name: Option<String>,
+    city_name: Option<String>,
     network: Option<Network>,
     risk: Option<Risk>,
     delay_ms: i64,
     chains: String,
+}
+
+impl ExitProbe {
+    fn to_info(&self) -> NodeExitInfo {
+        NodeExitInfo {
+            ip: self.ip.clone(),
+            country: self.country_code.clone(),
+            region: self.region_name.clone(),
+            city: self.city_name.clone(),
+            network: self.network,
+            risk: self.risk,
+            delay_ms: self.delay_ms,
+            chains: self.chains.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -79,6 +75,19 @@ struct ServiceProbeItem {
     region: String,
     delay_ms: i64,
     ip: String,
+}
+
+impl ServiceProbeItem {
+    fn to_item(&self) -> NodeServiceItem {
+        NodeServiceItem {
+            name: self.name.clone(),
+            status_code: self.status_code.clone(),
+            status_label: self.status_label.clone(),
+            region: self.region.clone(),
+            ip: self.ip.clone(),
+            delay_ms: self.delay_ms,
+        }
+    }
 }
 
 async fn probe_exit(rpc: &Rpc, proxy: &str) -> Result<ExitProbe> {
@@ -126,6 +135,9 @@ async fn probe_exit(rpc: &Rpc, proxy: &str) -> Result<ExitProbe> {
         ip,
         location,
         country,
+        country_code: data.country,
+        region_name: data.region,
+        city_name: data.city,
         network: data.network,
         risk: data.risk,
         delay_ms,
@@ -260,48 +272,32 @@ fn service_badges_and_rows(
 pub async fn run(rpc: &Rpc, plugin: &NodePlugin, proxy: &str) -> Result<NodePluginResult> {
     ensure!(!proxy.trim().is_empty(), "请选择有效的代理节点");
     match plugin.id.as_str() {
-        BUILTIN_EXIT => {
-            let exit = probe_exit(rpc, proxy).await?;
-            let mut badges = Vec::new();
-            let mut rows = Vec::new();
-            exit_badges_and_rows(&exit, &mut badges, &mut rows);
-            Ok(NodePluginResult {
-                plugin_id: plugin.id.clone(),
-                plugin_name: plugin.name.clone(),
-                proxy: proxy.to_owned(),
-                title: plugin.name.clone(),
-                badges,
-                rows,
-            })
-        }
-        BUILTIN_SERVICES => {
-            let items = probe_services(rpc, proxy).await?;
-            let mut badges = Vec::new();
-            let mut rows = Vec::new();
-            service_badges_and_rows(&items, &mut badges, &mut rows);
-            Ok(NodePluginResult {
-                plugin_id: plugin.id.clone(),
-                plugin_name: plugin.name.clone(),
-                proxy: proxy.to_owned(),
-                title: plugin.name.clone(),
-                badges,
-                rows,
-            })
-        }
         BUILTIN_FULL => {
             let (exit_res, svc_res) =
                 tokio::join!(probe_exit(rpc, proxy), probe_services(rpc, proxy));
             let mut badges = Vec::new();
             let mut rows = Vec::new();
-            match exit_res {
-                Ok(exit) => exit_badges_and_rows(&exit, &mut badges, &mut rows),
-                Err(err) => rows.push(("出口探测".into(), format!("失败（{err}）"))),
-            }
-            match svc_res {
-                Ok(items) => service_badges_and_rows(&items, &mut badges, &mut rows),
-                Err(err) => rows.push(("服务探测".into(), format!("失败（{err}）"))),
-            }
-            ensure!(!rows.is_empty(), "节点体检未返回任何结果");
+            let exit_info = match exit_res {
+                Ok(exit) => {
+                    exit_badges_and_rows(&exit, &mut badges, &mut rows);
+                    Some(exit.to_info())
+                }
+                Err(err) => {
+                    rows.push(("出口探测".into(), format!("失败（{err}）")));
+                    None
+                }
+            };
+            let services = match svc_res {
+                Ok(items) => {
+                    service_badges_and_rows(&items, &mut badges, &mut rows);
+                    items.iter().map(ServiceProbeItem::to_item).collect()
+                }
+                Err(err) => {
+                    rows.push(("服务探测".into(), format!("失败（{err}）")));
+                    Vec::new()
+                }
+            };
+            ensure!(!rows.is_empty(), "节点状态检测未返回任何结果");
             Ok(NodePluginResult {
                 plugin_id: plugin.id.clone(),
                 plugin_name: plugin.name.clone(),
@@ -309,6 +305,8 @@ pub async fn run(rpc: &Rpc, plugin: &NodePlugin, proxy: &str) -> Result<NodePlug
                 title: plugin.name.clone(),
                 badges,
                 rows,
+                exit: exit_info,
+                services,
             })
         }
         _ => run_custom_script(rpc, plugin, proxy).await,
@@ -466,6 +464,8 @@ async fn run_custom_script(
         title,
         badges,
         rows,
+        exit: None,
+        services: Vec::new(),
     })
 }
 

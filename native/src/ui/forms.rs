@@ -14,7 +14,11 @@ pub(super) fn overlay(s: State, value: Panel) -> View {
         Panel::Provider(p) => (p.name.clone(), 590., 368.),
         Panel::RuleTools => ("规则集工具".into(), 590., 350.),
         Panel::Detail(title, ..) => (title.clone(), 720., 510.),
-        Panel::NodePluginResult(res) => (res.title.clone(), 620., 520.),
+        Panel::NodePluginResult(res) => (
+            res.title.clone(),
+            if !res.services.is_empty() { 740. } else { 620. },
+            if !res.services.is_empty() { 716. } else { 460. },
+        ),
         Panel::ConnectionDetail(detail) => (detail.title.clone(), 720., 510.),
         Panel::ConnectionRule(..) => ("添加前置规则".into(), 580., 520.),
         Panel::Rename(..) => ("重命名".into(), 470., 232.),
