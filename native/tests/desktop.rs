@@ -364,10 +364,11 @@ fn native_desktop() -> Result<(), String> {
     app.type_text("label:名称", "测试订阅")?;
     app.type_text("label:配置内容", "rules: ['MATCH,DIRECT']")?;
     app.press_key("mod+s")?;
-    app.wait_for("编辑")?;
+    app.wait_for("节点与规则")?;
     app.wait_for("测试订阅")?;
     app.wait_for_gone("role:dialog", Duration::from_secs(2))?;
     assert!(app.screen().layout("删除")?.is_none());
+    assert!(app.screen().layout("编辑")?.is_none());
     app.press("label:更多操作 测试订阅")?;
     app.press("删除")?;
     app.wait_for("还没有订阅")?;
@@ -376,6 +377,7 @@ fn native_desktop() -> Result<(), String> {
     app.wait_for("已恢复配置和关联关系")?;
     app.wait_for("使用中")?;
     app.wait_for("测试订阅")?;
+    app.wait_for("编辑")?;
     app.press("编辑")?;
     app.wait_for("订阅配置")?;
     app.press("返回")?;
@@ -427,11 +429,12 @@ fn native_desktop() -> Result<(), String> {
     app.type_text("label:集合地址", "https://provider.invalid/feed")?;
     app.press("上移来源")?;
     app.press("保存聚合")?;
+    app.wait_for_gone("role:dialog", Duration::from_secs(2))?;
     app.wait_for("测试聚合")?;
-    app.wait_for("编辑聚合")?;
     app.press("关闭")?;
     app.press("使用")?;
     app.wait_for("已切换至「测试聚合」")?;
+    app.press("label:更多操作 测试聚合")?;
     app.press("编辑聚合")?;
     app.press("添加远程来源")?;
     app.press("移除来源")?;

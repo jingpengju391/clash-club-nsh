@@ -15,6 +15,7 @@ type ThemePage =
   | 'dns'
   | 'sniffer'
   | 'tailscale'
+  | 'plugins'
   | 'settings'
   | 'themes'
 type ThemeDestination = ThemePage | `custom:${string}`

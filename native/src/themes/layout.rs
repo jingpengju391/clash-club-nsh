@@ -262,6 +262,7 @@ pub const DEFAULT_SETTINGS: &[SettingsItem] = {
         TrafficLogger,
         AutoCloseConnection,
         Link(Destination::Builtin(Page::Tailscale)),
+        Link(Destination::Builtin(Page::Plugins)),
         UserAgents,
         Updates,
         Mcp,

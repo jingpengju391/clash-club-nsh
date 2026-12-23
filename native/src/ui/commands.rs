@@ -2,7 +2,7 @@ use super::*;
 use nsh_base::{CommandEntry, CommandItem, command, dialog};
 use nsh_core::keymap::When;
 
-const PAGES: [(Page, &str); 18] = [
+const PAGES: [(Page, &str); 19] = [
     (Page::Overview, "overview 首页 网络状态"),
     (Page::Profiles, "profiles 线路 订阅管理"),
     (Page::Proxies, "proxies 切换节点 测速"),
@@ -22,6 +22,7 @@ const PAGES: [(Page, &str); 18] = [
         Page::Tailscale,
         "tailscale headscale 组网 前置代理 出口节点",
     ),
+    (Page::Plugins, "plugins 插件 节点插件 机场插件 cpx 右键探测"),
     (Page::Themes, "theme skin 外观 皮肤 插件 安装主题"),
     (Page::Settings, "settings 更新软件 WebDAV MCP"),
 ];

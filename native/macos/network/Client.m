@@ -1,19 +1,53 @@
 #import "Network.h"
+#include <arpa/inet.h>
+#include <ifaddrs.h>
 #include <stdatomic.h>
+#import <IOKit/IOMessage.h>
+#import <IOKit/pwr_mgt/IOPMLib.h>
 #import <Network/Network.h>
 #import <SystemConfiguration/SystemConfiguration.h>
+
+static NSArray<NSString *> *interfaceAddresses(NSSet<NSString *> *names) {
+    NSMutableArray<NSString *> *addrs = [NSMutableArray array];
+    struct ifaddrs *list = NULL;
+    if (getifaddrs(&list) != 0) return addrs;
+    for (struct ifaddrs *cur = list; cur; cur = cur->ifa_next) {
+        if (!cur->ifa_name || !cur->ifa_addr) continue;
+        NSString *name = [NSString stringWithUTF8String:cur->ifa_name];
+        if (![names containsObject:name]) continue;
+        int family = cur->ifa_addr->sa_family;
+        if (family != AF_INET && family != AF_INET6) continue;
+        char buf[INET6_ADDRSTRLEN] = {0};
+        const void *src = family == AF_INET
+            ? (const void *)&((const struct sockaddr_in *)cur->ifa_addr)->sin_addr
+            : (const void *)&((const struct sockaddr_in6 *)cur->ifa_addr)->sin6_addr;
+        if (inet_ntop(family, src, buf, sizeof(buf))) {
+            // Skip link-local addresses to avoid noise on transient interface churn.
+            if (strncmp(buf, "fe80:", 5) == 0 || strncmp(buf, "169.254.", 8) == 0) continue;
+            [addrs addObject:[NSString stringWithFormat:@"a=%@:%s", name, buf]];
+        }
+    }
+    freeifaddrs(list);
+    [addrs sortUsingSelector:@selector(compare:)];
+    return addrs;
+}
 
 static NSString *physicalPathSignature(nw_path_t path) {
     nw_path_status_t status = nw_path_get_status(path);
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    NSMutableSet<NSString *> *ifaces = [NSMutableSet set];
     [parts addObject:[NSString stringWithFormat:@"s=%d", (int)status]];
     nw_path_enumerate_interfaces(path, ^bool(nw_interface_t iface) {
         if (nw_interface_get_type(iface) == nw_interface_type_loopback) return true;
         const char *name = nw_interface_get_name(iface);
         if (!name || strncmp(name, "utun", 4) == 0) return true;
+        [ifaces addObject:[NSString stringWithUTF8String:name]];
         [parts addObject:[NSString stringWithFormat:@"i=%u:%s", nw_interface_get_index(iface), name]];
         return true;
     });
+    if (ifaces.count) {
+        [parts addObjectsFromArray:interfaceAddresses(ifaces)];
+    }
     nw_path_enumerate_gateways(path, ^bool(nw_endpoint_t gw) {
         const char *desc = nw_endpoint_copy_address_string(gw);
         if (desc) {
@@ -25,28 +59,60 @@ static NSString *physicalPathSignature(nw_path_t path) {
     return [parts componentsJoinedByString:@"|"];
 }
 
-// Keep observing while the dashboard is hidden, without running any probes.
-// Ignore utun/DNS churn and no-op callbacks; only signal when the physical
-// network path or gateway actually changes to a new satisfied state.
-bool ClubNetworkPathChanged(void) {
+static atomic_bool pathChangedFlag;
+static atomic_bool linkChangedFlag;
+static io_connect_t powerRoot;
+
+static void powerCallback(void *ctx, io_service_t service, natural_t type, void *arg) {
+    (void)ctx;
+    (void)service;
+    if (type == kIOMessageCanSystemSleep || type == kIOMessageSystemWillSleep) {
+        IOAllowPowerChange(powerRoot, (long)arg);
+    } else if (type == kIOMessageSystemHasPoweredOn) {
+        atomic_store(&pathChangedFlag, true);
+        atomic_store(&linkChangedFlag, true);
+    }
+}
+
+static void ensureNetworkMonitors(void) {
     static nw_path_monitor_t monitor;
+    static IONotificationPortRef powerPort;
+    static io_object_t powerNotifier;
     static dispatch_once_t once;
-    static atomic_bool changed;
     dispatch_once(&once, ^{
+        dispatch_queue_t pathQueue = dispatch_queue_create(CLUB_NETWORK ".path", NULL);
         monitor = nw_path_monitor_create();
-        nw_path_monitor_set_queue(monitor, dispatch_queue_create(CLUB_NETWORK ".path", NULL));
+        nw_path_monitor_set_queue(monitor, pathQueue);
         __block NSString *lastSatisfied = nil;
         nw_path_monitor_set_update_handler(monitor, ^(nw_path_t path) {
             if (nw_path_get_status(path) != nw_path_status_satisfied) return;
             NSString *sig = physicalPathSignature(path);
             if (lastSatisfied && ![lastSatisfied isEqualToString:sig]) {
-                atomic_store(&changed, true);
+                atomic_store(&pathChangedFlag, true);
+                atomic_store(&linkChangedFlag, true);
             }
             lastSatisfied = sig;
         });
         nw_path_monitor_start(monitor);
+
+        powerRoot = IORegisterForSystemPower(NULL, &powerPort, powerCallback, &powerNotifier);
+        if (powerRoot && powerPort) {
+            IONotificationPortSetDispatchQueue(powerPort, pathQueue);
+        }
     });
-    return atomic_exchange(&changed, false);
+}
+
+// Keep observing while the dashboard is hidden, without running any probes.
+// Ignore utun/DNS churn and no-op callbacks; only signal when the physical
+// network path, IP, or gateway actually changes or the system wakes from sleep.
+bool ClubNetworkPathChanged(void) {
+    ensureNetworkMonitors();
+    return atomic_exchange(&pathChangedFlag, false);
+}
+
+bool ClubNetworkLinkChanged(void) {
+    ensureNetworkMonitors();
+    return atomic_exchange(&linkChangedFlag, false);
 }
 
 char *ClubPrimaryInterface(void) {

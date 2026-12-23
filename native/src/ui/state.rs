@@ -51,6 +51,16 @@ pub(super) enum Panel {
         action: Action,
     },
     Detail(String, String),
+    NodePluginLoading {
+        plugin_id: String,
+        plugin_name: String,
+        proxy: String,
+    },
+    NodePluginResult(Arc<crate::engine::plugins::NodePluginResult>),
+    MeslLogin {
+        profile_id: String,
+        profile_name: String,
+    },
     ConnectionDetail(Arc<activity::ConnectionDetail>),
     ConnectionRule(
         Arc<crate::config::rule_edits::Book>,
@@ -94,6 +104,10 @@ pub(crate) struct State {
     pub speed: Signal<Speed>,
     pub summary: Signal<Summary>,
     pub diagnostics: Signal<Vec<String>>,
+    pub plugins: Signal<Arc<crate::engine::plugins::PluginSnapshot>>,
+    pub plugins_tab: Signal<u8>,
+    pub mesl_challenge: Signal<Option<crate::engine::plugins::mesl::MeslChallenge>>,
+    pub node_menu: Signal<Option<(String, Point<Points>)>>,
     pub mesh: Signal<crate::engine::mesh::Status>,
     pub modules: Signal<Option<Arc<crate::engine::mitm::Modules>>>,
     pub http_test: Signal<Option<Arc<crate::engine::mitm::capture::Report>>>,
@@ -170,6 +184,14 @@ impl State {
             speed: live(Speed::default()),
             summary: signal(Summary::default()),
             diagnostics: signal(vec![]),
+            plugins: signal(Arc::new(crate::engine::plugins::PluginSnapshot {
+                node_plugins: crate::engine::plugins::node::builtins(),
+                mesl_enabled: true,
+                ..Default::default()
+            })),
+            plugins_tab: signal(0),
+            mesl_challenge: signal(None),
+            node_menu: signal(None),
             mesh: signal(Default::default()),
             modules: signal(None),
             http_test: signal(None),
@@ -653,6 +675,22 @@ impl State {
                 }
             }
             Event::Detail(title, text) => self.panel.set(Some(Panel::Detail(title, text))),
+            Event::Plugins(snapshot) => self.plugins.set(snapshot),
+            Event::NodePluginResult(result) => {
+                self.panel.set(Some(Panel::NodePluginResult(result)));
+            }
+            Event::MeslChallenge(challenge) => {
+                self.mesl_challenge.set(Some(challenge));
+            }
+            Event::MeslDone(_) => {
+                self.mesl_challenge.set(None);
+                if self
+                    .panel
+                    .with_untracked(|p| matches!(p, Some(Panel::MeslLogin { .. })))
+                {
+                    self.panel.set(None);
+                }
+            }
             Event::LocalHttp(report) => {
                 if report.is_none() || self.viewing(Page::Core) {
                     self.http_test.set(report);
@@ -852,7 +890,15 @@ impl State {
                 }
                 self.feedback.load_error.set(Some((page, message)));
             }
-            Event::Failure(e) => self.error(e),
+            Event::Failure(e) => {
+                if self
+                    .panel
+                    .with_untracked(|p| matches!(p, Some(Panel::NodePluginLoading { .. })))
+                {
+                    self.panel.set(None);
+                }
+                self.error(e);
+            }
             Event::CoreProgress(id, phase) => self.feedback.update_phase(id, phase),
             Event::Completed(id, result) => self.completed(id, result),
             Event::Notice(info) => self.notify(info),

@@ -19,6 +19,10 @@ pub enum Tool {
         proxy: String,
         services: bool,
     },
+    NodePlugin {
+        plugin: super::plugins::NodePlugin,
+        proxy: String,
+    },
     Provider {
         profile: String,
         request: super::providers::Request,
@@ -54,6 +58,11 @@ impl Tool {
             }
             Self::Probe { proxy, services } => {
                 super::probe::selected(session.live()?.0.ipc()?, proxy, services).await
+            }
+            Self::NodePlugin { plugin, proxy } => {
+                let result =
+                    super::plugins::node::run(session.live()?.0.ipc()?, &plugin, &proxy).await?;
+                Ok(Event::NodePluginResult(std::sync::Arc::new(result)))
             }
         }
     }

@@ -519,7 +519,359 @@ pub fn text_field(
         )
 }
 
+pub const EYE_ICON: &str =
+    "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z";
+pub const EYE_OFF_ICON: &str = "M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 4.2A10.7 10.7 0 0 1 12 4c6.5 0 10 8 10 8a17.7 17.7 0 0 1-3.4 4.5M6.6 6.6C4 8.3 2 12 2 12s3.5 8 10 8a9.8 9.8 0 0 0 4.4-1";
+pub const COPY_ICON: &str =
+    "M9 9h10v10H9z M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1";
+
+pub fn secret_input(
+    title: &'static str,
+    placeholder: &'static str,
+    value: Signal<String>,
+    auto_focus: bool,
+    trailing: Option<View>,
+) -> View {
+    let shown = signal(false);
+    let mut box_view = view()
+        .flex_row()
+        .items_center()
+        .gap(px(4.))
+        .min_h(px(38.))
+        .pl(px(10.))
+        .pr(px(6.))
+        .rounded(px(8.))
+        .bg(canvas())
+        .border_1()
+        .border_color(outline())
+        .transition_colors()
+        .duration(RESPONSE)
+        .ease_out()
+        .focus_within(|s| s.border_color(accent()))
+        .child(
+            input()
+                .label(title)
+                .auto_focus(auto_focus)
+                .h(px(28.))
+                .flex_1()
+                .min_w(px(0.))
+                .text_size(px(13.))
+                .text_color(ink())
+                .placeholder(placeholder)
+                .placeholder_color(|| if dark() { muted().dark } else { muted().light })
+                .masked(move || !shown.get())
+                .value(move || value.get())
+                .on_change(move |s: &str| value.set(s.to_owned())),
+        )
+        .child(
+            control("显示或隐藏", move || shown.update(|v| *v = !*v))
+                .focusable(false)
+                .w(px(28.))
+                .h(px(28.))
+                .rounded(px(6.))
+                .items_center()
+                .justify_center()
+                .hover(|h| h.bg(hover()))
+                .child(dynamic(move || {
+                    icon(
+                        if shown.get() { EYE_OFF_ICON } else { EYE_ICON },
+                        15.,
+                        muted(),
+                    )
+                })),
+        );
+    if let Some(extra) = trailing {
+        box_view = box_view.child(extra);
+    }
+    box_view
+}
+
+pub fn secret_field(
+    title: &'static str,
+    placeholder: &'static str,
+    value: Signal<String>,
+    auto_focus: bool,
+) -> View {
+    view()
+        .gap(px(6.))
+        .child(secondary(title))
+        .child(secret_input(title, placeholder, value, auto_focus, None))
+}
+
+fn utf16_to_byte(text: &str, utf16: u32) -> usize {
+    let mut units = 0u32;
+    for (byte_idx, ch) in text.char_indices() {
+        if units >= utf16 {
+            return byte_idx;
+        }
+        units = units.saturating_add(ch.len_utf16() as u32);
+    }
+    text.len()
+}
+
+fn byte_to_utf16(text: &str, byte_idx: usize) -> u32 {
+    let clamped = byte_idx.min(text.len());
+    text[..clamped].encode_utf16().count() as u32
+}
+
+fn line_bounds(text: &str, start_byte: usize, end_byte: usize) -> (usize, usize) {
+    let line_start = text[..start_byte].rfind('\n').map_or(0, |i| i + 1);
+    let effective_end =
+        if end_byte > start_byte && text.as_bytes().get(end_byte - 1) == Some(&b'\n') {
+            end_byte - 1
+        } else {
+            end_byte
+        };
+    let line_end = text[effective_end..]
+        .find('\n')
+        .map_or(text.len(), |i| effective_end + i);
+    (line_start, line_end)
+}
+
+fn indent_lines(text: &str, sel: Selection) -> (String, Selection) {
+    let (s, e) = (sel.start.min(sel.end), sel.start.max(sel.end));
+    let start_b = utf16_to_byte(text, s);
+    let end_b = utf16_to_byte(text, e);
+    if s == e {
+        let mut out = String::with_capacity(text.len() + 2);
+        out.push_str(&text[..start_b]);
+        out.push_str("  ");
+        out.push_str(&text[start_b..]);
+        let next = s + 2;
+        return (
+            out,
+            Selection {
+                start: next,
+                end: next,
+            },
+        );
+    }
+    let (block_start, block_end) = line_bounds(text, start_b, end_b);
+    let block = &text[block_start..block_end];
+    let mut replaced = String::with_capacity(block.len() + 16);
+    let mut added_lines = 0u32;
+    for (i, line) in block.split('\n').enumerate() {
+        if i > 0 {
+            replaced.push('\n');
+        }
+        replaced.push_str("  ");
+        replaced.push_str(line);
+        added_lines += 1;
+    }
+    let mut out = String::with_capacity(text.len() + added_lines as usize * 2);
+    out.push_str(&text[..block_start]);
+    out.push_str(&replaced);
+    out.push_str(&text[block_end..]);
+    (
+        out,
+        Selection {
+            start: s + 2,
+            end: e + added_lines * 2,
+        },
+    )
+}
+
+fn outdent_lines(text: &str, sel: Selection) -> (String, Selection) {
+    let (s, e) = (sel.start.min(sel.end), sel.start.max(sel.end));
+    let start_b = utf16_to_byte(text, s);
+    let end_b = utf16_to_byte(text, e);
+    let (block_start, block_end) = line_bounds(text, start_b, end_b);
+    let block = &text[block_start..block_end];
+    let mut replaced = String::with_capacity(block.len());
+    let mut first_removed = 0u32;
+    let mut total_removed = 0u32;
+    for (i, line) in block.split('\n').enumerate() {
+        if i > 0 {
+            replaced.push('\n');
+        }
+        let strip = if line.starts_with("  ") {
+            2
+        } else if line.starts_with(' ') || line.starts_with('\t') {
+            1
+        } else {
+            0
+        };
+        if i == 0 {
+            first_removed = strip as u32;
+        }
+        total_removed += strip as u32;
+        replaced.push_str(&line[strip..]);
+    }
+    if total_removed == 0 {
+        return (text.to_owned(), sel);
+    }
+    let mut out = String::with_capacity(text.len());
+    out.push_str(&text[..block_start]);
+    out.push_str(&replaced);
+    out.push_str(&text[block_end..]);
+    let line_start_u16 = byte_to_utf16(text, block_start);
+    let new_start = s.saturating_sub(first_removed).max(line_start_u16);
+    let new_end = e.saturating_sub(total_removed).max(new_start);
+    (
+        out,
+        Selection {
+            start: new_start,
+            end: new_end,
+        },
+    )
+}
+
+fn toggle_line_comments(text: &str, sel: Selection) -> (String, Selection) {
+    let (s, e) = (sel.start.min(sel.end), sel.start.max(sel.end));
+    let start_b = utf16_to_byte(text, s);
+    let end_b = utf16_to_byte(text, e);
+    let (block_start, block_end) = line_bounds(text, start_b, end_b);
+    let block = &text[block_start..block_end];
+    let lines: Vec<&str> = block.split('\n').collect();
+    let has_non_empty = lines.iter().any(|l| !l.trim().is_empty());
+    let all_commented = has_non_empty
+        && lines
+            .iter()
+            .filter(|l| !l.trim().is_empty())
+            .all(|l| l.trim_start().starts_with('#'));
+
+    let min_indent = if all_commented {
+        0
+    } else {
+        lines
+            .iter()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| l.len() - l.trim_start_matches(' ').len())
+            .min()
+            .unwrap_or(0)
+    };
+
+    let mut replaced = String::with_capacity(block.len() + lines.len() * 2);
+    let mut first_delta = 0i32;
+    let mut total_delta = 0i32;
+
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            replaced.push('\n');
+        }
+        if all_commented {
+            if line.trim().is_empty() {
+                replaced.push_str(line);
+                continue;
+            }
+            let indent = line.len() - line.trim_start().len();
+            let rest = &line[indent..];
+            let remove = if rest.starts_with("# ") {
+                2
+            } else if rest.starts_with('#') {
+                1
+            } else {
+                0
+            };
+            replaced.push_str(&line[..indent]);
+            replaced.push_str(&rest[remove..]);
+            if i == 0 {
+                first_delta = -(remove as i32);
+            }
+            total_delta -= remove as i32;
+        } else {
+            if has_non_empty && line.trim().is_empty() {
+                replaced.push_str(line);
+                continue;
+            }
+            let col = min_indent.min(line.len());
+            replaced.push_str(&line[..col]);
+            replaced.push_str("# ");
+            replaced.push_str(&line[col..]);
+            if i == 0 {
+                first_delta = 2;
+            }
+            total_delta += 2;
+        }
+    }
+
+    let mut out = String::with_capacity(text.len() + replaced.len());
+    out.push_str(&text[..block_start]);
+    out.push_str(&replaced);
+    out.push_str(&text[block_end..]);
+    let line_start_u16 = byte_to_utf16(text, block_start);
+    let new_start = (s as i32 + first_delta).max(line_start_u16 as i32) as u32;
+    let new_end = (e as i32 + total_delta).max(new_start as i32) as u32;
+    (
+        out,
+        Selection {
+            start: new_start,
+            end: new_end,
+        },
+    )
+}
+
 pub fn area(title: &'static str, placeholder: &'static str, value: Signal<String>) -> View {
+    let editor = element_ref();
+    let focused = signal(false);
+    let selection = signal(Selection::default());
+    let key_opts = KeyOptions {
+        when: nsh_core::keymap::When::Always,
+        pass_through: true,
+        repeat: true,
+        ..Default::default()
+    };
+
+    let tab_handle = nsh_core::element::on_key_with_handle("tab", key_opts, move |_| {
+        if !focused.get_untracked() {
+            return;
+        }
+        let sel = selection.get_untracked();
+        if sel.start == sel.end {
+            editor.insert_text("  ");
+        } else {
+            let current = value.get_untracked();
+            let (next, next_sel) = indent_lines(&current, sel);
+            value.set(next);
+            selection.set(next_sel);
+            editor.set_selection(next_sel.start, next_sel.end);
+        }
+    });
+
+    let shift_tab_handle =
+        nsh_core::element::on_key_with_handle("shift+tab", key_opts, move |_| {
+            if !focused.get_untracked() {
+                return;
+            }
+            let current = value.get_untracked();
+            let sel = selection.get_untracked();
+            let (next, next_sel) = outdent_lines(&current, sel);
+            if next != current {
+                value.set(next);
+                selection.set(next_sel);
+                editor.set_selection(next_sel.start, next_sel.end);
+            }
+        });
+
+    let comment_handle = nsh_core::element::on_key_with_handle(
+        "mod+/",
+        KeyOptions {
+            when: nsh_core::keymap::When::Always,
+            pass_through: true,
+            ..Default::default()
+        },
+        move |_| {
+            if !focused.get_untracked() {
+                return;
+            }
+            let current = value.get_untracked();
+            let sel = selection.get_untracked();
+            let (next, next_sel) = toggle_line_comments(&current, sel);
+            if next != current {
+                value.set(next);
+                selection.set(next_sel);
+                editor.set_selection(next_sel.start, next_sel.end);
+            }
+        },
+    );
+
+    let on_focus_handles = (
+        tab_handle.clone(),
+        shift_tab_handle.clone(),
+        comment_handle.clone(),
+    );
+    let on_blur_handles = (tab_handle, shift_tab_handle, comment_handle);
+
     view()
         .flex_1()
         .min_h(px(140.))
@@ -534,6 +886,7 @@ pub fn area(title: &'static str, placeholder: &'static str, value: Signal<String
         .focus_within(|s| s.border_color(accent()))
         .child(
             input()
+                .element_ref(&editor)
                 .label(title)
                 .multiline(true)
                 .flex_1()
@@ -544,7 +897,20 @@ pub fn area(title: &'static str, placeholder: &'static str, value: Signal<String
                 .placeholder(placeholder)
                 .placeholder_color(|| if dark() { muted().dark } else { muted().light })
                 .value(move || value.get())
-                .on_change(move |s: &str| value.set(s.to_owned())),
+                .on_change(move |s: &str| value.set(s.to_owned()))
+                .on_selection_change(move |sel: &Selection| selection.set(*sel))
+                .on_focus(move || {
+                    focused.set(true);
+                    on_focus_handles.0.set_pass_through(false);
+                    on_focus_handles.1.set_pass_through(false);
+                    on_focus_handles.2.set_pass_through(false);
+                })
+                .on_blur(move || {
+                    focused.set(false);
+                    on_blur_handles.0.set_pass_through(true);
+                    on_blur_handles.1.set_pass_through(true);
+                    on_blur_handles.2.set_pass_through(true);
+                }),
         )
 }
 pub fn empty(title: &'static str, detail: &'static str) -> View {
@@ -695,4 +1061,29 @@ pub fn spinner(solid: bool) -> View {
             16.,
             if solid { on_primary() } else { accent() },
         ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yaml_editor_indent_outdent_and_comment_toggle() {
+        let src = "rules:\n  - DOMAIN,a.com,DIRECT\n  - DOMAIN,b.com,DIRECT";
+        let (indented, sel) = indent_lines(src, Selection { start: 9, end: 40 });
+        assert_eq!(
+            indented,
+            "rules:\n    - DOMAIN,a.com,DIRECT\n    - DOMAIN,b.com,DIRECT"
+        );
+        let (outdented, _) = outdent_lines(&indented, sel);
+        assert_eq!(outdented, src);
+
+        let (commented, csel) = toggle_line_comments(src, Selection { start: 9, end: 40 });
+        assert_eq!(
+            commented,
+            "rules:\n  # - DOMAIN,a.com,DIRECT\n  # - DOMAIN,b.com,DIRECT"
+        );
+        let (uncommented, _) = toggle_line_comments(&commented, csel);
+        assert_eq!(uncommented, src);
+    }
 }

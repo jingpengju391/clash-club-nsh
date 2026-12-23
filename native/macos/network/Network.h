@@ -22,6 +22,7 @@ static inline NSString *ClubRequirement(NSString *identifier) {
 }
 
 bool ClubNetworkPathChanged(void);
+bool ClubNetworkLinkChanged(void);
 char *ClubPrimaryInterface(void);
 char *ClubNetworkRequest(const char *json, int *outFD);
 void ClubNetworkSetDisconnectHandler(void (*handler)(void));

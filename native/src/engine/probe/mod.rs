@@ -79,7 +79,7 @@ impl Target {
         }
     }
 
-    fn url(self) -> &'static str {
+    pub(in crate::engine) fn url(self) -> &'static str {
         match self {
             Self::Exit => "https://my.ippure.com/v1/info",
             Self::ChatGpt => "https://chat.openai.com/cdn-cgi/trace",
@@ -430,13 +430,24 @@ async fn request(
     Ok(report)
 }
 
-const EXIT_BACKUPS: [&str; 3] = [
+pub(in crate::engine) fn parse_exit_response(url: &str, body: &str) -> Option<Report> {
+    if url == Target::Exit.url() {
+        parse::ippure(body)
+    } else {
+        let report = parse::response(Target::Exit, 200, body);
+        report.ip.is_some().then_some(report)
+    }
+}
+
+pub(in crate::engine) const EXIT_BACKUPS: [&str; 3] = [
     "https://api.ipapi.is/",
     "https://iplocate.io/api/lookup/",
     "https://api.ipquery.io/?format=json",
 ];
 
-async fn lookup_exit<F: Future<Output = Report>>(query: impl Fn(&'static str) -> F) -> Report {
+pub(in crate::engine) async fn lookup_exit<F: Future<Output = Report>>(
+    query: impl Fn(&'static str) -> F,
+) -> Report {
     // Each host sees only its own request. Smart routing can change both the
     // address family and the outbound node between consecutive lookups.
     let mut observations = vec![query(Target::Exit.url()).await];

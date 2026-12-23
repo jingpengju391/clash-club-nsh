@@ -4,7 +4,7 @@ defineTheme({
   apiVersion: 1,
   id: 'example.sunset',
   name: '日落橘猫',
-  version: '1.5.0',
+  version: '1.5.1',
   author: 'Clash Party',
   fullBleed: true,
   dashboardScroll: false,
@@ -95,7 +95,8 @@ defineTheme({
               'traffic',
               ui.when('running', traffic, ui.text('按时间、域名和进程查看历史用量', 'muted', 13))
             ],
-            ['overrides', ui.preview('overrides')]
+            ['overrides', ui.preview('overrides')],
+            ['plugins', ui.text('右键节点探测与 cpx 机场插件', 'muted', 13)]
           ],
           [
             ['dns', ui.preview('dns')],

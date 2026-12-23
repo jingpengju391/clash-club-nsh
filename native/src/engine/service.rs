@@ -168,6 +168,7 @@ pub(super) struct Service {
     sample_tx: mpsc::Sender<Sample>,
     sample_rx: mpsc::Receiver<Sample>,
     pub(super) portrait: super::portrait::Logbook,
+    plugins: super::plugins::PluginStore,
     usage: Option<Recorder>,
     last_insights: i64,
     record_from: i64,
@@ -250,6 +251,7 @@ impl Service {
             pending_proxy: None,
             tun_suspended: false,
             portrait: super::portrait::Logbook::load(&ws),
+            plugins: super::plugins::PluginStore::load(&ws),
             app_update: Updater::new(&ws.root),
             ws,
             assets,
@@ -307,7 +309,45 @@ impl Service {
             self.emit(Event::Themes(Arc::new(store))).await;
         }
         self.mcp_init().await;
+        let _ = std::fs::remove_file(self.ws.root.join("plugin-keys").join("mesl-logo.png"));
+        let initial_plugins = self.plugins.snapshot(&self.ws);
+        let missing_mesl_icons: Vec<(String, PathBuf)> = if initial_plugins.mesl_logged_in {
+            self.catalog
+                .items(Kind::Profile)
+                .iter()
+                .filter(|item| {
+                    item["type"] == "remote"
+                        && super::plugins::mesl::matches_url(string(item, "url"))
+                })
+                .map(|item| string(item, "id").to_owned())
+                .filter(|id| !initial_plugins.profile_icons.contains_key(id))
+                .map(|id| {
+                    let path = super::plugins::PluginStore::profile_icon_path(&self.ws, &id);
+                    (id, path)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.emit(Event::Plugins(Arc::new(initial_plugins))).await;
         self.status().await;
+        if !missing_mesl_icons.is_empty() {
+            let mut snap = self.plugins.snapshot(&self.ws);
+            let events = self.events.clone();
+            tokio::spawn(async move {
+                let mut changed = false;
+                for (id, icon_path) in missing_mesl_icons {
+                    super::plugins::mesl::ensure_logo(&icon_path).await;
+                    if icon_path.is_file() {
+                        snap.profile_icons.insert(id, icon_path);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let _ = events.send(Event::Plugins(Arc::new(snap))).await;
+                }
+            });
+        }
         if failed {
             self.emit(Event::Failure(
                 "无法读取 themes.json，已临时使用经典橙。请检查主题库后重试。".into(),
@@ -325,6 +365,8 @@ impl Service {
             self.respond(result).await;
         }
         let mut last_recovery = None;
+        #[cfg(target_os = "macos")]
+        let mut network_refresh_at: Option<tokio::time::Instant> = None;
         let mut audit = tokio::time::interval(Duration::from_secs(1));
         audit.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut schedule = tokio::time::interval(Duration::from_secs(60));
@@ -347,7 +389,14 @@ impl Service {
                     let busy=!action.quiet();
                     if busy{self.emit(Event::Busy(true)).await}
                     let restart = matches!(action, Action::InstallAppUpdate(_));
-                    let deferred = matches!(action,Action::Fetch(..) | Action::RefreshItem(..) | Action::UpdateGeo | Action::Tool(_));
+                    let deferred = matches!(
+                        action,
+                        Action::Fetch(..)
+                            | Action::RefreshItem(..)
+                            | Action::UpdateGeo
+                            | Action::Tool(_)
+                            | Action::Plugin(super::plugins::PluginAction::RunNodePlugin { .. })
+                    );
                     self.current_ticket = ticket;
                     let result=self.handle_request(action,ticket).await;
                     self.current_ticket = None;
@@ -379,7 +428,7 @@ impl Service {
                             Err(anyhow::anyhow!("探测期间已切换代理，请重新探测"))
                         }
                         Ok(event)=>{
-                            if job.origin==self.page || matches!(event, Event::Notice(_)) {
+                            if job.origin==self.page || matches!(event, Event::Notice(_) | Event::NodePluginResult(_)) {
                                 self.emit(event).await;
                             }
                             Ok(())
@@ -410,11 +459,26 @@ impl Service {
                     if self.listening() { self.portrait.save(&self.ws); }
                     self.scheduled();
                 },
-                _=audit.tick(),if self.live.is_some() || (cfg!(target_os = "macos") && self.proxy.is_some())=>{
+                _=audit.tick(),if self.live.is_some() || (cfg!(target_os = "macos") && (self.proxy.is_some() || self.process.is_some()))=>{
                     #[cfg(target_os = "macos")]
                     if self.proxy.is_some() && super::network::disconnected() {
                         let result = self.reconnect_proxy().await;
                         self.respond(result).await;
+                    }
+                    #[cfg(target_os = "macos")]
+                    if self.process.is_some() {
+                        if super::network::link_changed() {
+                            network_refresh_at =
+                                Some(tokio::time::Instant::now() + Duration::from_secs(2));
+                        }
+                        if network_refresh_at
+                            .is_some_and(|at| tokio::time::Instant::now() >= at)
+                        {
+                            network_refresh_at = None;
+                            self.handle_network_change().await;
+                        }
+                    } else {
+                        network_refresh_at = None;
                     }
                     if let Some(live)=&self.live && live.routes.receiver_count()==0{
                         live.routes.send_if_modified(|routes|{routes.clear();false});
@@ -1460,7 +1524,20 @@ impl Service {
             self.retry_at.insert(id.clone(), now() + 5 * 60_000);
         }
         let mut d = self.catalog.draft();
-        let mut download = job.result?;
+        let mut download = match job.result {
+            Ok(download) => download,
+            Err(err) => {
+                if job.kind == Kind::Profile
+                    && self.plugins.mesl_enabled()
+                    && super::plugins::mesl::matches_url(string(&job.item, "url"))
+                {
+                    return Err(anyhow::anyhow!(
+                        "MESL 临时订阅链接可能已过期（仅 10 分钟有效），请点击该订阅的「登录更新」重新获取订阅地址：{err:#}"
+                    ));
+                }
+                return Err(err);
+            }
+        };
         if job.kind == Kind::Profile {
             self.convert_profile(&mut download.item, &mut download.text)
                 .await?;
@@ -1541,6 +1618,344 @@ impl Service {
                 MixedPort::Required,
             )
             .await
+    }
+
+    async fn emit_plugins(&self) {
+        self.emit(Event::Plugins(Arc::new(self.plugins.snapshot(&self.ws))))
+            .await;
+    }
+
+    async fn apply_mesl_profile(
+        &mut self,
+        profile_id: &str,
+        new_url: String,
+        yaml_text: String,
+    ) -> Result<()> {
+        let mut draft = self.catalog.draft();
+        draft.edit(&Document::Profile(profile_id.to_owned()), yaml_text)?;
+        if let Ok(item) = draft.catalog.item_mut(Kind::Profile, profile_id) {
+            item["url"] = json!(new_url);
+            item["updated"] = json!(now());
+        }
+        let reload = draft.catalog.current() == profile_id;
+        self.apply(draft, reload).await?;
+        Ok(())
+    }
+
+    async fn apply_provider_yaml(
+        &mut self,
+        provider_id: &str,
+        name: &str,
+        yaml_text: String,
+    ) -> Result<String> {
+        let mut draft = self.catalog.draft();
+        let existing_profile = self
+            .plugins
+            .provider(provider_id)
+            .and_then(|p| p.profile_id.clone())
+            .filter(|pid| draft.catalog.item(Kind::Profile, pid).is_ok());
+        let profile_id = if let Some(pid) = existing_profile {
+            draft.edit(&Document::Profile(pid.clone()), yaml_text)?;
+            if let Ok(item) = draft.catalog.item_mut(Kind::Profile, &pid) {
+                item["updated"] = json!(now());
+            }
+            pid
+        } else {
+            draft.add(
+                Kind::Profile,
+                json!({
+                    "name": name,
+                    "type": "remote",
+                    "pluginId": provider_id,
+                    "updated": now(),
+                }),
+                yaml_text,
+            )?
+        };
+        let reload = draft.catalog.current() == profile_id;
+        self.apply(draft, reload).await?;
+        Ok(profile_id)
+    }
+
+    async fn refresh_provider_plugin(&mut self, provider_id: &str) -> Result<()> {
+        let mut plugin = self
+            .plugins
+            .provider(provider_id)
+            .cloned()
+            .context("找不到该机场插件")?;
+        let key_path = super::plugins::PluginStore::key_path(&self.ws, provider_id);
+        match super::plugins::cpx::fetch_config(&mut plugin, &key_path).await {
+            Ok(yaml_text) => {
+                let profile_id = self
+                    .apply_provider_yaml(provider_id, &plugin.name, yaml_text)
+                    .await?;
+                plugin.profile_id = Some(profile_id);
+                if let Some(slot) = self.plugins.provider_mut(provider_id) {
+                    *slot = plugin;
+                }
+                self.plugins.save(&self.ws)?;
+                self.emit_plugins().await;
+                self.emit(Event::Notice("已更新机场插件订阅".into())).await;
+                Ok(())
+            }
+            Err(err) => {
+                if super::plugins::cpx::is_revoked_error(&err) {
+                    plugin.status = super::plugins::ProviderStatus::NeedsRelogin;
+                }
+                plugin.last_error = Some(format!("{err:#}"));
+                if let Some(slot) = self.plugins.provider_mut(provider_id) {
+                    *slot = plugin;
+                }
+                let _ = self.plugins.save(&self.ws);
+                self.emit_plugins().await;
+                Err(err)
+            }
+        }
+    }
+
+    async fn handle_plugin(
+        &mut self,
+        action: super::plugins::PluginAction,
+        ticket: Option<u64>,
+    ) -> Result<()> {
+        use super::plugins::PluginAction::*;
+        match action {
+            ToggleNodePlugin(id, enabled) => {
+                self.plugins.toggle_node_plugin(&id, enabled)?;
+                self.plugins.save(&self.ws)?;
+                self.emit_plugins().await;
+            }
+            ImportNodePlugin(path) => {
+                let plugin = self.plugins.import_node_plugin(&path)?;
+                self.plugins.save(&self.ws)?;
+                self.emit_plugins().await;
+                self.emit(Event::Notice(format!("已导入节点插件「{}」", plugin.name)))
+                    .await;
+            }
+            RemoveNodePlugin(id) => {
+                self.plugins.remove_node_plugin(&id)?;
+                self.plugins.save(&self.ws)?;
+                self.emit_plugins().await;
+                self.emit(Event::Notice("已移除节点插件".into())).await;
+            }
+            RunNodePlugin { plugin_id, proxy } => {
+                ensure!(self.tool.is_none(), "请等待上一次探测任务完成");
+                let plugin = self
+                    .plugins
+                    .find_node_plugin(&plugin_id)
+                    .context("找不到该节点插件")?;
+                let session = super::tools::Session {
+                    running: self
+                        .process
+                        .as_ref()
+                        .map(|p| (p.api.clone(), p.files.clone())),
+                    assets: self.assets.clone(),
+                    current: self.catalog.current().to_owned(),
+                    local_scripts: Value::Null,
+                };
+                let request = super::tools::Tool::NodePlugin { plugin, proxy };
+                self.tool = Some(super::tools::Job {
+                    origin: self.page,
+                    ticket,
+                    selection: None,
+                    task: tokio::spawn(request.run(session)),
+                });
+            }
+            ImportProvider(path) => {
+                let plugin = self.plugins.import_provider(&path)?;
+                self.plugins.save(&self.ws)?;
+                self.emit_plugins().await;
+                self.emit(Event::Notice(format!("已导入机场插件「{}」", plugin.name)))
+                    .await;
+            }
+            LoginProvider(id) => {
+                let mut plugin = self
+                    .plugins
+                    .provider(&id)
+                    .cloned()
+                    .context("找不到该机场插件")?;
+                let key_path = super::plugins::PluginStore::key_path(&self.ws, &id);
+                match super::plugins::cpx::login_and_fetch(&mut plugin, &key_path).await {
+                    Ok(yaml_text) => {
+                        let profile_id = self
+                            .apply_provider_yaml(&id, &plugin.name, yaml_text)
+                            .await?;
+                        plugin.profile_id = Some(profile_id);
+                        if let Some(slot) = self.plugins.provider_mut(&id) {
+                            *slot = plugin.clone();
+                        }
+                        self.plugins.save(&self.ws)?;
+                        self.emit_plugins().await;
+                        self.emit(Event::Notice(format!(
+                            "「{}」已登录并同步订阅",
+                            plugin.name
+                        )))
+                        .await;
+                    }
+                    Err(err) => {
+                        plugin.last_error = Some(format!("{err:#}"));
+                        if let Some(slot) = self.plugins.provider_mut(&id) {
+                            *slot = plugin;
+                        }
+                        let _ = self.plugins.save(&self.ws);
+                        self.emit_plugins().await;
+                        return Err(err);
+                    }
+                }
+            }
+            RefreshProvider(id) => self.refresh_provider_plugin(&id).await?,
+            RemoveProvider(id) => {
+                let plugin = self
+                    .plugins
+                    .remove_provider(&id)
+                    .context("找不到该机场插件")?;
+                let key_path = super::plugins::PluginStore::key_path(&self.ws, &id);
+                super::plugins::cpx::revoke(&plugin, &key_path).await;
+                let _ = std::fs::remove_file(&key_path);
+                if let Some(pid) = plugin.profile_id
+                    && self.catalog.item(Kind::Profile, &pid).is_ok()
+                {
+                    let mut draft = self.catalog.draft();
+                    let was_current = draft.catalog.current() == pid;
+                    if draft.remove(Kind::Profile, &pid).is_ok() {
+                        let reload = was_current && draft.catalog.has_profile();
+                        let _ = self.apply(draft, reload).await;
+                        let _ = std::fs::remove_file(
+                            super::plugins::PluginStore::profile_icon_path(&self.ws, &pid),
+                        );
+                    }
+                }
+                self.plugins.save(&self.ws)?;
+                self.emit_plugins().await;
+                self.emit(Event::Notice(format!("已卸载机场插件「{}」", plugin.name)))
+                    .await;
+            }
+            ToggleMesl(enabled) => {
+                self.plugins.toggle_mesl(enabled);
+                self.plugins.save(&self.ws)?;
+                self.emit_plugins().await;
+            }
+            LogoutMesl => {
+                let path = super::plugins::PluginStore::mesl_session_path(&self.ws);
+                let mut session = super::plugins::mesl::load_session(&path);
+                session.auth_data = None;
+                super::plugins::mesl::save_session(&path, &session)?;
+                self.emit_plugins().await;
+                self.emit(Event::Notice("已清除 MESL 登录状态".into()))
+                    .await;
+            }
+            MeslLogin {
+                profile_id,
+                email,
+                password,
+            } => {
+                ensure!(
+                    self.catalog.item(Kind::Profile, &profile_id).is_ok(),
+                    "找不到对应的订阅记录"
+                );
+                let path = super::plugins::PluginStore::mesl_session_path(&self.ws);
+                let mut session = super::plugins::mesl::ensure_device_id(&path)?;
+                session.email = email.trim().to_owned();
+                super::plugins::mesl::save_session(&path, &session)?;
+                match super::plugins::mesl::login_start(&email, &password, &session.device_id)
+                    .await?
+                {
+                    super::plugins::mesl::MeslLoginOutcome::Done(auth_data) => {
+                        session.auth_data = Some(auth_data.clone());
+                        super::plugins::mesl::save_session(&path, &session)?;
+                        let (new_url, yaml) =
+                            super::plugins::mesl::open_and_fetch(&auth_data).await?;
+                        super::plugins::mesl::ensure_logo(
+                            &super::plugins::PluginStore::profile_icon_path(&self.ws, &profile_id),
+                        )
+                        .await;
+                        self.apply_mesl_profile(&profile_id, new_url, yaml).await?;
+                        self.emit_plugins().await;
+                        self.emit(Event::MeslDone(profile_id)).await;
+                        self.emit(Event::Notice("MESL 订阅已重新开启并更新".into()))
+                            .await;
+                    }
+                    super::plugins::mesl::MeslLoginOutcome::Challenge {
+                        ticket,
+                        kind,
+                        prompt,
+                    } => {
+                        self.emit(Event::MeslChallenge(super::plugins::mesl::MeslChallenge {
+                            profile_id,
+                            ticket,
+                            kind,
+                            prompt,
+                        }))
+                        .await;
+                    }
+                }
+            }
+            MeslVerify {
+                profile_id,
+                ticket,
+                kind,
+                code,
+            } => {
+                ensure!(
+                    self.catalog.item(Kind::Profile, &profile_id).is_ok(),
+                    "找不到对应的订阅记录"
+                );
+                let path = super::plugins::PluginStore::mesl_session_path(&self.ws);
+                let mut session = super::plugins::mesl::ensure_device_id(&path)?;
+                match super::plugins::mesl::login_verify(&ticket, kind, &code, &session.device_id)
+                    .await?
+                {
+                    super::plugins::mesl::MeslLoginOutcome::Done(auth_data) => {
+                        session.auth_data = Some(auth_data.clone());
+                        super::plugins::mesl::save_session(&path, &session)?;
+                        let (new_url, yaml) =
+                            super::plugins::mesl::open_and_fetch(&auth_data).await?;
+                        super::plugins::mesl::ensure_logo(
+                            &super::plugins::PluginStore::profile_icon_path(&self.ws, &profile_id),
+                        )
+                        .await;
+                        self.apply_mesl_profile(&profile_id, new_url, yaml).await?;
+                        self.emit_plugins().await;
+                        self.emit(Event::MeslDone(profile_id)).await;
+                        self.emit(Event::Notice("MESL 订阅已重新开启并更新".into()))
+                            .await;
+                    }
+                    super::plugins::mesl::MeslLoginOutcome::Challenge {
+                        ticket,
+                        kind,
+                        prompt,
+                    } => {
+                        self.emit(Event::MeslChallenge(super::plugins::mesl::MeslChallenge {
+                            profile_id,
+                            ticket,
+                            kind,
+                            prompt,
+                        }))
+                        .await;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn handle_network_change(&mut self) {
+        if !self.listening() {
+            return;
+        }
+        let Ok(api) = self.api() else {
+            return;
+        };
+        let Ok(rpc) = api.ipc() else {
+            return;
+        };
+        if rpc.supports("network.update") {
+            let _ = rpc
+                .call("network.update", json!({"interfaceChanged": true}))
+                .await;
+            self.emit(Event::InvalidateProbes).await;
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -1926,6 +2341,12 @@ impl Service {
                 d.remove(kind, &id)?;
                 let removal = crate::config::Removal::capture(&self.ws, &self.catalog, &d)?;
                 self.apply(d, true).await?;
+                if kind == Kind::Profile {
+                    let _ = std::fs::remove_file(super::plugins::PluginStore::profile_icon_path(
+                        &self.ws, &id,
+                    ));
+                    self.emit_plugins().await;
+                }
                 self.removal = Some(removal);
                 return Ok(());
             }
@@ -2114,6 +2535,7 @@ impl Service {
                 self.emit(Event::Notice("已重新加载配置".into())).await;
             }
             Profile(request) => self.profile_request(request).await?,
+            Plugin(action) => self.handle_plugin(action, ticket).await?,
             Maintain(action) => self.maintain(action).await?,
             LocalHttp(command) => {
                 use super::mitm::capture::{Command, Recorder};
@@ -2307,7 +2729,53 @@ impl Service {
             }
             Fetch(kind, item) => self.fetch(kind, item, false, ticket)?,
             RefreshItem(kind, id) => {
-                self.fetch(kind, self.catalog.item(kind, &id)?.clone(), false, ticket)?
+                let item = self.catalog.item(kind, &id)?.clone();
+                if kind == Kind::Profile
+                    && let Some(pid) = item["pluginId"].as_str().map(str::to_owned)
+                {
+                    let res = self.refresh_provider_plugin(&pid).await;
+                    self.complete(ticket, res).await;
+                } else if kind == Kind::Profile
+                    && self.plugins.mesl_enabled()
+                    && super::plugins::mesl::matches_url(string(&item, "url"))
+                {
+                    let path = super::plugins::PluginStore::mesl_session_path(&self.ws);
+                    let mut session = super::plugins::mesl::load_session(&path);
+                    if let Some(auth_data) = session.auth_data.clone().filter(|s| !s.is_empty()) {
+                        let res = match super::plugins::mesl::open_and_fetch(&auth_data).await {
+                            Ok((new_url, yaml)) => {
+                                super::plugins::mesl::ensure_logo(
+                                    &super::plugins::PluginStore::profile_icon_path(&self.ws, &id),
+                                )
+                                .await;
+                                self.apply_mesl_profile(&id, new_url, yaml).await
+                            }
+                            Err(err) => {
+                                session.auth_data = None;
+                                let _ = super::plugins::mesl::save_session(&path, &session);
+                                self.emit_plugins().await;
+                                Err(anyhow::anyhow!(
+                                    "MESL 登录状态已失效或临时订阅已过期，请点击该订阅的「登录更新」重新获取：{err:#}"
+                                ))
+                            }
+                        };
+                        match res {
+                            Ok(()) => {
+                                self.emit_plugins().await;
+                                self.emit(Event::Notice("MESL 订阅已重新开启并更新".into()))
+                                    .await;
+                                self.complete(ticket, Ok(())).await;
+                            }
+                            Err(err) => {
+                                self.complete(ticket, Err(err)).await;
+                            }
+                        }
+                    } else {
+                        self.fetch(kind, item, false, ticket)?;
+                    }
+                } else {
+                    self.fetch(kind, item, false, ticket)?;
+                }
             }
             SelectProxy(group, name) => self.select_proxy(&group, &name).await?,
             Unfix(group) => self.select_proxy(&group, "").await?,

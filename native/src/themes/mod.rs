@@ -243,36 +243,40 @@ impl Plugin {
     // Matching only the ID and version would replace user-edited forks too.
     fn upgrade_sunset(&mut self) -> Result<bool> {
         use ring::digest::{SHA256, digest};
-        let expected = match (self.id.as_str(), self.version.as_str()) {
+        let expected: &[&str] = match (self.id.as_str(), self.version.as_str()) {
             ("example.sunset", "1.0.0") => {
-                "2dfc2fdc677a269bba7ad5367f42ee2e3181bf1279c7987a1a94f1bf7d4ae952"
+                &["2dfc2fdc677a269bba7ad5367f42ee2e3181bf1279c7987a1a94f1bf7d4ae952"]
             }
             ("example.sunset", "1.0.1") => {
-                "cbb294fc891f7b07aee8f566cd3f1708479434f336f97371a96fc9bdc4ac504c"
+                &["cbb294fc891f7b07aee8f566cd3f1708479434f336f97371a96fc9bdc4ac504c"]
             }
             ("example.sunset", "1.1.0") => {
-                "b2b408addbe847033a38322688e3904ae5831299c6a010a80ab12a1aeaa51b9a"
+                &["b2b408addbe847033a38322688e3904ae5831299c6a010a80ab12a1aeaa51b9a"]
             }
             ("example.sunset", "1.1.1") => {
-                "dede2307d6561f1a64ce7dc1781863bd92770c8743adcd839962a6328c8dbf5e"
+                &["dede2307d6561f1a64ce7dc1781863bd92770c8743adcd839962a6328c8dbf5e"]
             }
             ("example.sunset", "1.2.0") => {
-                "e4a528ba352ddf5b103fbc3cf308f7e0372fbd792b5a5a4422f2166d14d4c084"
+                &["e4a528ba352ddf5b103fbc3cf308f7e0372fbd792b5a5a4422f2166d14d4c084"]
             }
             ("example.sunset", "1.2.1") => {
-                "f109d762a0980d2ddd26e1fd5e004d5be9970a2cc0cc70858568d33f9670217b"
+                &["f109d762a0980d2ddd26e1fd5e004d5be9970a2cc0cc70858568d33f9670217b"]
             }
             ("example.sunset", "1.2.2") => {
-                "bff2e4333eaf8a11ab25864585ca711c73536de02910b74db8b74c92fa930851"
+                &["bff2e4333eaf8a11ab25864585ca711c73536de02910b74db8b74c92fa930851"]
             }
             ("example.sunset", "1.3.0") => {
-                "cc443e1b4ccfbc4f0864eba99d83c0ffdd21cb531fffb12048b5b742b288e9ec"
+                &["cc443e1b4ccfbc4f0864eba99d83c0ffdd21cb531fffb12048b5b742b288e9ec"]
             }
+            ("example.sunset", "1.5.0") => &[
+                "0927e5afd3f0f9c37e82a737e07bb2ec42c439e4a2e3b14ab065918fdc6fcb0c",
+                "72edc3e750aa9568f5df71d7e532d645413708f9a854e59fc3fbcbdd11c27de1",
+            ],
             ("example.sunset", "1.4.1") => {
-                "4427e50afc2b098f3816dac2b9f8f42d6a860df9d1175ec436b2ffd5e10a19e9"
+                &["4427e50afc2b098f3816dac2b9f8f42d6a860df9d1175ec436b2ffd5e10a19e9"]
             }
             ("example.sunset", "1.4.0") => {
-                "82de6dad0a794ec720831710cef2d866c8d0707dea848fac82a5a5508d3726e6"
+                &["82de6dad0a794ec720831710cef2d866c8d0707dea848fac82a5a5508d3726e6"]
             }
             _ => return Ok(false),
         };
@@ -281,7 +285,7 @@ impl Plugin {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        if hash != expected {
+        if !expected.contains(&hash.as_str()) {
             return Ok(false);
         }
         let Some(current) = bundled_sunset() else {

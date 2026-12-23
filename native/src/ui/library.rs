@@ -150,17 +150,35 @@ fn more_actions(
     let name = string(item, "name").to_owned();
     let title = name.clone();
     let key = id.clone();
-    let mut actions = row()
-        .gap(px(7.))
-        .flex_wrap()
-        .child(button("重命名", move || {
-            s.name.set(title.clone());
-            s.panel.set(Some(Panel::Rename(kind, key.clone())));
-        }));
+    let mut actions = row().gap(px(7.)).flex_wrap();
+    if kind == Kind::Profile {
+        let key = id.clone();
+        if is_aggregate(item) {
+            actions = actions.child(button("编辑聚合", move || {
+                s.panel.set(Some(Panel::Aggregate(Some(key.clone()))))
+            }));
+        } else {
+            let doc = Document::Profile(key);
+            actions = actions.child(button("编辑", move || s.send(Action::Read(doc.clone()))));
+        }
+    }
+    actions = actions.child(button("重命名", move || {
+        s.name.set(title.clone());
+        s.panel.set(Some(Panel::Rename(kind, key.clone())));
+    }));
     if updatable(item) {
         let key = id.clone();
         actions = actions.child(button("订阅设置", move || {
             s.panel.set(Some(Panel::Source(kind, key.clone())))
+        }));
+    }
+    if kind == Kind::Profile
+        && item["type"] == "remote"
+        && crate::engine::plugins::mesl::matches_url(string(item, "url"))
+    {
+        actions = actions.child(button("管理登录信息", move || {
+            s.plugins_tab.set(1);
+            s.goto(Page::Plugins);
         }));
     }
     if kind == Kind::Override
@@ -280,6 +298,37 @@ fn entry(
                 })
                 .disabled(waiting)
             }));
+            if kind == Kind::Profile
+                && crate::engine::plugins::mesl::matches_url(string(item, "url"))
+            {
+                let key = id.clone();
+                let pname = name.clone();
+                actions = actions.child(dynamic(move || {
+                    let snap = s.plugins.get();
+                    if !snap.mesl_enabled {
+                        return view();
+                    }
+                    let btn_label = if snap.mesl_logged_in {
+                        if snap.mesl_email.is_empty() {
+                            "已登录".to_owned()
+                        } else {
+                            format!("已登录 {}", snap.mesl_email)
+                        }
+                    } else {
+                        "登录更新".to_owned()
+                    };
+                    let key = key.clone();
+                    let pname = pname.clone();
+                    button(btn_label, move || {
+                        s.mesl_challenge.set(None);
+                        s.panel.set(Some(Panel::MeslLogin {
+                            profile_id: key.clone(),
+                            profile_name: pname.clone(),
+                        }));
+                    })
+                    .disabled(move || s.busy.get())
+                }));
+            }
         } else {
             actions = actions.child(secondary("请在旧版更新此订阅"));
         }
@@ -344,26 +393,20 @@ fn entry(
         }
         actions = actions.child(spacer());
     }
-    let key = id.clone();
-    actions = actions.child(if aggregate {
-        button("编辑聚合", move || {
-            s.panel.set(Some(Panel::Aggregate(Some(key.clone()))))
-        })
-    } else if let Some(profile) = bound_editor {
-        button("编辑规则", move || {
-            s.send(Action::RuleOverrides {
-                profile: profile.clone(),
-                global: false,
+    if kind == Kind::Override {
+        let key = id.clone();
+        actions = actions.child(if let Some(profile) = bound_editor {
+            button("编辑规则", move || {
+                s.send(Action::RuleOverrides {
+                    profile: profile.clone(),
+                    global: false,
+                })
             })
-        })
-    } else {
-        let doc = if kind == Kind::Profile {
-            Document::Profile(key)
         } else {
-            Document::Override(key)
-        };
-        button("编辑", move || s.send(Action::Read(doc.clone())))
-    });
+            let doc = Document::Override(key);
+            button("编辑", move || s.send(Action::Read(doc.clone())))
+        });
+    }
     if kind == Kind::Profile && item["type"] == "local" && !item["pluginId"].is_string() {
         let key = id.clone();
         actions = actions.child(button("节点与规则", move || {
@@ -514,6 +557,31 @@ fn entry(
             );
         }
     }
+    let icon_id = id.clone();
+    let avatar = dynamic_view(move || {
+        if kind == Kind::Profile
+            && let Some(path) = s.plugins.get().profile_icons.get(&icon_id).cloned()
+            && let Ok(bytes) = std::fs::read(&path)
+            && let Ok(img) = image::load_from_memory(&bytes)
+        {
+            let rgba = img.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            return view()
+                .size(px(40.))
+                .rounded(px(12.))
+                .bg(if active { tint() } else { inset() })
+                .items_center()
+                .justify_center()
+                .overflow_hidden()
+                .flex_shrink_0()
+                .child(
+                    image(nsh_core::element::ImageSrc::rgba(w, h, rgba.into_raw()))
+                        .size(px(26.))
+                        .rounded(px(6.)),
+                );
+        }
+        emblem(glyph, active)
+    });
     entry_card
         .key(id)
         .transition_colors()
@@ -537,7 +605,7 @@ fn entry(
                         .flex_row()
                         .items_center()
                         .gap(px(10.))
-                        .child(emblem(glyph, active))
+                        .child(avatar)
                         .child(
                             view()
                                 .min_w(px(0.))

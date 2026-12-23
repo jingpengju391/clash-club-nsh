@@ -10,6 +10,7 @@ mod mcp;
 mod mesh;
 mod mitm;
 mod overview;
+mod plugins;
 mod portrait;
 mod proxies;
 mod rule_edits;
@@ -69,6 +70,7 @@ impl Page {
             Self::Sniffer => "域名嗅探",
             Self::Tailscale => "Tailscale 组网",
             Self::TailscaleStatus => "组网状态",
+            Self::Plugins => "插件",
             Self::Themes => "主题商店",
             Self::ThemeSettings => "主题设置",
             Self::Settings => "应用设置",
@@ -104,6 +106,9 @@ impl Page {
             Self::Tailscale | Self::TailscaleStatus => {
                 "M3 4h18v13H3zM12 17v3M8 20h8M7 10h.2M12 10h.2M17 10h.2"
             }
+            Self::Plugins => {
+                "M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83M9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0"
+            }
             Self::Custom(_) => "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
             Self::Themes | Self::ThemeSettings => {
                 "M12 3a9 9 0 1 0 0 18c5 0-1-6 4-6h1a4 4 0 0 0 4-4c0-4-4-8-9-8ZM7 12h.2M9 8h.2M14 7h.2M17 10h.2"
@@ -119,6 +124,7 @@ impl Page {
             Self::Themes => themes::page(s),
             Self::Tailscale => mesh::settings(s),
             Self::TailscaleStatus => mesh::status(s),
+            Self::Plugins => plugins::page(s),
             Self::ThemeSettings => themes::classic_settings(s),
             Self::Overview => overview::page(s),
             Self::Profiles => library::library(s, Kind::Profile),
@@ -577,6 +583,7 @@ fn workspace(s: State) -> View {
     view()
         .size_full()
         .child(frame)
+        .child(proxies::context_menu(s))
         .child(dynamic(move || {
             let Some(panel) = s.panel.get() else {
                 return view();

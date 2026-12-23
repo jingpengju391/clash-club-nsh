@@ -139,6 +139,8 @@ export function buildConcordWorker(arch = process.arch, test = false) {
     '-l',
     'framework=Foundation',
     '-l',
+    'framework=IOKit',
+    '-l',
     'framework=Security',
     '-l',
     'framework=ServiceManagement',
