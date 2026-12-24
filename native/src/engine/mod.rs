@@ -2,6 +2,7 @@ pub mod api;
 mod diagnostics;
 pub mod events;
 mod github;
+mod lan_events;
 mod live;
 mod logs;
 #[cfg(test)]

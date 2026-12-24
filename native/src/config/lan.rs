@@ -12,6 +12,7 @@ mod unix;
 mod windows;
 
 pub(crate) const AUTO: &str = "autoBypassLan";
+pub(crate) const EXTEND: &str = "bypassLanPrivateRange";
 pub(crate) const DNS: &str = "preserveLanDns";
 const EXCLUDE: &str = "route-exclude-address";
 
@@ -48,7 +49,7 @@ impl Network {
         Ok(net)
     }
 
-    fn apply(&self, cfg: &mut Value) {
+    fn apply(&self, cfg: &mut Value, extend: bool) {
         let mut protected: Vec<IpNet> = self.dns.iter().copied().map(IpNet::from).collect();
         if cfg["mesh"]["tailscale"]["enable"] == true {
             let rules = array(cfg, "rules").iter().chain(
@@ -72,6 +73,16 @@ impl Network {
         }
         let tun = &mut cfg["tun"];
         let mut exclude = self.subnets.clone();
+        if extend {
+            // Only extend the family actually present on a connected interface.
+            // In particular, Wi-Fi on 192.168.x must not bypass a remote 10.x VPN.
+            for range in ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"] {
+                let range: IpNet = range.parse().unwrap();
+                if self.subnets.iter().any(|n| range.contains(n)) {
+                    exclude.push(range);
+                }
+            }
+        }
         // Concord unions the old family-specific fields with the new list.
         // Keep unrecognized values in place for the core's own validation.
         for key in [
@@ -134,7 +145,6 @@ fn subtract(net: IpNet, keep: &[IpNet], out: &mut Vec<IpNet>) {
 
 pub(crate) struct Watch {
     active: Network,
-    pending: Option<Network>,
     protect: bool,
 }
 
@@ -147,31 +157,13 @@ impl Watch {
             && cfg["dns"]["enable"] == true
             && !array(&cfg["tun"], "dns-hijack").is_empty();
         let active = Network::read(protect).context("无法读取局域网配置")?;
-        active.apply(cfg);
-        Ok(Some(Self {
-            active,
-            pending: None,
-            protect,
-        }))
+        active.apply(cfg, app[EXTEND] == true);
+        Ok(Some(Self { active, protect }))
     }
 
-    pub(crate) fn changed(&mut self) -> Result<bool> {
-        let next = Network::read(self.protect).context("无法刷新局域网配置")?;
-        Ok(self.observe(next))
-    }
-
-    // Wait for the same snapshot twice while DHCP and DNS settle.
-    fn observe(&mut self, next: Network) -> bool {
-        if next == self.active {
-            self.pending = None;
-            return false;
-        }
-        if self.pending.as_ref() == Some(&next) {
-            // The service installs a fresh watch only after the reload commits.
-            return true;
-        }
-        self.pending = Some(next);
-        false
+    pub(crate) fn changed(&self) -> Result<bool> {
+        // A successful reload replaces the watch. Failed reloads remain retryable.
+        Ok(Network::read(self.protect).context("无法刷新局域网配置")? != self.active)
     }
 }
 
@@ -201,7 +193,7 @@ mod tests {
             "route-exclude-address":["192.168.0.0/16","192.168.1.1/32","203.0.113.1/32"],
             "inet4-route-exclude-address":["192.168.1.0/24"]
         }});
-        net.apply(&mut cfg);
+        net.apply(&mut cfg, false);
         for n in 0..=255 {
             assert_eq!(
                 excluded(&cfg, &format!("192.168.1.{n}")),
@@ -230,7 +222,7 @@ mod tests {
         let mut cfg = json!({"tun":{},"mesh":{"tailscale":{"enable":true}},
             "rules":["IP-CIDR,10.1.2.64/26,TAILSCALE,no-resolve"],
             "sub-rules":{"test":["IP-CIDR6,fd00::8/125,TAILSCALE"]}});
-        net.apply(&mut cfg);
+        net.apply(&mut cfg, false);
         assert!(excluded(&cfg, "10.1.2.63"));
         assert!(!excluded(&cfg, "10.1.2.64"));
         assert!(excluded(&cfg, "10.1.2.128"));
@@ -242,23 +234,27 @@ mod tests {
     }
 
     #[test]
-    fn require_stable_change_and_retry_until_commit() {
-        let home = || network("192.168.1.212/24", &["192.168.1.1"]);
-        let work = || network("10.1.2.5/24", &["10.1.2.254"]);
-        let mut watch = Watch {
-            active: home(),
-            pending: None,
-            protect: true,
-        };
-        assert!(!watch.observe(home()));
-        assert!(!watch.observe(Network::default()));
-        assert!(!watch.observe(work()));
-        assert!(watch.observe(work()));
-        assert!(watch.observe(work()));
-        assert!(!watch.observe(home()));
-        let dns_only = || network("192.168.1.52/24", &["192.168.1.254"]);
-        assert!(!watch.observe(dns_only()));
-        assert!(watch.observe(dns_only()));
+    fn optional_private_range_reaches_routed_peers_and_keeps_dns_and_mesh() {
+        let home = network("192.168.1.212/24", &["192.168.1.1"]);
+        let mut cfg = json!({"tun":{}, "mesh":{"tailscale":{"enable":true}},
+            "rules":["IP-CIDR,192.168.9.0/24,TAILSCALE,no-resolve"]});
+        home.apply(&mut cfg, false);
+        assert!(excluded(&cfg, "192.168.1.133"));
+        assert!(!excluded(&cfg, "192.168.2.133"));
+        home.apply(&mut cfg, true);
+        assert!(excluded(&cfg, "192.168.2.133"));
+        assert!(!excluded(&cfg, "192.168.1.1"));
+        assert!(!excluded(&cfg, "192.168.9.3"));
+        assert!(!excluded(&cfg, "10.5.0.3"));
+        assert!(!excluded(&cfg, "172.18.1.1"));
+    }
+
+    #[test]
+    fn changing_only_the_host_ip_keeps_routes_but_new_dns_requires_refresh() {
+        let home = network("192.168.1.212/24", &["192.168.1.1"]);
+        assert_eq!(home, network("192.168.1.52/24", &["192.168.1.1"]));
+        assert_ne!(home, network("192.168.1.212/24", &["192.168.1.254"]));
+        assert_ne!(home, network("10.1.2.5/24", &["10.1.2.254"]));
     }
 
     #[test]

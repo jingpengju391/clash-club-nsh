@@ -3234,8 +3234,19 @@ fn automatic_tcp_redirect_requires_linux_and_auto_route() -> Result<(), String> 
         app.wait_for(route)?;
         let bypass = "label:自动绕过局域网";
         let dns = "label:保留 DNS 接管";
+        let extend = "label:跨子网直连";
         assert!(!app.screen().enabled(dns)?);
+        assert!(!app.screen().enabled(extend)?);
         app.press(bypass)?;
+        assert_eq!(
+            app.screen().accessibility_state(extend)?.checked,
+            Some(Checked::False)
+        );
+        app.press(extend)?;
+        assert_eq!(
+            app.screen().accessibility_state(extend)?.checked,
+            Some(Checked::True)
+        );
         assert!(app.screen().enabled(dns)?);
         assert_eq!(
             app.screen().accessibility_state(dns)?.checked,

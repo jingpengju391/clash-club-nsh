@@ -371,12 +371,16 @@ impl Service {
         let mut network_refresh_at: Option<tokio::time::Instant> = None;
         let mut audit = tokio::time::interval(Duration::from_secs(1));
         audit.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut lan_check = tokio::time::interval(Duration::from_secs(3));
-        lan_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut lan_events = None;
         let mut schedule = tokio::time::interval(Duration::from_secs(60));
         schedule.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             self.streams.use_connections(self.page, self.live.as_ref());
+            if self.lan_watch.is_some() && self.listening() && !self.tun_suspended {
+                lan_events.get_or_insert_with(super::lan_events::Events::new);
+            } else {
+                lan_events = None;
+            }
             tokio::select! {
                 biased;
                 action=async {
@@ -458,10 +462,13 @@ impl Service {
                     Some(call)=>self.mcp_request(call).await,
                     None=>self.mcp_cancel(true).await,
                 },
-                _=lan_check.tick(),if self.lan_watch.is_some() && self.listening() && !self.tun_suspended => {
-                    if let Err(error) = self.refresh_lan().await {
+                _=async {lan_events.as_mut().unwrap().next().await}, if lan_events.is_some() => {
+                    let events = lan_events.as_mut().unwrap();
+                    if self.tool.is_some() || self.geo.is_some() || self.http_test.is_some() {
+                        events.schedule(Duration::from_secs(2));
+                    } else if let Err(error) = self.refresh_lan().await {
                         self.respond(Err(error)).await;
-                        lan_check.reset_after(Duration::from_secs(30));
+                        events.schedule(Duration::from_secs(30));
                     }
                 }
                 _=schedule.tick()=> {
@@ -478,6 +485,9 @@ impl Service {
                     #[cfg(target_os = "macos")]
                     if self.process.is_some() {
                         if super::network::link_changed() {
+                            if let Some(events) = &mut lan_events {
+                                events.schedule(Duration::from_secs(1));
+                            }
                             network_refresh_at =
                                 Some(tokio::time::Instant::now() + Duration::from_secs(2));
                         }
@@ -939,10 +949,7 @@ impl Service {
     }
 
     async fn refresh_lan(&mut self) -> Result<()> {
-        if self.tool.is_some() || self.geo.is_some() {
-            return Ok(());
-        }
-        if let Some(watch) = &mut self.lan_watch
+        if let Some(watch) = &self.lan_watch
             && watch.changed()?
         {
             // Keep the editor revision and pending changes intact. The normal
@@ -2280,6 +2287,7 @@ impl Service {
             Change::Settings(patch) => {
                 reload = [
                     lan::AUTO,
+                    lan::EXTEND,
                     lan::DNS,
                     "enableSmartOverride",
                     "smartPolicies",

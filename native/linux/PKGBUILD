@@ -1,6 +1,6 @@
 pkgname=clash-club
 pkgver=${CLASH_CLUB_VERSION:?Run nub run build:arch to supply the native version}
-pkgrel=1
+pkgrel=2
 pkgdesc='Native Clash Club desktop proxy client'
 arch=('x86_64')
 # Cargo already strips the app. Preserve the verified Concord binaries.

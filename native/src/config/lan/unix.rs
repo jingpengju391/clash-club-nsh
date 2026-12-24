@@ -54,6 +54,7 @@ pub(super) fn read(net: &mut Network, protect: bool) -> Result<()> {
             current = item.ifa_next;
             let flags = item.ifa_flags as i32;
             if flags & libc::IFF_UP == 0
+                || flags & libc::IFF_RUNNING == 0
                 || flags & (libc::IFF_LOOPBACK | libc::IFF_POINTOPOINT) != 0
                 || item.ifa_addr.is_null()
                 || item.ifa_netmask.is_null()

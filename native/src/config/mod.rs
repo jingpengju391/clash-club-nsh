@@ -64,7 +64,7 @@ pub(crate) fn valid_name(name: &str) -> Result<&str> {
 fn defaults() -> Value {
     json!({
         "core":core::ID,"controlDns":false,"controlSniff":true,"enableTrafficLogger":true,
-        "autoBypassLan":false,"preserveLanDns":true,
+        "autoBypassLan":false,"bypassLanPrivateRange":false,"preserveLanDns":true,
         "sysProxy":{"enable":false,"mode":"manual"},"mcpEnabled":false,"mcpAllowWrites":false,
         "mcpPort":28765,"appTheme":"system","subscriptionTimeout":30000,"autoStartCore":true,
         "autoCloseConnection":true,"enableSmartOverride":false,"autoCheckUpdate":false

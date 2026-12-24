@@ -498,6 +498,7 @@ fn tun_routes(s: State) -> View {
 
 fn lan_routes(s: State) -> View {
     let enabled = move || s.config().is_some_and(|c| c.app[lan::AUTO] == true);
+    let extend = move || s.config().is_some_and(|c| c.app[lan::EXTEND] == true);
     let protect = move || s.config().is_some_and(|c| c.app[lan::DNS] != false);
     view()
         .gap_2()
@@ -507,6 +508,14 @@ fn lan_routes(s: State) -> View {
             toggle("自动绕过局域网", enabled, move || {
                 s.change(Change::Settings(json!({(lan::AUTO):!enabled()})))
             }),
+        ))
+        .child(setting(
+            "跨子网直连",
+            "扩大到当前网络所在的 IPv4 私有地址段。例如在 192.168.1.x 下绕过整个 192.168.0.0/16。需要路由器允许互访。",
+            toggle("跨子网直连", extend, move || {
+                s.change(Change::Settings(json!({(lan::EXTEND):!extend()})))
+            })
+            .disabled(move || !enabled()),
         ))
         .child(setting(
             "保留 DNS 接管",
