@@ -1,8 +1,10 @@
 pkgname=clash-club
-pkgver=3.8.1
-pkgrel=3
+pkgver=${CLASH_CLUB_VERSION:?Run nub run build:arch to supply the native version}
+pkgrel=1
 pkgdesc='Native Clash Club desktop proxy client'
 arch=('x86_64')
+# Cargo already strips the app. Preserve the verified Concord binaries.
+options=('!strip')
 url='https://github.com/kalicyh/clash-club-nsh'
 license=('GPL3')
 depends=('gtk4' 'glib2' 'libcap')

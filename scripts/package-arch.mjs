@@ -1,59 +1,51 @@
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, readdirSync, rmSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { copyFileSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
+import { pack } from './native.mjs'
 
-const root = fileURLToPath(new URL('../', import.meta.url))
-const dist = join(root, 'dist/native')
-const linux = join(root, 'native/linux')
-
-function run(program, args, cwd = root) {
-  execFileSync(program, args, { cwd, stdio: 'inherit' })
+if (process.platform !== 'linux' || process.arch !== 'x64') {
+  throw new Error('Arch 打包仅支持 Linux x86_64')
 }
 
-if (process.platform !== 'linux') {
-  throw new Error('Arch 打包只能在 Linux 上执行')
-}
-
-if (!existsSync(join(linux, 'PKGBUILD'))) {
-  throw new Error('缺少 native/linux/PKGBUILD')
-}
-
-run(process.execPath, ['scripts/native.mjs', 'package'])
-
-const archive = readdirSync(dist)
-  .filter((name) => /^clash-club-\d+\.\d+\.\d+-linux-x86_64\.tar\.gz$/.test(name))
-  .map((name) => ({ name, mtime: statSync(join(dist, name)).mtimeMs }))
-  .sort((a, b) => b.mtime - a.mtime)[0]?.name
-
-if (!archive) {
-  throw new Error('未找到 Linux tar.gz 构建产物')
-}
-
-const source = join(dist, archive)
-const localSource = join(linux, archive)
-copyFileSync(source, localSource)
+const linux = fileURLToPath(new URL('../native/linux/', import.meta.url))
+const { version, archive } = await pack()
+const dist = dirname(archive)
+const staging = mkdtempSync(join(dist, '.arch-'))
 
 try {
-  run('makepkg', ['--nodeps', '--force', '--cleanbuild', '--clean'], linux)
-  const packageFile = readdirSync(linux)
-    .filter((name) => /^clash-club-.*\.pkg\.tar\.zst$/.test(name))
-    .map((name) => ({ name, mtime: statSync(join(linux, name)).mtimeMs }))
-    .sort((a, b) => b.mtime - a.mtime)[0]?.name
-
-  if (!packageFile) {
-    throw new Error('makepkg 没有生成 pkg.tar.zst')
+  // Isolate makepkg's inputs and cleanup from previous builds in native/linux.
+  for (const name of [
+    'PKGBUILD',
+    'clash-club.install',
+    'clash-helper',
+    'clash-helper.hook',
+    'clash-helper.service'
+  ]) {
+    copyFileSync(join(linux, name), join(staging, name))
   }
+  copyFileSync(archive, join(staging, basename(archive)))
+  execFileSync('makepkg', ['--nodeps', '--clean'], {
+    cwd: staging,
+    stdio: 'inherit',
+    env: {
+      ...process.env,
+      CLASH_CLUB_VERSION: version,
+      BUILDDIR: staging,
+      SRCDEST: staging,
+      PKGDEST: staging,
+      PKGEXT: '.pkg.tar.zst'
+    }
+  })
+  const packageFile = readdirSync(staging).find(
+    (name) => name.startsWith(`clash-club-${version}-`) && name.endsWith('-x86_64.pkg.tar.zst')
+  )
+  if (!packageFile) throw new Error('makepkg 没有生成对应版本的 pkg.tar.zst')
 
   const output = join(dist, packageFile)
-  copyFileSync(join(linux, packageFile), output)
+  renameSync(join(staging, packageFile), output)
   process.stdout.write('Arch package: ' + output + '\n')
 } finally {
-  rmSync(localSource, { force: true })
-  for (const name of readdirSync(linux)) {
-    if (/^clash-club-.*\.pkg\.tar\.zst$/.test(name)) {
-      rmSync(join(linux, name), { force: true })
-    }
-  }
+  rmSync(staging, { recursive: true, force: true })
 }

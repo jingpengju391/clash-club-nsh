@@ -308,3 +308,19 @@ test(
     )
   }
 )
+
+test(
+  'Arch sources follow the version supplied by the native build',
+  { skip: process.platform !== 'linux' },
+  () => {
+    const recipe = fileURLToPath(new URL('../linux/PKGBUILD', import.meta.url))
+    for (const version of ['3.9.2', '10.12.34']) {
+      const output = execFileSync(
+        'bash',
+        ['-ec', 'source "$1"; printf "%s\\n" "$pkgver" "${source[0]}"', 'bash', recipe],
+        { encoding: 'utf8', env: { ...process.env, CLASH_CLUB_VERSION: version } }
+      )
+      assert.equal(output, `${version}\nclash-club-${version}-linux-x86_64.tar.gz\n`)
+    }
+  }
+)
