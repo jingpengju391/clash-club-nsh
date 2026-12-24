@@ -420,7 +420,7 @@ impl Draft {
     }
 
     pub fn compile(&self, ws: &Workspace) -> Result<Value> {
-        self.compile_status(ws).map(|(cfg, _)| cfg)
+        self.compile_status(ws).map(|(cfg, _, _)| cfg)
     }
 
     pub(super) fn active_overrides(&self, id: &str) -> Result<Vec<&str>> {
@@ -504,7 +504,10 @@ impl Draft {
         Ok(edits)
     }
 
-    pub(crate) fn compile_status(&self, ws: &Workspace) -> Result<(Value, bool)> {
+    pub(crate) fn compile_status(
+        &self,
+        ws: &Workspace,
+    ) -> Result<(Value, bool, Option<super::lan::Watch>)> {
         let c = &self.catalog;
         let id = c.current();
         let (mut profile, guard) = self.before_rules(ws, id)?;
@@ -557,7 +560,8 @@ impl Draft {
         }
         merge_control(&mut profile, c.control.clone(), &c.app, use_smart, guard)?;
         super::mesh::resolve(&mut profile, id)?;
-        Ok((profile, guard && c.app["controlDns"] == true))
+        let lan = super::lan::Watch::configure(&mut profile, &c.app)?;
+        Ok((profile, guard && c.app["controlDns"] == true, lan))
     }
 }
 
@@ -698,16 +702,16 @@ mod tests {
         let mut d = Catalog::load(&ws)?.draft();
         d.catalog.app["controlDns"] = json!(true);
         d.add(Kind::Profile,json!({"name":"dns"}),"rules: ['MATCH,DIRECT']\ndns:\n  enable: true\n  proxy-server-nameserver: [192.0.2.53]\n".into())?;
-        let (protected, guard) = d.compile_status(&ws)?;
+        let (protected, guard, _) = d.compile_status(&ws)?;
         assert!(guard);
         assert_eq!(protected["dns"]["proxy-server-nameserver"][0], "192.0.2.53");
         d.catalog.app["controlDns"] = json!(false);
-        let (untouched, guard) = d.compile_status(&ws)?;
+        let (untouched, guard, _) = d.compile_status(&ws)?;
         assert!(!guard);
         assert_eq!(untouched["dns"], protected["dns"]);
         d.catalog.app["controlDns"] = json!(true);
         d.catalog.app["disableDnsOverrideGuard"] = json!(true);
-        let (custom, guard) = d.compile_status(&ws)?;
+        let (custom, guard, _) = d.compile_status(&ws)?;
         assert!(!guard);
         assert_eq!(
             custom["dns"]["proxy-server-nameserver"],

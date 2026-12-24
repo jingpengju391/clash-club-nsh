@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     config::{
-        CONTROL_FILE, Catalog, Document, Draft, Kind, array, backup, core, local, now, string,
+        CONTROL_FILE, Catalog, Document, Draft, Kind, array, backup, core, lan, local, now, string,
         subscription::{self, Download},
         wireguard, yaml,
     },
@@ -143,6 +143,7 @@ pub(super) struct Service {
     barrier: Option<Command>,
     pending_proxy: Option<Arc<Lease>>,
     tun_suspended: bool,
+    lan_watch: Option<lan::Watch>,
     pub ws: Workspace,
     pub catalog: Catalog,
     pub assets: PathBuf,
@@ -250,6 +251,7 @@ impl Service {
             barrier: None,
             pending_proxy: None,
             tun_suspended: false,
+            lan_watch: None,
             portrait: super::portrait::Logbook::load(&ws),
             plugins: super::plugins::PluginStore::load(&ws),
             app_update: Updater::new(&ws.root),
@@ -369,6 +371,8 @@ impl Service {
         let mut network_refresh_at: Option<tokio::time::Instant> = None;
         let mut audit = tokio::time::interval(Duration::from_secs(1));
         audit.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut lan_check = tokio::time::interval(Duration::from_secs(3));
+        lan_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut schedule = tokio::time::interval(Duration::from_secs(60));
         schedule.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -454,6 +458,12 @@ impl Service {
                     Some(call)=>self.mcp_request(call).await,
                     None=>self.mcp_cancel(true).await,
                 },
+                _=lan_check.tick(),if self.lan_watch.is_some() && self.listening() && !self.tun_suspended => {
+                    if let Err(error) = self.refresh_lan().await {
+                        self.respond(Err(error)).await;
+                        lan_check.reset_after(Duration::from_secs(30));
+                    }
+                }
                 _=schedule.tick()=> {
                     if let Some(process) = &mut self.process { process.pages.expire(); }
                     if self.listening() { self.portrait.save(&self.ws); }
@@ -928,6 +938,23 @@ impl Service {
             .is_some_and(|p| !p.standby && p.mixed_ready)
     }
 
+    async fn refresh_lan(&mut self) -> Result<()> {
+        if self.tool.is_some() || self.geo.is_some() {
+            return Ok(());
+        }
+        if let Some(watch) = &mut self.lan_watch
+            && watch.changed()?
+        {
+            // Keep the editor revision and pending changes intact. The normal
+            // runtime transaction validates and rolls back failed route changes.
+            self.apply_runtime(self.catalog.draft(), true, true, false)
+                .await
+                .context("无法更新局域网路由")?;
+            self.refresh_after_change("局域网路由已更新").await;
+        }
+        Ok(())
+    }
+
     async fn start(&mut self) -> Result<()> {
         self.start_without_proxy().await?;
         if self.catalog.app["sysProxy"]["enable"] == true {
@@ -949,7 +976,7 @@ impl Service {
     async fn start_core(&mut self, proxy_only: bool) -> Result<()> {
         ensure!(self.process.is_none(), "内核已启动");
         ensure!(self.catalog.has_profile(), "请先添加并选中订阅，再启动内核");
-        let (mut cfg, guarded) = self.catalog.draft().compile_status(&self.ws)?;
+        let (mut cfg, guarded, lan_watch) = self.catalog.draft().compile_status(&self.ws)?;
         // A stopped core may still have TUN saved. Keep it inactive until the
         // proxy-only configuration has passed validation and can be committed.
         let standby = proxy_only && cfg["tun"]["enable"] == true;
@@ -988,6 +1015,7 @@ impl Service {
         self.preview_config(&cfg);
         drop(cfg);
         self.dns_guarded = guarded;
+        self.lan_watch = lan_watch;
         self.sync().await;
         self.status().await;
         Ok(())
@@ -2046,7 +2074,7 @@ impl Service {
                 draft.catalog.has_profile(),
                 "请先停止内核，再移除最后一个订阅"
             );
-            let (mut cfg, guarded) = draft.compile_status(&self.ws)?;
+            let (mut cfg, guarded, lan_watch) = draft.compile_status(&self.ws)?;
             let suspend_tun = suspend_tun && cfg["tun"]["enable"] == true;
             if suspend_tun {
                 cfg["tun"]["enable"] = json!(false);
@@ -2203,6 +2231,7 @@ impl Service {
             self.tun_suspended = suspend_tun;
             self.preview_config(&cfg);
             self.dns_guarded = guarded;
+            self.lan_watch = lan_watch;
         } else {
             if reload {
                 draft.compile(&self.ws)?;
@@ -2250,6 +2279,8 @@ impl Service {
             }
             Change::Settings(patch) => {
                 reload = [
+                    lan::AUTO,
+                    lan::DNS,
                     "enableSmartOverride",
                     "smartPolicies",
                     "diffWorkDir",

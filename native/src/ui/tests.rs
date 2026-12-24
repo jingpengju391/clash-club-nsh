@@ -3207,10 +3207,15 @@ fn automatic_tcp_redirect_requires_linux_and_auto_route() -> Result<(), String> 
         s.goto(Page::Tun);
         let task = spawn(async move {
             while let Some((action, ticket)) = actions.recv().await {
-                if let Action::Change(Change::Set(patch)) = action {
+                if let Action::Change(change) = action {
                     let mut status = s.status.get_untracked().unwrap();
-                    let control = &mut Arc::make_mut(&mut status.config).control;
-                    crate::config::compile::merge(control, patch, false).unwrap();
+                    let config = Arc::make_mut(&mut status.config);
+                    let (target, patch) = match change {
+                        Change::Set(patch) => (&mut config.control, patch),
+                        Change::Settings(patch) => (&mut config.app, patch),
+                        _ => continue,
+                    };
+                    crate::config::compile::merge(target, patch, false).unwrap();
                     status.revision += 1;
                     s.receive(Event::Ready(status));
                     if let Some(ticket) = ticket {
@@ -3227,6 +3232,22 @@ fn automatic_tcp_redirect_requires_linux_and_auto_route() -> Result<(), String> 
     for os in [Os::MacOs, Os::Windows, Os::Linux] {
         let mut app = fixture_on(Root::of::<TunFixture>(), os, 1120., 900.);
         app.wait_for(route)?;
+        let bypass = "label:自动绕过局域网";
+        let dns = "label:保留 DNS 接管";
+        assert!(!app.screen().enabled(dns)?);
+        app.press(bypass)?;
+        assert!(app.screen().enabled(dns)?);
+        assert_eq!(
+            app.screen().accessibility_state(dns)?.checked,
+            Some(Checked::True)
+        );
+        app.press(dns)?;
+        assert_eq!(
+            app.screen().accessibility_state(dns)?.checked,
+            Some(Checked::False)
+        );
+        app.press(bypass)?;
+        assert!(!app.screen().enabled(dns)?);
         if os != Os::Linux {
             assert!(!app.shows(redirect));
             continue;

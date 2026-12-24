@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::wireguard::list as csv;
+use crate::config::{lan, wireguard::list as csv};
 use crate::{APP_NAME, DISPLAY_VERSION};
 
 fn flag(s: State, title: &'static str, detail: &'static str, key: &'static str, app: bool) -> View {
@@ -496,6 +496,28 @@ fn tun_routes(s: State) -> View {
         ))
 }
 
+fn lan_routes(s: State) -> View {
+    let enabled = move || s.config().is_some_and(|c| c.app[lan::AUTO] == true);
+    let protect = move || s.config().is_some_and(|c| c.app[lan::DNS] != false);
+    view()
+        .gap_2()
+        .child(setting(
+            "自动绕过局域网",
+            "开启自动路由后，让本机与直连私有网段的设备直接通信。切换网络时自动更新。",
+            toggle("自动绕过局域网", enabled, move || {
+                s.change(Change::Settings(json!({(lan::AUTO):!enabled()})))
+            }),
+        ))
+        .child(setting(
+            "保留 DNS 接管",
+            "使用内核 DNS 和 DNS 劫持时，从排除网段中留出系统 DNS 地址，包括手动添加的网段。",
+            toggle("保留 DNS 接管", protect, move || {
+                s.change(Change::Settings(json!({(lan::DNS):!protect()})))
+            })
+            .disabled(move || !enabled()),
+        ))
+}
+
 fn tun(s: State) -> View {
     let c = s.config().unwrap();
     let cfg = &c.control["tun"];
@@ -509,6 +531,7 @@ fn tun(s: State) -> View {
                 move||s.config().is_some_and(|c|string(&c.control["tun"],"congestion-controller")==cc),
                 move||s.change(Change::Set(json!({"tun":{"congestion-controller":(!cc.is_empty()).then_some(cc)}}))))))))
             .child(tun_routes(s))
+            .child(lan_routes(s))
             .child(nested(s,"tun","auto-detect-interface","自动检测出口","跟随默认网络接口")))
         .child(section("接口配置")
             .child(row().child(field("设备名","设备名",device,false).flex_1()).child(field("MTU","1500",mtu,false).flex_1()))
