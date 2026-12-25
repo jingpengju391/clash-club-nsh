@@ -1,12 +1,33 @@
 #import "Network.h"
 #import "Proxy.h"
 #import <ServiceManagement/ServiceManagement.h>
+#import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 #include <unistd.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <errno.h>
 
 extern char **environ;
+
+static dispatch_semaphore_t launchReady;
+static bool launchedAtLogin;
+
+void ClubObserveLogin(void) {
+    launchReady = dispatch_semaphore_create(0);
+    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidFinishLaunchingNotification
+        object:nil queue:nil usingBlock:^(__unused NSNotification *note) {
+            NSAppleEventDescriptor *event = NSAppleEventManager.sharedAppleEventManager.currentAppleEvent;
+            launchedAtLogin = event.eventID == kAEOpenApplication &&
+                [event paramDescriptorForKeyword:keyAEPropData].enumCodeValue == keyAELaunchedAsLogInItem;
+            dispatch_semaphore_signal(launchReady);
+        }];
+}
+
+bool ClubLaunchedAtLogin(void) {
+    if (!launchReady || dispatch_semaphore_wait(launchReady, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC))) return false;
+    return launchedAtLogin;
+}
 
 // 0 ready, 1 needs approval, 2 missing/unsigned, 3 registration failed,
 // 4 service metadata is not available to SMAppService.

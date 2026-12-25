@@ -808,7 +808,7 @@ fn sniffer(s: State) -> View {
 }
 
 fn login(s: State) -> View {
-    use nsh_core::element::desktop::{launch_at_login, set_launch_at_login};
+    use nsh_core::element::desktop::launch_at_login;
     let value = signal(false);
     let pending = signal(true);
     spawn(async move {
@@ -817,7 +817,7 @@ fn login(s: State) -> View {
     });
     setting(
         "登录时启动",
-        "由系统管理，macOS 可能需要在登录项中确认",
+        "开机登录后自动运行 Clash Club，可能需要在系统设置中确认",
         toggle(
             "登录时启动",
             move || value.get(),
@@ -825,7 +825,7 @@ fn login(s: State) -> View {
                 let next = !value.get_untracked();
                 pending.set(true);
                 spawn(async move {
-                    if let Err(e) = set_launch_at_login(next).await {
+                    if let Err(e) = crate::login::set_enabled(next).await {
                         s.error(format!("更新登录项失败，{e}"))
                     }
                     value.set(launch_at_login().await);
@@ -974,7 +974,30 @@ fn general_item(s: State, item: &crate::themes::SettingsItem) -> Option<View> {
                 link
             }
         }
-        LaunchAtLogin => login(s),
+        LaunchAtLogin => view()
+            .gap(px(10.))
+            .child(login(s))
+            .child(flag(
+                s,
+                "自启动时隐藏主窗口",
+                "登录后仅在托盘运行，手动打开应用时仍显示窗口",
+                "silentStart",
+                true,
+            ))
+            .child(flag(
+                s,
+                "自启动时开启系统代理",
+                "登录时有订阅就启动内核，确认端口可用后开启系统代理",
+                "loginSystemProxy",
+                true,
+            ))
+            .child(flag(
+                s,
+                "自启动时开启虚拟网卡",
+                "登录时有订阅就启动内核和 TUN，请先完成所需授权",
+                "loginTun",
+                true,
+            )),
         AutoStartCore => flag(
             s,
             "打开应用时自动启动",

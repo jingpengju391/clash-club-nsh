@@ -203,12 +203,14 @@ fn restore(old: &Catalog, mut c: Catalog, mut changes: Changes) -> Result<Draft>
         "mcpAllowWrites",
         "mcpAutoApprove",
         "autoLaunch",
-        "silentStart",
     ] {
         c.app[key] = json!(false)
     }
     for key in [
         "autoStartCore",
+        "silentStart",
+        "loginSystemProxy",
+        "loginTun",
         "autoCheckUpdate",
         "mcpToken",
         "webdavUrl",
@@ -355,6 +357,10 @@ mod tests {
         d.catalog.control["mesh"] = json!({"tailscale":{"enable":true,"auth-key":"never-upload"}});
         d.catalog.control["mitm"] = json!({"enable":true,"scripts":["never-upload"]});
         d.catalog.app["autoStartCore"] = json!(false);
+        let login_keys = ["silentStart", "loginSystemProxy", "loginTun"];
+        for key in login_keys {
+            d.catalog.app[key] = json!(true);
+        }
         d.catalog.app["autoCheckUpdate"] = json!(true);
         d.catalog.app["mcpEnabled"] = json!(true);
         d.catalog.app["mcpToken"] = json!("omitted");
@@ -380,6 +386,10 @@ mod tests {
         assert_eq!(restored.catalog.current(), id);
         assert_eq!(restored.catalog.item(Kind::Profile, &id)?["custom"], true);
         assert_eq!(restored.catalog.app["autoStartCore"], true);
+        for key in login_keys {
+            assert_eq!(restored.catalog.app[key], false);
+            assert_eq!(local.catalog.app[key], true);
+        }
         let mut manual = old.clone();
         manual.app["autoStartCore"] = json!(false);
         assert_eq!(

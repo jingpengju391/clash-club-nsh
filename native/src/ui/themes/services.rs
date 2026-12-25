@@ -435,7 +435,7 @@ fn location(r: &Report) -> String {
     }
 }
 
-fn network_name(kind: Network) -> &'static str {
+pub(in crate::ui) fn network_name(kind: Network) -> &'static str {
     match kind {
         Network::Business => "商业网络",
         Network::Hosting => "机房网络",
@@ -444,7 +444,7 @@ fn network_name(kind: Network) -> &'static str {
     }
 }
 
-fn exit_risk(risk: u8) -> (String, u32) {
+pub(in crate::ui) fn exit_risk(risk: u8) -> (String, u32) {
     let (level, color) = match risk {
         0..15 => ("极度纯净", 0x166534ff),
         15..25 => ("纯净", 0x269444ff),

@@ -86,10 +86,17 @@ fn display_menu(s: State) -> View {
             hide,
             move || s.change(Change::Settings(json!({"hideUnavailableProxies":!hide()}))),
         ))
+        .child(choice(
+            "仅显示纯净度 ≥ 76",
+            purity::SHIELD,
+            move || s.purity.filter.get(),
+            move || s.purity.filter.update(|enabled| *enabled = !*enabled),
+        ))
         .child(separator())
         .child(group("排序"))
         .child(order("default", "默认", "M4 6h16M4 12h12M4 18h8"))
         .child(order("delay", "延迟", TEST_ICON))
+        .child(order("purity", "纯净度优先", purity::SHIELD))
         .child(order(
             "name",
             "名称",
@@ -109,6 +116,10 @@ pub(super) fn options(s: State) -> View {
             move || {
                 row()
                     .gap(px(2.))
+                    .child(when(
+                        move || s.running() && !s.groups.with(|model| model.is_preview()),
+                        move || purity::toolbar(s),
+                    ))
                     .child(icon_button(
                         "搜索全部节点",
                         SEARCH_ICON,
@@ -293,7 +304,7 @@ impl Layout {
                 } else {
                     String::new()
                 };
-                let nodes = if hide || order == "delay" {
+                let mut nodes = if hide || order == "delay" {
                     s.testing_nodes.with(|testing| {
                         s.delays.with(|results| {
                             members(&model, &group, &query, order, hide, results, testing)
@@ -310,6 +321,7 @@ impl Layout {
                         &Default::default(),
                     )
                 };
+                s.purity.arrange(&mut nodes, order);
                 if searching && nodes.is_empty() && !group_matches {
                     continue;
                 }
@@ -325,7 +337,7 @@ impl Layout {
                 } else if nodes.is_empty() {
                     rows.push(Line::NoMatches(
                         group.clone(),
-                        hide && query.trim().is_empty(),
+                        hide && !s.purity.filter.get() && query.trim().is_empty(),
                     ));
                 }
                 for chunk in nodes.chunks(columns.get()) {
@@ -658,6 +670,16 @@ fn node(
     let channel = group.to_owned();
     let choose = name.clone();
     let inline = template.is_some() || simple;
+    let eligible = live
+        && s.groups
+            .with_untracked(|model| crate::engine::probe::purity::eligible(model, &name));
+    let reserve = if eligible {
+        115.
+    } else if live {
+        65.
+    } else {
+        0.
+    };
     let solid = move || template.is_some_and(|t| t.solid) && active.get();
     let mut target = if live {
         control(format!("选择 {group} · {name}"), move || {
@@ -712,7 +734,7 @@ fn node(
     );
     let mut line = row()
         .gap(px(if template.is_some() { 9. } else { 3. }))
-        .pr(px(if inline && live { 65. } else { 0. }));
+        .pr(px(if inline { reserve } else { 0. }));
     for field in fields {
         line = match field {
             NodeField::Name => line.child(
@@ -773,7 +795,7 @@ fn node(
         target = target.child(
             row()
                 .gap(px(4.))
-                .pr(px(if live { 62. } else { 0. }))
+                .pr(px(reserve))
                 .child(secondary(protocol).text_size(px(11.5)).truncate()),
         )
     }
@@ -798,18 +820,24 @@ fn node(
     if !live {
         return card;
     }
+    let bottom = if simple {
+        6.
+    } else if inline {
+        9.
+    } else {
+        3.
+    };
+    let card = if eligible {
+        card.child(purity::badge(s, group, name.clone(), bottom, solid))
+    } else {
+        card
+    };
     card.child(
         control(format!("测速 {group} · {name}"), move || {
             s.send(Action::Delay(vec![name.clone()]));
         })
         .absolute()
-        .bottom(px(if simple {
-            6.
-        } else if inline {
-            9.
-        } else {
-            3.
-        }))
+        .bottom(px(bottom))
         .right(px(5.))
         .min_w(px(50.))
         .h(px(27.))
@@ -895,6 +923,7 @@ fn row_view(layout: Layout, line: Line, live: bool) -> View {
                 button("清除筛选", move || {
                     layout.close_search();
                     s.filter.set(String::new());
+                    s.purity.filter.set(false);
                 })
             }),
     }
@@ -1016,6 +1045,16 @@ pub(super) fn page(s: State) -> View {
                     .min_h(px(0.))
                     .gap(px(7.))
                     .child(when(move || !live.get(), move || preview_bar(s)))
+                    .child(when(
+                        move || s.purity.filter.get(),
+                        move || {
+                            row()
+                                .child(secondary("仅显示纯净度 ≥ 76 的已评分节点").flex_1())
+                                .child(button("取消纯净度筛选", move || {
+                                    s.purity.filter.set(false)
+                                }))
+                        },
+                    ))
                     .child(when(
                         move || s.find_nodes.get(),
                         move || {

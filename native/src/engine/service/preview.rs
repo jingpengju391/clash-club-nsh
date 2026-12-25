@@ -173,7 +173,8 @@ impl Service {
             return;
         }
         #[cfg(all(target_os = "macos", not(test)))]
-        let bypass_interface = (self.catalog.control["tun"]["enable"] == true)
+        let bypass_interface = self
+            .tun_enabled()
             .then(crate::engine::network::primary_interface)
             .flatten();
         #[cfg(not(all(target_os = "macos", not(test))))]

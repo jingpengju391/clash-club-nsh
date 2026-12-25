@@ -74,6 +74,7 @@ fn build_network_client() {
     );
     println!("cargo:rustc-link-lib=static=clang_rt.osx");
     for framework in [
+        "AppKit",
         "Foundation",
         "IOKit",
         "Network",

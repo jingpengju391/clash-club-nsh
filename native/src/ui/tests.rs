@@ -265,6 +265,22 @@ fn runtime_diagnostics_show_faults_and_cache_usage() -> Result<(), String> {
 }
 
 #[test]
+fn login_controls_are_available_in_settings() -> Result<(), String> {
+    let mut app = fixture(1120., 740.);
+    app.wait_for("停止内核")?;
+    app.press("label:应用设置")?;
+    for title in [
+        "登录时启动",
+        "自启动时隐藏主窗口",
+        "自启动时开启系统代理",
+        "自启动时开启虚拟网卡",
+    ] {
+        app.wait_for(&format!("label:{title}"))?;
+    }
+    Ok(())
+}
+
+#[test]
 fn app_updates_are_available_in_settings() -> Result<(), String> {
     let mut app = fixture(1120., 900.);
     app.wait_for("停止内核")?;
@@ -1519,6 +1535,74 @@ fn proxy_grid_queries_only_new_cards_on_expand_search_and_reveal() -> Result<(),
     app.wait_for("读取 2 match")?;
     app.press_key("F7")?;
     app.wait_for("读取 3 match-private")?;
+    Ok(())
+}
+
+#[test]
+fn purity_checks_cache_and_filter_without_selecting_a_node() -> Result<(), String> {
+    #[component]
+    fn PurityFixture() -> impl IntoElement {
+        use crate::engine::probe::{
+            Report, Risk,
+            purity::{Measurement, Update},
+        };
+        let s = running_state();
+        let (client, mut actions) = crate::engine::service::Client::capture();
+        s.client.replace(Some(client));
+        let handle = spawn(async move {
+            while let Some((action, _)) = actions.recv().await {
+                match action {
+                    Action::SelectProxy(..) => panic!("检测不应切换节点"),
+                    Action::Purity(names, _) => {
+                        s.receive(Event::Purity(Update::Started(names.clone())));
+                        for name in names {
+                            let risk = if name == "Example A" { 4 } else { 75 };
+                            let exit = Report {
+                                risk: Some(Risk::IpPure(risk)),
+                                ..Report::default()
+                            };
+                            let measured = Measurement::from_exit(exit, &json!({}));
+                            s.receive(Event::Purity(Update::Measured(
+                                name,
+                                Ok(Box::new(measured)),
+                            )));
+                        }
+                        s.receive(Event::Purity(Update::Done));
+                    }
+                    _ => {}
+                }
+            }
+        });
+        cleanup(move || handle.cancel());
+        s.goto(Page::Proxies);
+        crate::window(s)
+    }
+    let mut app = fixture_on(
+        Root::of::<PurityFixture>(),
+        nsh_core::platform::Os::MacOs,
+        1120.,
+        740.,
+    );
+    let badge = "label:纯净度 Test group · Example A";
+    app.wait_for(badge)?;
+    app.press(badge)?;
+    app.press("label:开始检测")?;
+    app.wait_for("96")?;
+    app.press(badge)?;
+    app.wait_for("纯净度 96 / 100   ·   风险 4% 极度纯净")?;
+    app.press_key("Escape")?;
+    app.press("label:节点纯净度")?;
+    app.press("label:检测全部")?;
+    app.wait_for("25")?;
+    app.press("label:节点纯净度")?;
+    app.press("label:检测全部")?;
+    app.wait_for("全部节点已有近期结果，可点击分数重新检测")?;
+    app.press("label:节点显示设置")?;
+    app.press("仅显示纯净度 ≥ 76")?;
+    app.press_key("Escape")?;
+    app.wait_for("取消纯净度筛选")?;
+    app.wait_for(badge)?;
+    app.wait_for_gone("label:选择 Test group · Example B", Duration::from_secs(1))?;
     Ok(())
 }
 

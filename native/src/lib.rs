@@ -1,5 +1,8 @@
 pub mod config;
 pub mod engine;
+mod login;
+#[cfg(target_os = "macos")]
+pub use login::observe_login;
 pub mod storage;
 pub mod themes;
 mod ui;
@@ -36,6 +39,7 @@ pub fn App() -> impl IntoElement {
     let service = storage::data_dir().and_then(|root| Client::start(root, storage::assets()?));
     match service {
         Ok((client, mut events)) => {
+            state.open.set(false);
             state.client.replace(Some(client.clone()));
             on_app_quit(move || {
                 let client = client.clone();

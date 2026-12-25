@@ -13,6 +13,7 @@ mod overview;
 mod plugins;
 mod portrait;
 mod proxies;
+mod purity;
 mod rule_edits;
 mod settings;
 mod sidebar;

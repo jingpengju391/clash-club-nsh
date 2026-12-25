@@ -8,7 +8,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
-fn check_stamp(reply: &Value, stamp: &Value) -> Result<()> {
+pub(super) fn check_stamp(reply: &Value, stamp: &Value) -> Result<()> {
     ensure!(
         stamp["running"] == true
             && stamp["epoch"].is_u64()

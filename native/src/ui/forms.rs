@@ -14,6 +14,8 @@ pub(super) fn overlay(s: State, value: Panel) -> View {
         Panel::Provider(p) => (p.name.clone(), 590., 368.),
         Panel::RuleTools => ("规则集工具".into(), 590., 350.),
         Panel::Detail(title, ..) => (title.clone(), 720., 510.),
+        Panel::Purity(_) => ("节点纯净度".into(), 620., 545.),
+        Panel::PurityReport(_) => ("纯净度报告".into(), 600., 550.),
         Panel::NodePluginLoading {
             plugin_id,
             plugin_name,
@@ -349,6 +351,8 @@ fn panel(s: State, panel: Panel, compact: Signal<bool>) -> View {
                 )
         }
         Panel::Detail(title, text) => detail(s, title, text, view()),
+        Panel::Purity(name) => purity::setup(s, name),
+        Panel::PurityReport(name) => purity::report(s, name),
         Panel::NodePluginLoading {
             plugin_id,
             plugin_name,

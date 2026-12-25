@@ -8,6 +8,8 @@ use nsh_platform_macos as platform;
 use nsh_platform_windows as platform;
 
 fn main() -> impl std::process::Termination {
+    #[cfg(target_os = "macos")]
+    clash_club_native::observe_login();
     let meta: serde_json::Value =
         serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/nsh.json")))
             .expect("invalid embedded manifest");
@@ -35,6 +37,9 @@ fn main() -> impl std::process::Termination {
                 .map(|p| p.with_file_name("icon.ico"))
                 .filter(|p| p.is_file()),
             size: (1120, 740),
+            login_item: true,
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            single_instance: true,
             ..Default::default()
         },
     )

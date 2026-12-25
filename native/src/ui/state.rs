@@ -51,6 +51,8 @@ pub(super) enum Panel {
         action: Action,
     },
     Detail(String, String),
+    Purity(Option<String>),
+    PurityReport(String),
     NodePluginLoading {
         plugin_id: String,
         plugin_name: String,
@@ -122,6 +124,7 @@ pub(crate) struct State {
     pub(super) probes: Signal<themes::Results>,
     pub(super) preview: library::Preview,
     pub delays: Signal<HashMap<String, u32>>,
+    pub(super) purity: purity::Controls,
     pub expanded: Signal<Option<BTreeSet<String>>>,
     pub show_hidden: Signal<bool>,
     pub testing: Signal<bool>,
@@ -206,6 +209,7 @@ impl State {
             probes: signal(themes::Results::default()),
             preview: library::Preview::new(),
             delays: signal(HashMap::new()),
+            purity: purity::Controls::new(),
             expanded: signal(None),
             show_hidden: signal(false),
             testing: signal(false),
@@ -567,6 +571,7 @@ impl State {
                 }
                 self.app_update.set(state);
             }
+            Event::OpenWindow => self.open.set(true),
             Event::RestartApp => self.exit(!cfg!(target_os = "macos")),
             Event::Approval(request) => {
                 if request.is_some() {
@@ -615,6 +620,7 @@ impl State {
                 }
                 if profile_changed || pid_changed {
                     self.end_test();
+                    self.purity.reset();
                     self.counts.set((None, None));
                     self.route_selection.set(None);
                     self.routes.set(None);
@@ -859,6 +865,7 @@ impl State {
                     self.preview.finish(error);
                 }
             }
+            Event::Purity(update) => self.purity.receive(update),
             Event::Delay(name, ms) => {
                 self.testing_nodes.update(|nodes| {
                     nodes.pending.remove(&name);
@@ -956,11 +963,15 @@ impl State {
                 self.panel.set(Some(Panel::Edit(editor)));
             }
             Event::Exited => {
+                self.purity.reset();
                 self.client.replace(None);
                 self.feedback.reset();
                 self.palette.set(false);
                 self.panel.set(None);
                 if !self.quitting.get_untracked() {
+                    if self.status.with_untracked(Option::is_none) {
+                        self.open.set(true);
+                    }
                     self.offline.set(true);
                     self.busy.set(false);
                 }

@@ -163,6 +163,8 @@ pub enum Action {
     Unfix(String),
     ProfileNodes(u64, String, Vec<String>),
     Delay(Vec<String>),
+    Purity(Vec<String>, super::probe::purity::Source),
+    CancelPurity,
     Close(Option<String>),
     ToggleRule(usize, bool),
     UpdateProvider(String, String),
@@ -187,6 +189,8 @@ impl Action {
             Self::View(_)
                 | Self::ViewRoutes
                 | Self::ProxyStates(_)
+                | Self::Purity(..)
+                | Self::CancelPurity
                 | Self::Arrival(..)
                 | Self::Probe(_)
                 | Self::Usage(_, _)
@@ -224,6 +228,7 @@ pub enum CoreProgress {
 }
 
 pub enum Event {
+    OpenWindow,
     Themes(Arc<crate::themes::Store>),
     ThemePreview(Arc<crate::themes::Plugin>),
     Plugins(Arc<super::plugins::PluginSnapshot>),
@@ -268,6 +273,7 @@ pub enum Event {
     ProfileDelay(u64, String, u32),
     ProfileDone(u64, Option<String>),
     Delay(String, u32),
+    Purity(super::probe::purity::Update),
     DelayBatch(std::collections::HashMap<String, u32>),
     ResetDelays,
     DelaysDone,

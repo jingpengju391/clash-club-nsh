@@ -508,6 +508,14 @@ impl Draft {
         &self,
         ws: &Workspace,
     ) -> Result<(Value, bool, Option<super::lan::Watch>)> {
+        self.compile_runtime(ws, None)
+    }
+
+    pub(crate) fn compile_runtime(
+        &self,
+        ws: &Workspace,
+        tun_override: Option<bool>,
+    ) -> Result<(Value, bool, Option<super::lan::Watch>)> {
         let c = &self.catalog;
         let id = c.current();
         let (mut profile, guard) = self.before_rules(ws, id)?;
@@ -558,7 +566,11 @@ impl Draft {
                 }
             }
         }
-        merge_control(&mut profile, c.control.clone(), &c.app, use_smart, guard)?;
+        let mut control = c.control.clone();
+        if let Some(enabled) = tun_override {
+            control["tun"]["enable"] = json!(enabled);
+        }
+        merge_control(&mut profile, control, &c.app, use_smart, guard)?;
         super::mesh::resolve(&mut profile, id)?;
         let lan = super::lan::Watch::configure(&mut profile, &c.app)?;
         Ok((profile, guard && c.app["controlDns"] == true, lan))
@@ -569,6 +581,26 @@ impl Draft {
 mod tests {
     use super::*;
     use crate::config::Catalog;
+
+    #[test]
+    fn login_tun_override_never_changes_manual_preferences() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ws = Workspace::open(dir.path().into())?;
+        let mut draft = Catalog::load(&ws)?.draft();
+        draft.add(
+            Kind::Profile,
+            json!({"name":"demo"}),
+            "rules: ['MATCH,DIRECT']".into(),
+        )?;
+        for saved in [true, false] {
+            draft.catalog.control["tun"]["enable"] = json!(saved);
+            let (cfg, _, _) = draft.compile_runtime(&ws, Some(!saved))?;
+            assert_eq!(cfg["tun"]["enable"], !saved);
+            assert_eq!(draft.compile(&ws)?["tun"]["enable"], saved);
+        }
+        Ok(())
+    }
+
     #[test]
     fn merge_order_rules_and_exclusions() -> Result<()> {
         let dir = tempfile::tempdir()?;

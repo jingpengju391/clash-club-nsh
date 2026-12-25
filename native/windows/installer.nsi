@@ -95,6 +95,10 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\${PRODUCT}.lnk"
   Delete "$DESKTOP\${PRODUCT}.lnk"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "org.clash.club"
+  ${If} $0 == '"${EXE}" --launch-at-login'
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "org.clash.club"
+  ${EndIf}
   ; Only remove shipped files. Keep profiles, portable data and user-added files.
   Delete "${EXE}"
   Delete "${APP}\icon.ico"

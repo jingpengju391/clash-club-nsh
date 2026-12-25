@@ -18,7 +18,8 @@ pub(super) use frame::workspace;
 pub(super) use pages::custom_page;
 pub(super) use plot::chart;
 pub(super) use services::{
-    Results, node_exit_summary, node_service_loading_table, node_service_table, service_panel,
+    Results, exit_risk, network_name, node_exit_summary, node_service_loading_table,
+    node_service_table, service_panel,
 };
 
 #[derive(Clone, Copy)]
