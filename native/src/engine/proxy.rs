@@ -1,5 +1,5 @@
-//! The native app only releases a proxy it enabled and which still points
-//! to its own listener. A different proxy is left alone, even on shutdown.
+//! Only release a proxy we enabled or resumed on our verified listener.
+//! A different proxy is left alone, even on shutdown.
 use crate::config::{Catalog, array, string};
 use anyhow::{Context, Result, ensure};
 use std::time::Duration;
@@ -15,6 +15,7 @@ enum Setting {
 
 pub struct Lease {
     setting: Setting,
+    resume: bool,
     #[cfg(any(not(target_os = "macos"), test))]
     previous: Setting,
     server: Option<JoinHandle<()>>,
@@ -97,11 +98,26 @@ fn can_replace(current: &Setting, interactive: bool) -> Result<()> {
     Ok(())
 }
 
+async fn checked_current(c: &Catalog, interactive: bool) -> Result<Setting> {
+    let current = platform::current().await?;
+    // Desktop settings can survive logout. Only resume an exact manual
+    // loopback match. On macOS the network service must own the settings.
+    if !cfg!(target_os = "macos")
+        && !interactive
+        && c.app["sysProxy"]["mode"] == "manual"
+        && current == Setting::Manual(mixed_port(c)?)
+    {
+        return Ok(current);
+    }
+    can_replace(&current, interactive)?;
+    Ok(current)
+}
+
 impl Lease {
     pub(super) async fn preflight(c: &Catalog, interactive: bool) -> Result<()> {
         mixed_port(c)?;
         #[cfg(not(target_os = "macos"))]
-        can_replace(&platform::current().await?, interactive)?;
+        checked_current(c, interactive).await?;
         #[cfg(target_os = "macos")]
         {
             #[cfg(test)]
@@ -115,25 +131,20 @@ impl Lease {
 
     pub(super) async fn prepare(c: &Catalog, interactive: bool) -> Result<Self> {
         let port = mixed_port(c)?;
-        let previous = platform::current().await?;
-        can_replace(&previous, interactive)?;
-        let lease = if c.app["sysProxy"]["mode"] == "auto" {
+        let previous = checked_current(c, interactive).await?;
+        let (setting, server) = if c.app["sysProxy"]["mode"] == "auto" {
             let (url, server) = serve_pac(pac_script(c, port)).await?;
-            Self {
-                setting: Setting::Pac(url),
-                #[cfg(any(not(target_os = "macos"), test))]
-                previous,
-                server: Some(server),
-            }
+            (Setting::Pac(url), Some(server))
         } else {
-            Self {
-                setting: Setting::Manual(port),
-                #[cfg(any(not(target_os = "macos"), test))]
-                previous,
-                server: None,
-            }
+            (Setting::Manual(port), None)
         };
-        Ok(lease)
+        Ok(Self {
+            resume: !interactive && previous == setting,
+            setting,
+            #[cfg(any(not(target_os = "macos"), test))]
+            previous,
+            server,
+        })
     }
 
     pub fn apply(&self, c: &Catalog) -> impl Future<Output = Result<()>> + '_ {
@@ -163,7 +174,10 @@ impl Lease {
             }
             let bypass: &[&str] = if bypass.is_empty() { &default } else { &bypass };
             let mut timing = super::timing::Timing::start();
-            platform::set(&self.setting, bypass).await?;
+            // Preserve the existing bypass list when resuming a verified listener.
+            if !self.resume {
+                platform::set(&self.setting, bypass).await?;
+            }
             timing.mark("proxy.apply");
             #[cfg(target_os = "macos")]
             platform::verify_state(&self.setting, true).await?;
@@ -278,14 +292,43 @@ mod platform {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+pub(super) use platform::with_test_proxy;
+
 #[cfg(target_os = "linux")]
 mod platform {
     use super::*;
+    #[cfg(test)]
+    tokio::task_local! {
+        static TEST_SETTINGS: tempfile::TempDir;
+    }
+
+    #[cfg(test)]
+    pub(in crate::engine) async fn with_test_proxy<F: Future<Output = Result<()>>>(
+        port: u16,
+        test: F,
+    ) -> Result<()> {
+        TEST_SETTINGS
+            .scope(tempfile::tempdir()?, async {
+                set(&Setting::Manual(port), &["keep.local"]).await?;
+                test.await?;
+                assert_eq!(current().await?, Setting::Off);
+                assert_eq!(g(&["get", ROOT, "ignore-hosts"]).await?, "['keep.local']");
+                Ok(())
+            })
+            .await
+    }
+
     async fn g(args: &[&str]) -> Result<String> {
-        let output = tokio::process::Command::new("gsettings")
-            .args(args)
-            .output()
-            .await?;
+        let mut command = tokio::process::Command::new("gsettings");
+        #[cfg(test)]
+        command.env("GSETTINGS_BACKEND", "keyfile").env(
+            "XDG_CONFIG_HOME",
+            TEST_SETTINGS
+                .try_with(|dir| dir.path().to_owned())
+                .context("unit tests must use isolated GNOME settings")?,
+        );
+        let output = command.args(args).output().await?;
         ensure!(output.status.success(), "无法更新 GNOME 代理");
         Ok(String::from_utf8(output.stdout)?
             .trim()
@@ -429,6 +472,7 @@ mod tests {
     async fn rollback_preserves_existing_and_subsequently_changed_settings() -> Result<()> {
         with_test_proxy(async {
             let mut lease = Lease {
+                resume: false,
                 previous: Setting::Manual(8000),
                 setting: Setting::Manual(8000),
                 server: None,

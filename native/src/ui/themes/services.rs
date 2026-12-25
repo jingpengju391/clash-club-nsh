@@ -505,10 +505,11 @@ fn exit_info(s: State) -> (String, Option<String>, Option<Risk>) {
 pub(super) fn exit(s: State) -> View {
     let info = computed(move || exit_info(s));
     control("查看全部节点", move || s.goto(Page::Proxies))
-        .h(|| scaled(0.041, 42., 62.))
+        .h(|| scaled(0.045, 46., 66.))
         .flex_row()
         .items_center()
-        .gap(px(6.))
+        .pr(px(12.))
+        .gap(px(12.))
         .hover(move |v| {
             let fill = if s.themes.window_backdrop().is_some() {
                 tint().map(|c| c.alpha(0.14))
@@ -521,15 +522,12 @@ pub(super) fn exit(s: State) -> View {
             view()
                 .min_w(px(0.))
                 .flex_1()
-                .gap(px(2.))
+                .gap(px(4.))
                 .child(dynamic_view(move || {
                     let (name, _, risk) = info.get();
-                    let line = row().gap(px(7.)).child(regional_label(
-                        move || name.clone(),
-                        || scaled(0.0145, 14., 22.),
-                        heading,
-                    ));
-                    with_risk(line, risk)
+                    let location =
+                        regional_label(move || name.clone(), || scaled(0.0145, 14., 22.), heading);
+                    with_risk(row().child(location.flex_shrink(1.)), risk)
                 }))
                 .child(
                     secondary(move || {
@@ -539,7 +537,11 @@ pub(super) fn exit(s: State) -> View {
                     .truncate(),
                 ),
         )
-        .child(icon("M4 7h16l-4-4M20 17H4l4 4", 19., ink()))
+        .child(
+            icon("M4 7h16l-4-4M20 17H4l4 4", 20., ink())
+                .test_id("exit-switch-icon")
+                .flex_shrink_0(),
+        )
 }
 
 #[derive(PartialEq, Clone)]

@@ -3232,6 +3232,52 @@ mod tests {
         assert_eq!(DELAY_CONCURRENCY, 32);
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires prepared Concord sidecar and GNOME settings schemas"]
+    async fn loopback_login_resumes_matching_system_proxy() -> Result<()> {
+        use super::super::proxy::with_test_proxy;
+        let tmp = tempfile::tempdir()?;
+        let ws = Workspace::open(tmp.path().into())?;
+        let (tx, mut events) = mpsc::channel(128);
+        let (client, _commands) = Client::capture();
+        let mut s = Service::new(ws, storage::assets()?, tx, client.views.subscribe())?;
+        s.change(Change::Add(
+            Kind::Profile,
+            json!({"name":"isolated"}),
+            "rules: ['MATCH,DIRECT']".into(),
+        ))
+        .await?;
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0))?
+            .local_addr()?
+            .port();
+        s.catalog.control["mixed-port"] = json!(port);
+        s.catalog.app["loginSystemProxy"] = json!(true);
+        let launch = crate::login::Launch::plan(&s.catalog.app, true);
+        with_test_proxy(port, async {
+            let mut other = s.catalog.clone();
+            other.control["mixed-port"] = json!(if port == 7890 { 7891 } else { 7890 });
+            assert!(Lease::preflight(&other, false).await.is_err());
+            other.control["mixed-port"] = json!(port);
+            other.app["sysProxy"]["mode"] = json!("auto");
+            assert!(Lease::preflight(&other, false).await.is_err());
+            s.start_with_network(launch.system_proxy, launch.tun)
+                .await?;
+            let mut ready = None;
+            while let Ok(event) = events.try_recv() {
+                if let Event::Ready(status) = event {
+                    ready = Some(status);
+                }
+            }
+            assert!(ready.is_some_and(|status| status.system_proxy && status.mixed_ready));
+            assert_eq!(s.catalog.app["sysProxy"]["enable"], false);
+            s.handle(Action::SystemProxy(false)).await?;
+            assert!(s.proxy.is_none());
+            s.stop().await
+        })
+        .await
+    }
+
     #[cfg(target_os = "macos")]
     #[tokio::test]
     #[ignore = "requires prepared Concord sidecar, isolated system proxy"]

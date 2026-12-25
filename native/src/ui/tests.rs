@@ -2842,7 +2842,14 @@ fn ServicesFixture() -> impl IntoElement {
                     ip: ip.parse().ok(),
                     node: (!node.is_empty()).then(|| node.to_owned()),
                     region: (t == Target::Exit).then(|| "Tokyo".into()),
-                    city: (t == Target::Exit).then(|| "Tokyo".into()),
+                    city: (t == Target::Exit).then(|| {
+                        if cycle == 1 {
+                            "Tokyo"
+                        } else {
+                            "Chiyoda City, Marunouchi"
+                        }
+                        .into()
+                    }),
                     network: (t == Target::Exit).then_some(Network::Business),
                     risk: (t == Target::Exit).then_some(Risk::IpPure(10)),
                     secondary_ipv6: (t == Target::Exit).then(|| "2001:db8::2".parse().unwrap()),
@@ -2858,7 +2865,34 @@ fn ServicesFixture() -> impl IntoElement {
         s.receive(Event::Ready(status));
         s.receive(Event::Summary(Default::default()));
     });
+    on_key("f6", move |_| {
+        let mut status = s.status.get_untracked().unwrap();
+        status.system_proxy = true;
+        s.receive(Event::Ready(status));
+    });
     crate::window(s)
+}
+
+#[test]
+fn sunset_reflects_proxy_startup_without_a_switch_click() -> Result<(), String> {
+    let mut app = fixture_on(
+        Root::of::<ServicesFixture>(),
+        nsh_core::platform::Os::Linux,
+        892.,
+        600.,
+    );
+    let toggle = "label:切换系统代理";
+    app.wait_for(toggle)?;
+    assert_eq!(
+        app.screen().accessibility_state(toggle)?.checked,
+        Some(nsh_core::Checked::False)
+    );
+    app.press_key("f6")?;
+    assert_eq!(
+        app.screen().accessibility_state(toggle)?.checked,
+        Some(nsh_core::Checked::True)
+    );
+    Ok(())
 }
 
 #[test]
@@ -2929,6 +2963,15 @@ fn sunset_shows_per_service_flags_addresses_and_refreshes_shared_results() -> Re
             .unwrap();
         let down = app.screen().layout("label:下载速率")?.unwrap();
         let up = app.screen().layout("label:上传速率")?.unwrap();
+        let exit = app.screen().layout("label:查看全部节点")?.unwrap().bounds;
+        let icon = app.screen().layout("id:exit-switch-icon")?.unwrap().bounds;
+        let badge = app.screen().layout("10% 极度纯净")?.unwrap().bounds;
+        let detail = app.screen().layout("商业网络 · 192.0.2.8")?.unwrap().bounds;
+        assert!(icon.size.width.0 >= 20.);
+        assert!(icon.origin.x.0 + icon.size.width.0 + 12. <= exit.origin.x.0 + exit.size.width.0);
+        for text in [badge, detail] {
+            assert!(text.origin.x.0 + text.size.width.0 + 10. <= icon.origin.x.0);
+        }
         for graph in [&down, &up] {
             assert!(
                 !graph.hidden && !graph.clipped && graph.bounds.size.height.0 >= 44.,
@@ -3022,6 +3065,19 @@ fn sunset_shows_per_service_flags_addresses_and_refreshes_shared_results() -> Re
     app.wait_for(updated)?;
     assert!(!app.shows(first));
     app.set_viewport(size(px(892.), px(600.)))?;
+    let long_name = "🇯🇵 日本 · 东京 · Chiyoda City, Marunouchi";
+    app.wait_for(long_name)?;
+    let location = app.screen().layout(long_name)?.unwrap().bounds;
+    let badge = app.screen().layout("10% 极度纯净")?.unwrap().bounds;
+    let icon = app.screen().layout("id:exit-switch-icon")?.unwrap().bounds;
+    assert!(
+        location.size.width.0 > 0.
+            && location.origin.x.0 + location.size.width.0 + 10. <= badge.origin.x.0
+    );
+    assert!(
+        badge.origin.x.0 + badge.size.width.0 + 16. <= icon.origin.x.0,
+        "{badge:?} {icon:?}"
+    );
     app.press(all)?;
     app.wait_for("role:dialog")?;
     app.press_key("Escape")?;
